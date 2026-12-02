@@ -1,4 +1,5 @@
-// Package postgres opens a PostgreSQL database as one small pool that works through PgBouncer in transaction mode.
+// Package postgres registers store's postgres driver: one small pool that works through PgBouncer in
+// transaction mode. A service on PostgreSQL imports it for that effect.
 package postgres
 
 import (
@@ -12,12 +13,36 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/davcs86/homelab-node-kit/go/store"
 )
 
-// Open parses dsn, opens a pool of at most maxConns connections and pings it. No error holds dsn or the
-// driver's text, which can quote it.
-func Open(ctx context.Context, dsn string, maxConns int) (*sql.DB, error) {
-	if maxConns < 1 {
+func init() {
+	store.Register("postgres", store.Driver{
+		Open:              open,
+		LockTx:            lockTx,
+		ForShare:          " FOR SHARE",
+		IsUniqueViolation: isUniqueViolation,
+		Check:             "SELECT 1",
+	})
+}
+
+// open parses cfg.DSN, opens one pool of at most cfg.MaxConns connections, serving as writer and reader, and
+// pings it. No error holds the DSN or the driver's text, which can quote it.
+func open(ctx context.Context, cfg store.Config) (*sql.DB, *sql.DB, error) {
+	maxConns := cfg.MaxConns
+	if maxConns == 0 {
+		maxConns = store.DefaultMaxConns
+	}
+	db, err := connect(ctx, cfg.DSN, maxConns)
+	return db, db, err
+}
+
+func connect(ctx context.Context, dsn string, maxConns int) (*sql.DB, error) {
+	switch {
+	case dsn == "":
+		return nil, errors.New("postgres: the connection string is empty")
+	case maxConns < 1:
 		return nil, errors.New("postgres: the pool needs at least one connection")
 	}
 	cfg, err := pgx.ParseConfig(dsn)
@@ -53,14 +78,13 @@ func (c connector) Connect(ctx context.Context) (driver.Conn, error) {
 	return nil, errors.New("postgres: connect: the server is unreachable or refused TLS")
 }
 
-// IsUniqueViolation reports whether err is a unique or primary-key violation.
-func IsUniqueViolation(err error) bool {
+func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-// LockTx takes the advisory lock named name in tx; PostgreSQL releases it when tx ends.
-func LockTx(ctx context.Context, tx *sql.Tx, name string) error {
+// lockTx takes the advisory lock named name in tx; PostgreSQL releases it when tx ends.
+func lockTx(ctx context.Context, tx *sql.Tx, name string) error {
 	h := fnv.New64a()
 	h.Write([]byte(name))
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(h.Sum64())); err != nil {

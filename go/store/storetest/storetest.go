@@ -13,6 +13,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 
 	"github.com/davcs86/homelab-node-kit/go/store"
+	_ "github.com/davcs86/homelab-node-kit/go/store/postgres" // registers store's postgres driver
 )
 
 // EnvPostgres names the server PostgreSQL tests run on: a connection string whose role may create databases.
