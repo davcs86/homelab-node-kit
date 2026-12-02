@@ -25,12 +25,12 @@ type Stream struct {
 
 var fileName = regexp.MustCompile(`^([0-9]{4})_.+\.sql$`)
 
-const versionTable = `CREATE TABLE IF NOT EXISTS edgekit_schema_version (
+const versionTable = `CREATE TABLE IF NOT EXISTS nodekit_schema_version (
 	stream  TEXT PRIMARY KEY,
 	version INTEGER NOT NULL
 ) STRICT`
 
-const versionQuery = `SELECT coalesce(max(version), 0) FROM edgekit_schema_version WHERE stream = ?`
+const versionQuery = `SELECT coalesce(max(version), 0) FROM nodekit_schema_version WHERE stream = ?`
 
 // Run checks every stream, then applies each file above its stream's stored version, one transaction
 // per file. A gap, a duplicate, a dialect mismatch or a stored version newer than the files is refused.
@@ -148,7 +148,7 @@ func apply(ctx context.Context, db *store.DB, s Stream, n int, name string) (err
 	if _, err = tx.ExecContext(ctx, string(body)); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO edgekit_schema_version (stream, version) VALUES (?, ?)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO nodekit_schema_version (stream, version) VALUES (?, ?)
 		ON CONFLICT (stream) DO UPDATE SET version = excluded.version`, s.Name, n); err != nil {
 		return err
 	}

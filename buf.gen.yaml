@@ -6,6 +6,6 @@ plugins:
   - local: protoc-gen-connect-go
     out: go
     opt: module=github.com/davcs86/homelab-node-kit/go
-  - local: protoc-gen-edgekit
+  - local: protoc-gen-nodekit
     out: go
     opt: module=github.com/davcs86/homelab-node-kit/go

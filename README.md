@@ -4,9 +4,9 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 
 | Path | What it is |
 |---|---|
-| `proto/edgekit/auth/v1/options.proto` | Options every RPC carries: `access` (a permission, `public` or `service`; `resource_type` marks a list method), `mcp_tool`, and the `resource` field option |
+| `proto/nodekit/auth/v1/options.proto` | Options every RPC carries: `access` (a permission, `public` or `service`; `resource_type` marks a list method), `mcp_tool`, and the `resource` field option |
 | `go/` | The Go module `github.com/davcs86/homelab-node-kit/go` |
-| `go/cmd/protoc-gen-edgekit/` | Protobuf plugin that writes `permissions.gen.go`, `permissions.gen.ts` and `mcp_tools.gen.json` per package |
+| `go/cmd/protoc-gen-nodekit/` | Protobuf plugin that writes `permissions.gen.go`, `permissions.gen.ts` and `mcp_tools.gen.json` per package |
 | `go/rpc/` | The Connect interceptor chain: every call is authenticated, validated and authorized against the generated access table, and logged as one JSON line |
 | `go/principal/`, `go/acl/` | The caller type, and the `Authorizer` interface the chain asks |
 | `go/store/`, `go/migrate/` | The database as one writer and a read-only pool (SQLite under `store/sqlite/`), and the runner that applies numbered SQL files from independent streams, each with its own version row |
@@ -30,14 +30,14 @@ go test -race ./...
 Through the codegen image, from the repository root:
 
 ```sh
-docker build -f codegen/Dockerfile -t edgekit-codegen .
-run() { docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" edgekit-codegen "$@"; }
+docker build -f codegen/Dockerfile -t nodekit-codegen .
+run() { docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" nodekit-codegen "$@"; }
 run lint
 rm -rf go/gen go/internal/refsvc/gen && run generate
 ```
 
 Without Docker, install buf and the plugins at the versions in `codegen/Dockerfile`, put them and
-`go install ./cmd/protoc-gen-edgekit` (from `go/`) on `PATH`, and run `buf lint` and `buf generate`.
+`go install ./cmd/protoc-gen-nodekit` (from `go/`) on `PATH`, and run `buf lint` and `buf generate`.
 
 Generated code is committed; CI regenerates it and fails on any difference.
 

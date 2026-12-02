@@ -16,7 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"google.golang.org/protobuf/types/pluginpb"
 
-	authv1 "github.com/davcs86/homelab-node-kit/go/gen/edgekit/auth/v1"
+	authv1 "github.com/davcs86/homelab-node-kit/go/gen/nodekit/auth/v1"
 )
 
 const testFileName = "test/v1/test.proto"
@@ -222,7 +222,7 @@ func run(t *testing.T, f *descriptorpb.FileDescriptorProto) (map[string]string, 
 		}
 		req.ProtoFile = append(req.ProtoFile, protodesc.ToFileDescriptorProto(fd))
 	}
-	add(authv1.File_edgekit_auth_v1_options_proto)
+	add(authv1.File_nodekit_auth_v1_options_proto)
 	add(validate.File_buf_validate_validate_proto)
 	add(timestamppb.File_google_protobuf_timestamp_proto)
 	req.ProtoFile = append(req.ProtoFile, f)
@@ -257,7 +257,7 @@ func testFile(methods ...*descriptorpb.MethodDescriptorProto) *descriptorpb.File
 		Name:       proto.String(testFileName),
 		Package:    proto.String("test.v1"),
 		Syntax:     proto.String("proto3"),
-		Dependency: []string{"edgekit/auth/v1/options.proto", "buf/validate/validate.proto", "google/protobuf/timestamp.proto"},
+		Dependency: []string{"nodekit/auth/v1/options.proto", "buf/validate/validate.proto", "google/protobuf/timestamp.proto"},
 		Options:    &descriptorpb.FileOptions{GoPackage: proto.String("example.com/gen/test/v1;testv1")},
 		EnumType: []*descriptorpb.EnumDescriptorProto{{
 			Name: proto.String("Kind"),

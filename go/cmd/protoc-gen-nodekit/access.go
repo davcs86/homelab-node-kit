@@ -9,7 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	authv1 "github.com/davcs86/homelab-node-kit/go/gen/edgekit/auth/v1"
+	authv1 "github.com/davcs86/homelab-node-kit/go/gen/nodekit/auth/v1"
 	"github.com/davcs86/homelab-node-kit/go/rpc"
 )
 
@@ -59,14 +59,14 @@ func checkResourcePlacement(files []*protogen.File) error {
 
 var permissionPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$`)
 
-// methodAccess reads and checks a method's edgekit options.
+// methodAccess reads and checks a method's nodekit options.
 func methodAccess(m *protogen.Method) (rpc.MethodAccess, error) {
 	var a rpc.MethodAccess
 	name := m.Desc.FullName()
 	opts := m.Desc.Options()
 	access, _ := proto.GetExtension(opts, authv1.E_Access).(*authv1.Access)
 	if access == nil {
-		return a, fmt.Errorf("%s: no (edgekit.auth.v1.access) option; set exactly one of permission, public or service", name)
+		return a, fmt.Errorf("%s: no (nodekit.auth.v1.access) option; set exactly one of permission, public or service", name)
 	}
 	switch rule := access.GetRule().(type) {
 	case *authv1.Access_Permission:
@@ -85,7 +85,7 @@ func methodAccess(m *protogen.Method) (rpc.MethodAccess, error) {
 		}
 		a.Service = true
 	default:
-		return a, fmt.Errorf("%s: option (edgekit.auth.v1.access) must set exactly one of permission, public or service", name)
+		return a, fmt.Errorf("%s: option (nodekit.auth.v1.access) must set exactly one of permission, public or service", name)
 	}
 
 	if rt := access.GetResourceType(); rt != "" {

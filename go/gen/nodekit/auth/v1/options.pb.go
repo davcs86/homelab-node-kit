@@ -2,7 +2,7 @@
 // versions:
 // 	protoc-gen-go v1.36.12
 // 	protoc        (unknown)
-// source: edgekit/auth/v1/options.proto
+// source: nodekit/auth/v1/options.proto
 
 package authv1
 
@@ -40,7 +40,7 @@ type Access struct {
 
 func (x *Access) Reset() {
 	*x = Access{}
-	mi := &file_edgekit_auth_v1_options_proto_msgTypes[0]
+	mi := &file_nodekit_auth_v1_options_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52,7 +52,7 @@ func (x *Access) String() string {
 func (*Access) ProtoMessage() {}
 
 func (x *Access) ProtoReflect() protoreflect.Message {
-	mi := &file_edgekit_auth_v1_options_proto_msgTypes[0]
+	mi := &file_nodekit_auth_v1_options_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -65,7 +65,7 @@ func (x *Access) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Access.ProtoReflect.Descriptor instead.
 func (*Access) Descriptor() ([]byte, []int) {
-	return file_edgekit_auth_v1_options_proto_rawDescGZIP(), []int{0}
+	return file_nodekit_auth_v1_options_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *Access) GetRule() isAccess_Rule {
@@ -145,7 +145,7 @@ type McpTool struct {
 
 func (x *McpTool) Reset() {
 	*x = McpTool{}
-	mi := &file_edgekit_auth_v1_options_proto_msgTypes[1]
+	mi := &file_nodekit_auth_v1_options_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -157,7 +157,7 @@ func (x *McpTool) String() string {
 func (*McpTool) ProtoMessage() {}
 
 func (x *McpTool) ProtoReflect() protoreflect.Message {
-	mi := &file_edgekit_auth_v1_options_proto_msgTypes[1]
+	mi := &file_nodekit_auth_v1_options_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -170,7 +170,7 @@ func (x *McpTool) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use McpTool.ProtoReflect.Descriptor instead.
 func (*McpTool) Descriptor() ([]byte, []int) {
-	return file_edgekit_auth_v1_options_proto_rawDescGZIP(), []int{1}
+	return file_nodekit_auth_v1_options_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *McpTool) GetDescription() string {
@@ -191,7 +191,7 @@ type Resource struct {
 
 func (x *Resource) Reset() {
 	*x = Resource{}
-	mi := &file_edgekit_auth_v1_options_proto_msgTypes[2]
+	mi := &file_nodekit_auth_v1_options_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -203,7 +203,7 @@ func (x *Resource) String() string {
 func (*Resource) ProtoMessage() {}
 
 func (x *Resource) ProtoReflect() protoreflect.Message {
-	mi := &file_edgekit_auth_v1_options_proto_msgTypes[2]
+	mi := &file_nodekit_auth_v1_options_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -216,7 +216,7 @@ func (x *Resource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Resource.ProtoReflect.Descriptor instead.
 func (*Resource) Descriptor() ([]byte, []int) {
-	return file_edgekit_auth_v1_options_proto_rawDescGZIP(), []int{2}
+	return file_nodekit_auth_v1_options_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *Resource) GetType() string {
@@ -226,52 +226,52 @@ func (x *Resource) GetType() string {
 	return ""
 }
 
-var file_edgekit_auth_v1_options_proto_extTypes = []protoimpl.ExtensionInfo{
+var file_nodekit_auth_v1_options_proto_extTypes = []protoimpl.ExtensionInfo{
 	{
 		ExtendedType:  (*descriptorpb.MethodOptions)(nil),
 		ExtensionType: (*Access)(nil),
 		Field:         50001,
-		Name:          "edgekit.auth.v1.access",
+		Name:          "nodekit.auth.v1.access",
 		Tag:           "bytes,50001,opt,name=access",
-		Filename:      "edgekit/auth/v1/options.proto",
+		Filename:      "nodekit/auth/v1/options.proto",
 	},
 	{
 		ExtendedType:  (*descriptorpb.MethodOptions)(nil),
 		ExtensionType: (*McpTool)(nil),
 		Field:         50002,
-		Name:          "edgekit.auth.v1.mcp_tool",
+		Name:          "nodekit.auth.v1.mcp_tool",
 		Tag:           "bytes,50002,opt,name=mcp_tool",
-		Filename:      "edgekit/auth/v1/options.proto",
+		Filename:      "nodekit/auth/v1/options.proto",
 	},
 	{
 		ExtendedType:  (*descriptorpb.FieldOptions)(nil),
 		ExtensionType: (*Resource)(nil),
 		Field:         50001,
-		Name:          "edgekit.auth.v1.resource",
+		Name:          "nodekit.auth.v1.resource",
 		Tag:           "bytes,50001,opt,name=resource",
-		Filename:      "edgekit/auth/v1/options.proto",
+		Filename:      "nodekit/auth/v1/options.proto",
 	},
 }
 
 // Extension fields to descriptorpb.MethodOptions.
 var (
-	// optional edgekit.auth.v1.Access access = 50001;
-	E_Access = &file_edgekit_auth_v1_options_proto_extTypes[0]
-	// optional edgekit.auth.v1.McpTool mcp_tool = 50002;
-	E_McpTool = &file_edgekit_auth_v1_options_proto_extTypes[1]
+	// optional nodekit.auth.v1.Access access = 50001;
+	E_Access = &file_nodekit_auth_v1_options_proto_extTypes[0]
+	// optional nodekit.auth.v1.McpTool mcp_tool = 50002;
+	E_McpTool = &file_nodekit_auth_v1_options_proto_extTypes[1]
 )
 
 // Extension fields to descriptorpb.FieldOptions.
 var (
-	// optional edgekit.auth.v1.Resource resource = 50001;
-	E_Resource = &file_edgekit_auth_v1_options_proto_extTypes[2]
+	// optional nodekit.auth.v1.Resource resource = 50001;
+	E_Resource = &file_nodekit_auth_v1_options_proto_extTypes[2]
 )
 
-var File_edgekit_auth_v1_options_proto protoreflect.FileDescriptor
+var File_nodekit_auth_v1_options_proto protoreflect.FileDescriptor
 
-const file_edgekit_auth_v1_options_proto_rawDesc = "" +
+const file_nodekit_auth_v1_options_proto_rawDesc = "" +
 	"\n" +
-	"\x1dedgekit/auth/v1/options.proto\x12\x0fedgekit.auth.v1\x1a google/protobuf/descriptor.proto\"\x8d\x01\n" +
+	"\x1dnodekit/auth/v1/options.proto\x12\x0fnodekit.auth.v1\x1a google/protobuf/descriptor.proto\"\x8d\x01\n" +
 	"\x06Access\x12 \n" +
 	"\n" +
 	"permission\x18\x01 \x01(\tH\x00R\n" +
@@ -284,37 +284,37 @@ const file_edgekit_auth_v1_options_proto_rawDesc = "" +
 	"\vdescription\x18\x01 \x01(\tR\vdescription\"\x1e\n" +
 	"\bResource\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type:Q\n" +
-	"\x06access\x12\x1e.google.protobuf.MethodOptions\x18ц\x03 \x01(\v2\x17.edgekit.auth.v1.AccessR\x06access:U\n" +
-	"\bmcp_tool\x12\x1e.google.protobuf.MethodOptions\x18҆\x03 \x01(\v2\x18.edgekit.auth.v1.McpToolR\amcpTool:V\n" +
-	"\bresource\x12\x1d.google.protobuf.FieldOptions\x18ц\x03 \x01(\v2\x19.edgekit.auth.v1.ResourceR\bresourceBCZAgithub.com/davcs86/homelab-node-kit/go/gen/edgekit/auth/v1;authv1b\x06proto3"
+	"\x06access\x12\x1e.google.protobuf.MethodOptions\x18ц\x03 \x01(\v2\x17.nodekit.auth.v1.AccessR\x06access:U\n" +
+	"\bmcp_tool\x12\x1e.google.protobuf.MethodOptions\x18҆\x03 \x01(\v2\x18.nodekit.auth.v1.McpToolR\amcpTool:V\n" +
+	"\bresource\x12\x1d.google.protobuf.FieldOptions\x18ц\x03 \x01(\v2\x19.nodekit.auth.v1.ResourceR\bresourceBCZAgithub.com/davcs86/homelab-node-kit/go/gen/nodekit/auth/v1;authv1b\x06proto3"
 
 var (
-	file_edgekit_auth_v1_options_proto_rawDescOnce sync.Once
-	file_edgekit_auth_v1_options_proto_rawDescData []byte
+	file_nodekit_auth_v1_options_proto_rawDescOnce sync.Once
+	file_nodekit_auth_v1_options_proto_rawDescData []byte
 )
 
-func file_edgekit_auth_v1_options_proto_rawDescGZIP() []byte {
-	file_edgekit_auth_v1_options_proto_rawDescOnce.Do(func() {
-		file_edgekit_auth_v1_options_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_edgekit_auth_v1_options_proto_rawDesc), len(file_edgekit_auth_v1_options_proto_rawDesc)))
+func file_nodekit_auth_v1_options_proto_rawDescGZIP() []byte {
+	file_nodekit_auth_v1_options_proto_rawDescOnce.Do(func() {
+		file_nodekit_auth_v1_options_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_nodekit_auth_v1_options_proto_rawDesc), len(file_nodekit_auth_v1_options_proto_rawDesc)))
 	})
-	return file_edgekit_auth_v1_options_proto_rawDescData
+	return file_nodekit_auth_v1_options_proto_rawDescData
 }
 
-var file_edgekit_auth_v1_options_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
-var file_edgekit_auth_v1_options_proto_goTypes = []any{
-	(*Access)(nil),                     // 0: edgekit.auth.v1.Access
-	(*McpTool)(nil),                    // 1: edgekit.auth.v1.McpTool
-	(*Resource)(nil),                   // 2: edgekit.auth.v1.Resource
+var file_nodekit_auth_v1_options_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_nodekit_auth_v1_options_proto_goTypes = []any{
+	(*Access)(nil),                     // 0: nodekit.auth.v1.Access
+	(*McpTool)(nil),                    // 1: nodekit.auth.v1.McpTool
+	(*Resource)(nil),                   // 2: nodekit.auth.v1.Resource
 	(*descriptorpb.MethodOptions)(nil), // 3: google.protobuf.MethodOptions
 	(*descriptorpb.FieldOptions)(nil),  // 4: google.protobuf.FieldOptions
 }
-var file_edgekit_auth_v1_options_proto_depIdxs = []int32{
-	3, // 0: edgekit.auth.v1.access:extendee -> google.protobuf.MethodOptions
-	3, // 1: edgekit.auth.v1.mcp_tool:extendee -> google.protobuf.MethodOptions
-	4, // 2: edgekit.auth.v1.resource:extendee -> google.protobuf.FieldOptions
-	0, // 3: edgekit.auth.v1.access:type_name -> edgekit.auth.v1.Access
-	1, // 4: edgekit.auth.v1.mcp_tool:type_name -> edgekit.auth.v1.McpTool
-	2, // 5: edgekit.auth.v1.resource:type_name -> edgekit.auth.v1.Resource
+var file_nodekit_auth_v1_options_proto_depIdxs = []int32{
+	3, // 0: nodekit.auth.v1.access:extendee -> google.protobuf.MethodOptions
+	3, // 1: nodekit.auth.v1.mcp_tool:extendee -> google.protobuf.MethodOptions
+	4, // 2: nodekit.auth.v1.resource:extendee -> google.protobuf.FieldOptions
+	0, // 3: nodekit.auth.v1.access:type_name -> nodekit.auth.v1.Access
+	1, // 4: nodekit.auth.v1.mcp_tool:type_name -> nodekit.auth.v1.McpTool
+	2, // 5: nodekit.auth.v1.resource:type_name -> nodekit.auth.v1.Resource
 	6, // [6:6] is the sub-list for method output_type
 	6, // [6:6] is the sub-list for method input_type
 	3, // [3:6] is the sub-list for extension type_name
@@ -322,12 +322,12 @@ var file_edgekit_auth_v1_options_proto_depIdxs = []int32{
 	0, // [0:0] is the sub-list for field type_name
 }
 
-func init() { file_edgekit_auth_v1_options_proto_init() }
-func file_edgekit_auth_v1_options_proto_init() {
-	if File_edgekit_auth_v1_options_proto != nil {
+func init() { file_nodekit_auth_v1_options_proto_init() }
+func file_nodekit_auth_v1_options_proto_init() {
+	if File_nodekit_auth_v1_options_proto != nil {
 		return
 	}
-	file_edgekit_auth_v1_options_proto_msgTypes[0].OneofWrappers = []any{
+	file_nodekit_auth_v1_options_proto_msgTypes[0].OneofWrappers = []any{
 		(*Access_Permission)(nil),
 		(*Access_Public)(nil),
 		(*Access_Service)(nil),
@@ -336,18 +336,18 @@ func file_edgekit_auth_v1_options_proto_init() {
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_edgekit_auth_v1_options_proto_rawDesc), len(file_edgekit_auth_v1_options_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nodekit_auth_v1_options_proto_rawDesc), len(file_nodekit_auth_v1_options_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   3,
 			NumExtensions: 3,
 			NumServices:   0,
 		},
-		GoTypes:           file_edgekit_auth_v1_options_proto_goTypes,
-		DependencyIndexes: file_edgekit_auth_v1_options_proto_depIdxs,
-		MessageInfos:      file_edgekit_auth_v1_options_proto_msgTypes,
-		ExtensionInfos:    file_edgekit_auth_v1_options_proto_extTypes,
+		GoTypes:           file_nodekit_auth_v1_options_proto_goTypes,
+		DependencyIndexes: file_nodekit_auth_v1_options_proto_depIdxs,
+		MessageInfos:      file_nodekit_auth_v1_options_proto_msgTypes,
+		ExtensionInfos:    file_nodekit_auth_v1_options_proto_extTypes,
 	}.Build()
-	File_edgekit_auth_v1_options_proto = out.File
-	file_edgekit_auth_v1_options_proto_goTypes = nil
-	file_edgekit_auth_v1_options_proto_depIdxs = nil
+	File_nodekit_auth_v1_options_proto = out.File
+	file_nodekit_auth_v1_options_proto_goTypes = nil
+	file_nodekit_auth_v1_options_proto_depIdxs = nil
 }

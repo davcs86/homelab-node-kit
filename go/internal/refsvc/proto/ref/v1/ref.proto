@@ -3,32 +3,32 @@ syntax = "proto3";
 package ref.v1;
 
 import "buf/validate/validate.proto";
-import "edgekit/auth/v1/options.proto";
+import "nodekit/auth/v1/options.proto";
 
 option go_package = "github.com/davcs86/homelab-node-kit/go/internal/refsvc/gen/ref/v1;refv1";
 
-// Reference service for the kit's own tests; every edgekit option appears at least once.
+// Reference service for the kit's own tests; every nodekit option appears at least once.
 service ReportService {
   // List method (permission and resource type) and MCP tool.
   rpc ListReports(ListReportsRequest) returns (ListReportsResponse) {
-    option (edgekit.auth.v1.access) = {
+    option (nodekit.auth.v1.access) = {
       permission: "report:read"
       resource_type: "report"
     };
-    option (edgekit.auth.v1.mcp_tool) = {description: "List the reports the caller may see, newest first."};
+    option (nodekit.auth.v1.mcp_tool) = {description: "List the reports the caller may see, newest first."};
   }
 
   // Permission with a resource field.
   rpc UpdateReport(UpdateReportRequest) returns (UpdateReportResponse) {
-    option (edgekit.auth.v1.access) = {permission: "report:write"};
+    option (nodekit.auth.v1.access) = {permission: "report:write"};
   }
 
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse) {
-    option (edgekit.auth.v1.access) = {public: true};
+    option (nodekit.auth.v1.access) = {public: true};
   }
 
   rpc PurgeReports(PurgeReportsRequest) returns (PurgeReportsResponse) {
-    option (edgekit.auth.v1.access) = {service: true};
+    option (nodekit.auth.v1.access) = {service: true};
   }
 }
 
@@ -54,7 +54,7 @@ message ListReportsResponse {
 
 message UpdateReportRequest {
   string report_id = 1 [
-    (edgekit.auth.v1.resource) = {type: "report"},
+    (nodekit.auth.v1.resource) = {type: "report"},
     (buf.validate.field).required = true
   ];
   string title = 2 [(buf.validate.field).string.min_len = 1];

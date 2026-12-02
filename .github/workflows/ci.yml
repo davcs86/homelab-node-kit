@@ -17,9 +17,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Build the codegen image
-        run: docker build -f codegen/Dockerfile -t edgekit-codegen .
+        run: docker build -f codegen/Dockerfile -t nodekit-codegen .
       - name: buf lint
-        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" edgekit-codegen lint
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" nodekit-codegen lint
       - name: buf breaking against the base branch
         if: github.event_name == 'pull_request'
         env:
@@ -32,11 +32,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/base"
           git archive "origin/$BASE_REF" | tar -x -C "$RUNNER_TEMP/base"
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" -v "$RUNNER_TEMP/base:/base:ro" \
-            edgekit-codegen breaking --against /base
+            nodekit-codegen breaking --against /base
       - name: Generated code is fresh
         run: |
           rm -rf go/gen go/internal/refsvc/gen
-          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" edgekit-codegen generate
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" nodekit-codegen generate
           git add --intent-to-add --all
           git diff --exit-code
 

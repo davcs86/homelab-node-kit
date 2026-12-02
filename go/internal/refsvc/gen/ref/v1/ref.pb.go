@@ -8,7 +8,7 @@ package refv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/davcs86/homelab-node-kit/go/gen/edgekit/auth/v1"
+	_ "github.com/davcs86/homelab-node-kit/go/gen/nodekit/auth/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -450,7 +450,7 @@ var File_ref_v1_ref_proto protoreflect.FileDescriptor
 
 const file_ref_v1_ref_proto_rawDesc = "" +
 	"\n" +
-	"\x10ref/v1/ref.proto\x12\x06ref.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1dedgekit/auth/v1/options.proto\"B\n" +
+	"\x10ref/v1/ref.proto\x12\x06ref.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1dnodekit/auth/v1/options.proto\"B\n" +
 	"\x06Report\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x12\n" +
