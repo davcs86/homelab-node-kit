@@ -3,11 +3,15 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"google.golang.org/protobuf/compiler/protogen"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/pluginpb"
 
 	authv1 "github.com/davcs86/homelab-node-kit/go/gen/nodekit/auth/v1"
 	"github.com/davcs86/homelab-node-kit/go/rpc"
@@ -57,6 +61,70 @@ func checkResourcePlacement(files []*protogen.File) error {
 	return nil
 }
 
+// checkOneRule refuses a method whose access option sets more than one rule. Decoding keeps only the
+// last member of a oneof, so this reads the request with the nodekit options left undecoded.
+func checkOneRule(in []byte) error {
+	req := &pluginpb.CodeGeneratorRequest{}
+	if err := (proto.UnmarshalOptions{Resolver: new(protoregistry.Types)}).Unmarshal(in, req); err != nil {
+		return err
+	}
+	accessField := protowire.Number(authv1.E_Access.TypeDescriptor().Number())
+	ruleFields := (&authv1.Access{}).ProtoReflect().Descriptor().Oneofs().ByName("rule").Fields()
+	for _, f := range req.GetProtoFile() {
+		if !slices.Contains(req.GetFileToGenerate(), f.GetName()) {
+			continue
+		}
+		for _, svc := range f.GetService() {
+			for _, m := range svc.GetMethod() {
+				rules := map[protowire.Number]bool{}
+				err := eachField(m.GetOptions().ProtoReflect().GetUnknown(), func(num protowire.Number, typ protowire.Type, v []byte) error {
+					if num != accessField || typ != protowire.BytesType {
+						return nil
+					}
+					return eachField(v, func(num protowire.Number, _ protowire.Type, _ []byte) error {
+						if ruleFields.ByNumber(num) != nil {
+							rules[num] = true
+						}
+						return nil
+					})
+				})
+				name := strings.TrimPrefix(f.GetPackage()+"."+svc.GetName()+"."+m.GetName(), ".")
+				if err != nil {
+					return fmt.Errorf("%s: malformed options: %w", name, err)
+				}
+				if len(rules) > 1 {
+					return fmt.Errorf("%s: option (nodekit.auth.v1.access) sets more than one of permission, public, service or authenticated", name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// eachField calls fn with every field in the wire-format message b; v is the field's value bytes.
+func eachField(b []byte, fn func(num protowire.Number, typ protowire.Type, v []byte) error) error {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+		m := protowire.ConsumeFieldValue(num, typ, b)
+		if m < 0 {
+			return protowire.ParseError(m)
+		}
+		v := b[:m]
+		if typ == protowire.BytesType {
+			v, _ = protowire.ConsumeBytes(v)
+		}
+		if err := fn(num, typ, v); err != nil {
+			return err
+		}
+		b = b[m:]
+	}
+	return nil
+}
+
 var permissionPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$`)
 
 // methodAccess reads and checks a method's nodekit options.
@@ -66,7 +134,7 @@ func methodAccess(m *protogen.Method) (rpc.MethodAccess, error) {
 	opts := m.Desc.Options()
 	access, _ := proto.GetExtension(opts, authv1.E_Access).(*authv1.Access)
 	if access == nil {
-		return a, fmt.Errorf("%s: no (nodekit.auth.v1.access) option; set exactly one of permission, public or service", name)
+		return a, fmt.Errorf("%s: no (nodekit.auth.v1.access) option; set exactly one of permission, public, service or authenticated", name)
 	}
 	switch rule := access.GetRule().(type) {
 	case *authv1.Access_Permission:
@@ -84,13 +152,18 @@ func methodAccess(m *protogen.Method) (rpc.MethodAccess, error) {
 			return a, fmt.Errorf("%s: service must be true when set", name)
 		}
 		a.Service = true
+	case *authv1.Access_Authenticated:
+		if !rule.Authenticated {
+			return a, fmt.Errorf("%s: authenticated must be true when set", name)
+		}
+		a.Authenticated = true
 	default:
-		return a, fmt.Errorf("%s: option (nodekit.auth.v1.access) must set exactly one of permission, public or service", name)
+		return a, fmt.Errorf("%s: option (nodekit.auth.v1.access) must set exactly one of permission, public, service or authenticated", name)
 	}
 
 	if rt := access.GetResourceType(); rt != "" {
 		if a.Permission == "" {
-			return a, fmt.Errorf("%s: resource_type needs a permission rule, not public or service", name)
+			return a, fmt.Errorf("%s: resource_type needs a permission rule", name)
 		}
 		a.ResourceType = rt
 	}
@@ -121,7 +194,7 @@ func methodAccess(m *protogen.Method) (rpc.MethodAccess, error) {
 			return a, fmt.Errorf("%s: an MCP tool must be a unary method", name)
 		}
 		if a.Permission == "" {
-			return a, fmt.Errorf("%s: an MCP tool needs a permission rule, not public or service", name)
+			return a, fmt.Errorf("%s: an MCP tool needs a permission rule", name)
 		}
 		if strings.TrimSpace(tool.GetDescription()) == "" {
 			return a, fmt.Errorf("%s: an MCP tool needs a description", name)

@@ -7,7 +7,7 @@
 | Path | What | Owner |
 |---|---|---|
 | `nodekit.yaml` | Choices the repository was generated from | you |
-| `proto/[[.Pkg]]/v1/` | Contracts; every RPC names its access: a permission, `public` or `service` | you |
+| `proto/[[.Pkg]]/v1/` | Contracts; every RPC names its access: a permission, `public`, `service` or `authenticated` | you |
 | `gen/` | Code generated from the contracts; never edit, regenerate | generated |
 | `api/internal/service/` | One implementation per RPC | you |
 | `api/internal/store/` | Queries; migrations in `migrations/NNNN_name.sql`, applied in order, never edited once merged | you |

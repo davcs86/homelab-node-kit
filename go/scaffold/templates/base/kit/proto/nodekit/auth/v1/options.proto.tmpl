@@ -15,6 +15,8 @@ message Access {
     bool public = 2;
     // Only the tenant's internal caller (service principal "internal") may call. Must be true when set.
     bool service = 3;
+    // Any signed-in user may call, with no permission; services and anonymous callers may not. Must be true when set.
+    bool authenticated = 5;
   }
   // Marks a list method: it returns resources of this type. Only with permission, and
   // not when a request field carries the resource option.

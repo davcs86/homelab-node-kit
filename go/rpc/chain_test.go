@@ -252,6 +252,29 @@ func TestServiceOnlyMethodRefusesUsers(t *testing.T) {
 	}
 }
 
+func TestAuthenticatedMethodAdmitsUsersOnly(t *testing.T) {
+	methods := maps.Clone(refv1.Methods)
+	methods[refv1connect.ReportServiceGetStatusProcedure] = rpc.MethodAccess{Authenticated: true}
+	e := newEnv(t, methods)
+	ctx := context.Background()
+	_, err := e.client.GetStatus(ctx, connect.NewRequest(&refv1.GetStatusRequest{}))
+	wantCode(t, err, connect.CodeUnauthenticated)
+	for _, svc := range []string{principal.InternalService, "billing"} {
+		_, err = e.client.GetStatus(ctx, withHeaders(&refv1.GetStatusRequest{}, "x-test-service", svc))
+		wantCode(t, err, connect.CodePermissionDenied)
+	}
+	if n := e.svc.Calls(refv1connect.ReportServiceGetStatusProcedure); n != 0 {
+		t.Fatalf("service method ran %d times for non-users", n)
+	}
+
+	if _, err := e.client.GetStatus(ctx, withHeaders(&refv1.GetStatusRequest{}, "x-test-user", "u1")); err != nil {
+		t.Fatalf("user without roles refused: %v", err)
+	}
+	if n := e.authz.consulted(); n != 0 {
+		t.Fatalf("authorizer consulted %d times; the method needs no permission", n)
+	}
+}
+
 func TestOtherServiceNeedsAPermission(t *testing.T) {
 	e := newEnv(t, refv1.Methods)
 	_, err := e.client.PurgeReports(context.Background(), withHeaders(&refv1.PurgeReportsRequest{OlderThanDays: 30}, "x-test-service", "other"))

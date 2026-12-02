@@ -30,6 +30,7 @@ type Access struct {
 	//	*Access_Permission
 	//	*Access_Public
 	//	*Access_Service
+	//	*Access_Authenticated
 	Rule isAccess_Rule `protobuf_oneof:"rule"`
 	// Marks a list method: it returns resources of this type. Only with permission, and
 	// not when a request field carries the resource option.
@@ -102,6 +103,15 @@ func (x *Access) GetService() bool {
 	return false
 }
 
+func (x *Access) GetAuthenticated() bool {
+	if x != nil {
+		if x, ok := x.Rule.(*Access_Authenticated); ok {
+			return x.Authenticated
+		}
+	}
+	return false
+}
+
 func (x *Access) GetResourceType() string {
 	if x != nil {
 		return x.ResourceType
@@ -128,11 +138,18 @@ type Access_Service struct {
 	Service bool `protobuf:"varint,3,opt,name=service,proto3,oneof"`
 }
 
+type Access_Authenticated struct {
+	// Any signed-in user may call, with no permission; services and anonymous callers may not. Must be true when set.
+	Authenticated bool `protobuf:"varint,5,opt,name=authenticated,proto3,oneof"`
+}
+
 func (*Access_Permission) isAccess_Rule() {}
 
 func (*Access_Public) isAccess_Rule() {}
 
 func (*Access_Service) isAccess_Rule() {}
+
+func (*Access_Authenticated) isAccess_Rule() {}
 
 // Exposes a unary method as an MCP tool.
 type McpTool struct {
@@ -271,13 +288,14 @@ var File_nodekit_auth_v1_options_proto protoreflect.FileDescriptor
 
 const file_nodekit_auth_v1_options_proto_rawDesc = "" +
 	"\n" +
-	"\x1dnodekit/auth/v1/options.proto\x12\x0fnodekit.auth.v1\x1a google/protobuf/descriptor.proto\"\x8d\x01\n" +
+	"\x1dnodekit/auth/v1/options.proto\x12\x0fnodekit.auth.v1\x1a google/protobuf/descriptor.proto\"\xb5\x01\n" +
 	"\x06Access\x12 \n" +
 	"\n" +
 	"permission\x18\x01 \x01(\tH\x00R\n" +
 	"permission\x12\x18\n" +
 	"\x06public\x18\x02 \x01(\bH\x00R\x06public\x12\x1a\n" +
-	"\aservice\x18\x03 \x01(\bH\x00R\aservice\x12#\n" +
+	"\aservice\x18\x03 \x01(\bH\x00R\aservice\x12&\n" +
+	"\rauthenticated\x18\x05 \x01(\bH\x00R\rauthenticated\x12#\n" +
 	"\rresource_type\x18\x04 \x01(\tR\fresourceTypeB\x06\n" +
 	"\x04rule\"+\n" +
 	"\aMcpTool\x12 \n" +
@@ -331,6 +349,7 @@ func file_nodekit_auth_v1_options_proto_init() {
 		(*Access_Permission)(nil),
 		(*Access_Public)(nil),
 		(*Access_Service)(nil),
+		(*Access_Authenticated)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

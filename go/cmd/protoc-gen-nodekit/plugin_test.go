@@ -2,13 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"go/format"
 	"reflect"
 	"strings"
 	"testing"
 
 	"buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	"google.golang.org/protobuf/compiler/protogen"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -35,6 +36,7 @@ func TestMethodWithoutAccessFails(t *testing.T) {
 func TestInvalidAccessFails(t *testing.T) {
 	public := &authv1.Access{Rule: &authv1.Access_Public{Public: true}}
 	service := &authv1.Access{Rule: &authv1.Access_Service{Service: true}}
+	authenticated := &authv1.Access{Rule: &authv1.Access_Authenticated{Authenticated: true}}
 	const bad = "test.v1.TestService.Bad"
 	cases := map[string]struct {
 		access *authv1.Access
@@ -46,6 +48,7 @@ func TestInvalidAccessFails(t *testing.T) {
 		"empty rule":            {&authv1.Access{}, "Empty", false, bad, "exactly one of"},
 		"public false":          {&authv1.Access{Rule: &authv1.Access_Public{Public: false}}, "Empty", false, bad, "public must be true"},
 		"service false":         {&authv1.Access{Rule: &authv1.Access_Service{Service: false}}, "Empty", false, bad, "service must be true"},
+		"authenticated false":   {&authv1.Access{Rule: &authv1.Access_Authenticated{Authenticated: false}}, "Empty", false, bad, "authenticated must be true"},
 		"bad permission":        {perm("Report.Read"), "Empty", false, bad, `"<resource>:<action>"`},
 		"empty permission":      {perm(""), "Empty", false, bad, `"<resource>:<action>"`},
 		"resource on public":    {public, "ResourceRequest", false, bad, "needs a permission"},
@@ -59,9 +62,12 @@ func TestInvalidAccessFails(t *testing.T) {
 		"resource on bytes field":    {perm("report:read"), "BytesResourceRequest", false, bad, "singular string or integer"},
 		"list type on public":        {&authv1.Access{Rule: public.Rule, ResourceType: "report"}, "Empty", false, bad, "resource_type needs a permission"},
 		"list type on service":       {&authv1.Access{Rule: service.Rule, ResourceType: "report"}, "Empty", false, bad, "resource_type needs a permission"},
+		"list type on authenticated": {&authv1.Access{Rule: authenticated.Rule, ResourceType: "report"}, "Empty", false, bad, "resource_type needs a permission"},
+		"resource on authenticated":  {authenticated, "ResourceRequest", false, bad, "needs a permission"},
 		"list type and field":        {listOf("report:read", "report"), "ResourceRequest", false, bad, "resource_type and a resource field"},
 		"mcp tool on public":         {public, "Empty", true, bad, "MCP tool needs a permission"},
 		"mcp tool on service":        {service, "Empty", true, bad, "MCP tool needs a permission"},
+		"mcp tool on authenticated":  {authenticated, "Empty", true, bad, "MCP tool needs a permission"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -80,12 +86,35 @@ func TestInvalidAccessFails(t *testing.T) {
 	}
 }
 
+// The compilers refuse two rules; a request that carries them anyway must not keep only the last.
+func TestTwoAccessRulesFail(t *testing.T) {
+	var rules []byte
+	rules = protowire.AppendTag(rules, 2, protowire.VarintType) // public
+	rules = protowire.AppendVarint(rules, 1)
+	rules = protowire.AppendTag(rules, 5, protowire.VarintType) // authenticated
+	rules = protowire.AppendVarint(rules, 1)
+	var raw []byte
+	raw = protowire.AppendTag(raw, protowire.Number(authv1.E_Access.TypeDescriptor().Number()), protowire.BytesType)
+	raw = protowire.AppendBytes(raw, rules)
+	m := method("Bad", "Empty", nil)
+	m.Options = &descriptorpb.MethodOptions{}
+	m.Options.ProtoReflect().SetUnknown(raw)
+	_, err := run(t, testFile(m))
+	if err == nil {
+		t.Fatal("generation succeeded with two access rules")
+	}
+	if !strings.Contains(err.Error(), "test.v1.TestService.Bad") || !strings.Contains(err.Error(), "more than one") {
+		t.Fatalf("error %q does not name the method or say more than one", err)
+	}
+}
+
 func TestPermissionConstantsGenerated(t *testing.T) {
 	files, err := run(t, testFile(
 		method("Read", "Empty", perm("report:read")),
 		method("Write", "Empty", perm("report_item:write")),
 		method("Status", "Empty", &authv1.Access{Rule: &authv1.Access_Public{Public: true}}),
 		method("Purge", "Empty", &authv1.Access{Rule: &authv1.Access_Service{Service: true}}),
+		method("Me", "Empty", &authv1.Access{Rule: &authv1.Access_Authenticated{Authenticated: true}}),
 	))
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +130,7 @@ func TestPermissionConstantsGenerated(t *testing.T) {
 		`"/test.v1.TestService/Write":  {Permission: PermReportItemWrite},`,
 		`"/test.v1.TestService/Status": {Public: true},`,
 		`"/test.v1.TestService/Purge":  {Service: true},`,
+		`"/test.v1.TestService/Me":     {Authenticated: true},`,
 	} {
 		if !strings.Contains(goSrc, want) {
 			t.Errorf("permissions.gen.go lacks %q:\n%s", want, goSrc)
@@ -206,7 +236,8 @@ func TestListResourceTypeRecorded(t *testing.T) {
 	}
 }
 
-// run feeds one file plus its imports to the plugin and returns the generated files by name.
+// run feeds one file plus its imports to the plugin, serialized as protoc sends them, and returns the
+// generated files by name.
 func run(t *testing.T, f *descriptorpb.FileDescriptorProto) (map[string]string, error) {
 	t.Helper()
 	req := &pluginpb.CodeGeneratorRequest{FileToGenerate: []string{f.GetName()}, Parameter: proto.String("paths=source_relative")}
@@ -226,16 +257,13 @@ func run(t *testing.T, f *descriptorpb.FileDescriptorProto) (map[string]string, 
 	add(validate.File_buf_validate_validate_proto)
 	add(timestamppb.File_google_protobuf_timestamp_proto)
 	req.ProtoFile = append(req.ProtoFile, f)
-	gen, err := protogen.Options{}.New(req)
+	in, err := proto.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generate(gen); err != nil {
-		return nil, err
-	}
-	resp := gen.Response()
+	resp := respond(in)
 	if resp.Error != nil {
-		t.Fatal(resp.GetError())
+		return nil, errors.New(resp.GetError())
 	}
 	out := map[string]string{}
 	for _, file := range resp.File {

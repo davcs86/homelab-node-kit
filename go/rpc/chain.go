@@ -141,6 +141,11 @@ func (c *chain) admit(ctx context.Context, req connect.AnyRequest, who *principa
 			return ctx, denied()
 		}
 		return ctx, nil
+	case rule.Authenticated:
+		if p.Kind != principal.User {
+			return ctx, denied()
+		}
+		return ctx, nil
 	case rule.Permission == "":
 		return ctx, connect.NewError(connect.CodeInternal, errors.New("access rule names no permission"))
 	case rule.ResourceType != "" && rule.ResourceField == "":
