@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -86,8 +85,3 @@ func verifyPassword(ctx context.Context, password, encoded string) (bool, error)
 	}
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }
-
-// dummyHash is verified against when the username is unknown, so that path costs a real hash.
-var dummyHash = sync.OnceValues(func() (string, error) {
-	return hashPassword(context.Background(), rand.Text())
-})

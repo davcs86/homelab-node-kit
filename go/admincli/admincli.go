@@ -169,19 +169,12 @@ func create(ctx context.Context, env Env, args []string) error {
 	if role == "" {
 		return errUsage
 	}
-	if err := acl.CheckRole(ctx, env.DB, role); err != nil {
-		return err
-	}
 	pw, err := readPassword(env.Stdin)
 	if err != nil {
 		return err
 	}
-	id, err := local.Create(ctx, env.DB, pos[0], pw)
-	if err != nil {
+	if _, err := local.Create(ctx, env.DB, pos[0], pw, role); err != nil {
 		return err
-	}
-	if err := acl.Assign(ctx, env.DB, id, role); err != nil {
-		return fmt.Errorf("admin: user %s was created without a role: %w", pos[0], err)
 	}
 	fmt.Fprintf(env.Stdout, "created %s with role %s\n", pos[0], role)
 	return nil

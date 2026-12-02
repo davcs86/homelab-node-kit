@@ -93,7 +93,7 @@ func UserID(ctx context.Context, db *store.DB, username string) (string, error) 
 	return id, nil
 }
 
-// SetDisabled disables or enables a user; disabling also deletes the user's sessions.
+// SetDisabled disables or enables a user; disabling also deletes the user's sessions and access tokens.
 func SetDisabled(ctx context.Context, db *store.DB, username string, disabled bool) (err error) {
 	tx, err := db.Writer().BeginTx(ctx, nil)
 	if err != nil {
@@ -112,12 +112,22 @@ func SetDisabled(ctx context.Context, db *store.DB, username string, disabled bo
 		return fmt.Errorf("identity: update user: %w", err)
 	}
 	if disabled {
-		if _, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, id); err != nil {
-			return fmt.Errorf("identity: revoke sessions: %w", err)
+		if err = RevokeAll(ctx, tx, id); err != nil {
+			return err
 		}
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("identity: %w", err)
+	}
+	return nil
+}
+
+// RevokeAll deletes a user's sessions and access tokens inside tx.
+func RevokeAll(ctx context.Context, tx *sql.Tx, userID string) error {
+	for _, table := range []string{"sessions", "access_tokens"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE user_id = ?`, userID); err != nil {
+			return fmt.Errorf("identity: revoke %s: %w", table, err)
+		}
 	}
 	return nil
 }

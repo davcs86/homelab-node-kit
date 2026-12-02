@@ -3,31 +3,44 @@ package local
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
 	"regexp"
 	"time"
+	"unicode/utf8"
 
+	"github.com/davcs86/homelab-node-kit/go/acl"
 	"github.com/davcs86/homelab-node-kit/go/identity"
 	"github.com/davcs86/homelab-node-kit/go/store"
 )
 
 const (
+	// MinPasswordLen counts characters.
 	MinPasswordLen = 16
-	// MaxPasswordLen bounds the bytes hashed per attempt.
+	// MaxPasswordLen counts bytes: it bounds what is hashed per attempt.
 	MaxPasswordLen = 1024
 )
 
 var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // Source authenticates local users by password.
-type Source struct{ db *store.DB }
+type Source struct {
+	db *store.DB
+	// dummy is verified against for an unknown username, so that path costs one real hash.
+	dummy    string
+	dummyErr error
+}
 
 var _ identity.Source = (*Source)(nil)
 
-// NewSource returns the local source over db.
-func NewSource(db *store.DB) *Source { return &Source{db: db} }
+// NewSource returns the local source over db; it hashes once, up front, for unknown usernames.
+func NewSource(db *store.DB) *Source {
+	s := &Source{db: db}
+	s.dummy, s.dummyErr = hashPassword(context.Background(), rand.Text())
+	return s
+}
 
 // Name is the source's issuer.
 func (s *Source) Name() string { return identity.LocalIssuer }
@@ -55,9 +68,10 @@ func (s *Source) Authenticate(ctx context.Context, username, password string) (i
 		return identity.Result{}, fmt.Errorf("local: read identity: %w", err)
 	}
 	if !found {
-		if hash, err = dummyHash(); err != nil {
-			return identity.Result{}, err
+		if s.dummyErr != nil {
+			return identity.Result{}, s.dummyErr
 		}
+		hash = s.dummy
 	}
 	match, err := verifyPassword(ctx, password, hash)
 	if err != nil {
@@ -70,14 +84,15 @@ func (s *Source) Authenticate(ctx context.Context, username, password string) (i
 }
 
 func checkPassword(password string) error {
-	if len(password) < MinPasswordLen || len(password) > MaxPasswordLen {
-		return fmt.Errorf("local: a password must be %d to %d bytes", MinPasswordLen, MaxPasswordLen)
+	if utf8.RuneCountInString(password) < MinPasswordLen || len(password) > MaxPasswordLen {
+		return fmt.Errorf("local: a password must be at least %d characters and at most %d bytes", MinPasswordLen, MaxPasswordLen)
 	}
 	return nil
 }
 
-// Create adds a user with a local password identity and returns the user's id.
-func Create(ctx context.Context, db *store.DB, username, password string) (id string, err error) {
+// Create adds a user with a local password identity and roles, all in one transaction, and returns
+// the user's id. An unknown role fails with acl.ErrUnknownRole and creates nothing.
+func Create(ctx context.Context, db *store.DB, username, password string, roles ...string) (id string, err error) {
 	if !usernamePattern.MatchString(username) {
 		return "", fmt.Errorf("local: a username must match %s", usernamePattern)
 	}
@@ -113,13 +128,33 @@ func Create(ctx context.Context, db *store.DB, username, password string) (id st
 	if _, err = tx.ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject, secret_hash) VALUES (?, 'local', ?, ?)`, id, id, hash); err != nil {
 		return "", fmt.Errorf("local: create identity: %w", err)
 	}
+	for _, role := range roles {
+		var res sql.Result
+		if res, err = tx.ExecContext(ctx, `INSERT INTO assignments (user_id, role) SELECT ?, name FROM roles WHERE name = ?
+			ON CONFLICT DO NOTHING`, id, role); err != nil {
+			return "", fmt.Errorf("local: assign role: %w", err)
+		}
+		var n int64
+		if n, err = res.RowsAffected(); err != nil {
+			return "", fmt.Errorf("local: assign role: %w", err)
+		}
+		if n == 0 {
+			var known bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM roles WHERE name = ?)`, role).Scan(&known); err != nil {
+				return "", fmt.Errorf("local: read roles: %w", err)
+			}
+			if !known {
+				return "", fmt.Errorf("%w %q", acl.ErrUnknownRole, role)
+			}
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return "", fmt.Errorf("local: %w", err)
 	}
 	return id, nil
 }
 
-// SetPassword replaces username's local password and deletes the user's sessions.
+// SetPassword replaces username's local password and deletes the user's sessions and access tokens.
 func SetPassword(ctx context.Context, db *store.DB, username, password string) (err error) {
 	if err := checkPassword(password); err != nil {
 		return err
@@ -146,8 +181,8 @@ func SetPassword(ctx context.Context, db *store.DB, username, password string) (
 	if err != nil {
 		return fmt.Errorf("local: set password: %w", err)
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, id); err != nil {
-		return fmt.Errorf("local: revoke sessions: %w", err)
+	if err = identity.RevokeAll(ctx, tx, id); err != nil {
+		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("local: %w", err)
