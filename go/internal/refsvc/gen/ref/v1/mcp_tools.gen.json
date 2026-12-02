@@ -8,6 +8,8 @@
       "properties": {
         "limit": {
           "description": "Maximum number of reports to return.",
+          "maximum": 100,
+          "minimum": 1,
           "type": "integer"
         },
         "titleContains": {
@@ -15,6 +17,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "limit"
+      ],
       "type": "object"
     }
   }

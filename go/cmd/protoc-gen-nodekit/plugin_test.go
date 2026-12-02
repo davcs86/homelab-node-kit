@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"go/format"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -163,23 +164,7 @@ func TestEmitTSWritesOnlyTypeScript(t *testing.T) {
 func TestMCPToolSchemaFromMessage(t *testing.T) {
 	m := method("CreateThing", "SampleRequest", perm("thing:write"))
 	m.Options = withTool(m.Options, "Create a thing.")
-	files, err := run(t, testFile(m))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tools []struct {
-		Name        string         `json:"name"`
-		Description string         `json:"description"`
-		Method      string         `json:"method"`
-		InputSchema map[string]any `json:"input_schema"`
-	}
-	if err := json.Unmarshal([]byte(files["test/v1/mcp_tools.gen.json"]), &tools); err != nil {
-		t.Fatal(err)
-	}
-	if len(tools) != 1 {
-		t.Fatalf("got %d tools, want 1", len(tools))
-	}
-	tool := tools[0]
+	tool := onlyTool(t, m)
 	if tool.Name != "create_thing" || tool.Description != "Create a thing." || tool.Method != "/test.v1.TestService/CreateThing" {
 		t.Fatalf("unexpected tool header: %+v", tool)
 	}
@@ -188,9 +173,9 @@ func TestMCPToolSchemaFromMessage(t *testing.T) {
 		"additionalProperties": false,
 		"required":             []any{"name", "when"},
 		"properties": map[string]any{
-			"name":  map[string]any{"type": "string"},
-			"count": map[string]any{"type": "integer"},
-			"size":  map[string]any{"type": "integer", "minimum": float64(0)},
+			"name":  map[string]any{"type": "string", "minLength": float64(1)},
+			"count": map[string]any{"type": "integer", "minimum": float64(math.MinInt64), "maximum": float64(math.MaxInt64)},
+			"size":  map[string]any{"type": "integer", "minimum": float64(0), "maximum": float64(math.MaxUint32)},
 			"ratio": map[string]any{"type": "number"},
 			"on":    map[string]any{"type": "boolean"},
 			"data":  map[string]any{"type": "string", "contentEncoding": "base64"},
@@ -210,6 +195,78 @@ func TestMCPToolSchemaFromMessage(t *testing.T) {
 	if !reflect.DeepEqual(tool.InputSchema, want) {
 		got, _ := json.MarshalIndent(tool.InputSchema, "", "  ")
 		t.Fatalf("input_schema mismatch, got:\n%s", got)
+	}
+}
+
+type genTool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Method      string         `json:"method"`
+	InputSchema map[string]any `json:"input_schema"`
+}
+
+// onlyTool generates a file holding m and returns its one MCP tool.
+func onlyTool(t *testing.T, m *descriptorpb.MethodDescriptorProto) genTool {
+	t.Helper()
+	files, err := run(t, testFile(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tools []genTool
+	if err := json.Unmarshal([]byte(files["test/v1/mcp_tools.gen.json"]), &tools); err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 1 {
+		t.Fatalf("got %d tools, want 1", len(tools))
+	}
+	return tools[0]
+}
+
+// TestMCPToolSchemaCarriesValidateRules: the input schema states the bounds, sizes, choices and oneof
+// exclusivity that protovalidate and protojson enforce, and requires a field whose zero value they refuse.
+func TestMCPToolSchemaCarriesValidateRules(t *testing.T) {
+	m := method("Find", "BoundedRequest", perm("thing:read"))
+	m.Options = withTool(m.Options, "Find things.")
+	got := onlyTool(t, m).InputSchema
+	n := func(v float64) any { return v }
+	int32s := func(extra map[string]any) map[string]any {
+		s := map[string]any{"type": "integer", "minimum": n(math.MinInt32), "maximum": n(math.MaxInt32)}
+		for k, v := range extra {
+			s[k] = v
+		}
+		return s
+	}
+	want := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []any{"limit", "title", "email", "ratio", "tags", "kind", "flag", "amount"},
+		"properties": map[string]any{
+			"limit":   int32s(map[string]any{"minimum": n(1), "maximum": n(100)}),
+			"title":   map[string]any{"type": "string", "minLength": n(1), "maxLength": n(200)},
+			"note":    map[string]any{"type": "string", "maxLength": n(10), "enum": []any{"", "a", "b"}},
+			"email":   map[string]any{"type": "string", "format": "email"},
+			"ratio":   map[string]any{"type": "number", "exclusiveMinimum": n(0), "exclusiveMaximum": n(1)},
+			"outside": int32s(map[string]any{"anyOf": []any{map[string]any{"exclusiveMinimum": n(10)}, map[string]any{"exclusiveMaximum": n(5)}}}),
+			"tags": map[string]any{
+				"type": "array", "minItems": n(1), "maxItems": n(5), "uniqueItems": true,
+				"items": map[string]any{"type": "string", "minLength": n(1)},
+			},
+			"kind":    map[string]any{"type": "string", "enum": []any{"KIND_A"}},
+			"flag":    map[string]any{"type": "boolean", "const": true},
+			"amount":  int32s(map[string]any{"not": map[string]any{"const": n(0)}}),
+			"lenient": int32s(nil),
+			"opt":     int32s(map[string]any{"minimum": n(5)}),
+			"a":       map[string]any{"type": "string"},
+			"b":       int32s(nil),
+		},
+		"allOf": []any{
+			map[string]any{"not": map[string]any{"anyOf": []any{map[string]any{"required": []any{"a", "b"}}}}},
+			map[string]any{"anyOf": []any{map[string]any{"required": []any{"a"}}, map[string]any{"required": []any{"b"}}}},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		b, _ := json.MarshalIndent(got, "", "  ")
+		t.Fatalf("input_schema mismatch, got:\n%s", b)
 	}
 }
 
@@ -292,6 +349,7 @@ func runWith(t *testing.T, param string, f *descriptorpb.FileDescriptorProto) (m
 
 func testFile(methods ...*descriptorpb.MethodDescriptorProto) *descriptorpb.FileDescriptorProto {
 	str := descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
+	int32t := descriptorpb.FieldDescriptorProto_TYPE_INT32.Enum()
 	resourceOpt := func(typ string) *descriptorpb.FieldOptions {
 		o := &descriptorpb.FieldOptions{}
 		proto.SetExtension(o, authv1.E_Resource, &authv1.Resource{Type: typ})
@@ -340,6 +398,39 @@ func testFile(methods ...*descriptorpb.MethodDescriptorProto) *descriptorpb.File
 			{Name: proto.String("BytesResourceRequest"), Field: []*descriptorpb.FieldDescriptorProto{
 				withOpts(field("report_id", 1, descriptorpb.FieldDescriptorProto_TYPE_BYTES.Enum(), ""), resourceOpt("report")),
 			}},
+			{
+				Name: proto.String("BoundedRequest"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					withOpts(field("limit", 1, int32t, ""), rules(&validate.FieldRules{Type: &validate.FieldRules_Int32{Int32: &validate.Int32Rules{
+						GreaterThan: &validate.Int32Rules_Gte{Gte: 1}, LessThan: &validate.Int32Rules_Lte{Lte: 100}}}})),
+					withOpts(field("title", 2, str, ""), rules(&validate.FieldRules{Type: &validate.FieldRules_String_{String_: &validate.StringRules{
+						MinLen: proto.Uint64(1), MaxLen: proto.Uint64(200)}}})),
+					withOpts(field("note", 3, str, ""), rules(&validate.FieldRules{Type: &validate.FieldRules_String_{String_: &validate.StringRules{
+						MaxLen: proto.Uint64(10), In: []string{"", "a", "b"}}}})),
+					withOpts(field("email", 4, str, ""), rules(&validate.FieldRules{Type: &validate.FieldRules_String_{String_: &validate.StringRules{
+						WellKnown: &validate.StringRules_Email{Email: true}}}})),
+					withOpts(field("ratio", 5, descriptorpb.FieldDescriptorProto_TYPE_DOUBLE.Enum(), ""), rules(&validate.FieldRules{Type: &validate.FieldRules_Double{Double: &validate.DoubleRules{
+						GreaterThan: &validate.DoubleRules_Gt{Gt: 0}, LessThan: &validate.DoubleRules_Lt{Lt: 1}}}})),
+					withOpts(field("outside", 6, int32t, ""), rules(&validate.FieldRules{Type: &validate.FieldRules_Int32{Int32: &validate.Int32Rules{
+						GreaterThan: &validate.Int32Rules_Gt{Gt: 10}, LessThan: &validate.Int32Rules_Lt{Lt: 5}}}})),
+					withOpts(repeated(field("tags", 7, str, "")), rules(&validate.FieldRules{Type: &validate.FieldRules_Repeated{Repeated: &validate.RepeatedRules{
+						MinItems: proto.Uint64(1), MaxItems: proto.Uint64(5), Unique: proto.Bool(true),
+						Items: &validate.FieldRules{Type: &validate.FieldRules_String_{String_: &validate.StringRules{MinLen: proto.Uint64(1)}}}}}})),
+					withOpts(field("kind", 8, descriptorpb.FieldDescriptorProto_TYPE_ENUM.Enum(), ".test.v1.Kind"), rules(&validate.FieldRules{Type: &validate.FieldRules_Enum{Enum: &validate.EnumRules{In: []int32{1}}}})),
+					withOpts(field("flag", 9, descriptorpb.FieldDescriptorProto_TYPE_BOOL.Enum(), ""), rules(&validate.FieldRules{Required: proto.Bool(true)})),
+					withOpts(field("amount", 10, int32t, ""), rules(&validate.FieldRules{Required: proto.Bool(true)})),
+					withOpts(field("lenient", 11, int32t, ""), rules(&validate.FieldRules{Ignore: validate.Ignore_IGNORE_IF_ZERO_VALUE.Enum(),
+						Type: &validate.FieldRules_Int32{Int32: &validate.Int32Rules{GreaterThan: &validate.Int32Rules_Gte{Gte: 5}}}})),
+					optional(withOpts(field("opt", 12, int32t, ""), rules(&validate.FieldRules{Type: &validate.FieldRules_Int32{Int32: &validate.Int32Rules{
+						GreaterThan: &validate.Int32Rules_Gte{Gte: 5}}}})), 1),
+					inOneof(field("a", 13, str, ""), 0),
+					inOneof(field("b", 14, int32t, ""), 0),
+				},
+				OneofDecl: []*descriptorpb.OneofDescriptorProto{
+					{Name: proto.String("choice"), Options: oneofRequired()},
+					{Name: proto.String("_opt")},
+				},
+			},
 			{
 				Name: proto.String("SampleRequest"),
 				Field: []*descriptorpb.FieldDescriptorProto{
@@ -448,6 +539,29 @@ func jsonName(s string) string {
 		parts[i] = strings.ToUpper(parts[i][:1]) + parts[i][1:]
 	}
 	return strings.Join(parts, "")
+}
+
+func rules(r *validate.FieldRules) *descriptorpb.FieldOptions {
+	o := &descriptorpb.FieldOptions{}
+	proto.SetExtension(o, validate.E_Field, r)
+	return o
+}
+
+func oneofRequired() *descriptorpb.OneofOptions {
+	o := &descriptorpb.OneofOptions{}
+	proto.SetExtension(o, validate.E_Oneof, &validate.OneofRules{Required: proto.Bool(true)})
+	return o
+}
+
+func inOneof(f *descriptorpb.FieldDescriptorProto, index int32) *descriptorpb.FieldDescriptorProto {
+	f.OneofIndex = proto.Int32(index)
+	return f
+}
+
+// optional makes f a proto3 optional field, whose synthetic oneof is at index.
+func optional(f *descriptorpb.FieldDescriptorProto, index int32) *descriptorpb.FieldDescriptorProto {
+	f.Proto3Optional = proto.Bool(true)
+	return inOneof(f, index)
 }
 
 func repeated(f *descriptorpb.FieldDescriptorProto) *descriptorpb.FieldDescriptorProto {
