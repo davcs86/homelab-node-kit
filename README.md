@@ -89,8 +89,19 @@ access tokens too only with `MCP_ACCEPT_ACCESS_TOKENS=true`.
 `external_accounts` in `nodekit.yaml` (`provision`, the default, or `existing`) becomes the API's
 `EXTERNAL_ACCOUNTS` default and governs every external identity source: with `provision`, a person the issuer
 vouches for whose (issuer, subject) no user holds gets a user named by `preferred_username`, with no password and
-roles only from the issuer's groups; a missing name, or one a user already has, is refused. With `existing`, an
-operator creates such users with `admin create-external` or links an existing one with `admin link`.
+roles only from the issuer's groups. The name is lowercased and must then match the local username pattern
+(`identity.UsernamePattern`); a missing or non-matching name, or one a user already has, is refused and nothing
+is written. With `existing`, an operator creates such users with `admin create-external` or links an existing one
+with `admin link`.
+
+Trust under `provision`: any client of the configured issuer that obtains a token for this resource with the
+required scope creates an account on first use, and the kit applies no cap or rate limit to that. A tenant that
+does not accept this sets `existing`.
+
+`admin link` keeps the user's local password, sessions and access tokens, and changes no row but `identities`.
+From then on the user's assigned roles are ignored (`acl.UserRoles` returns none for a user with an external
+identity): signing in through the issuer gives the issuer's groups, but a local password sign-in, an existing
+session or an access token of that user holds no role at all.
 
 ## Code generation
 

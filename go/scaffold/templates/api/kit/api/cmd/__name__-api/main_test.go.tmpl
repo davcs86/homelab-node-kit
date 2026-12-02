@@ -188,6 +188,13 @@ func TestServeRefusesAShortInternalToken(t *testing.T) {
 	}
 }
 
+func TestUnsetExternalAccountsTakesTheDefault(t *testing.T) {
+	getenv := func(k string) string { return map[string]string{"DATA_DIR": t.TempDir()}[k] }
+	if err := run(context.Background(), []string{"migrate"}, getenv, nil, io.Discard, io.Discard); err != nil {
+		t.Fatalf("without EXTERNAL_ACCOUNTS: %v", err)
+	}
+}
+
 func TestUnknownExternalAccountsIsRefused(t *testing.T) {
 	getenv := func(k string) string {
 		return map[string]string{"DATA_DIR": t.TempDir(), "EXTERNAL_ACCOUNTS": "everyone"}[k]
