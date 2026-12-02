@@ -14,16 +14,17 @@ import ([[if .HasMCP]]
 	"strings"
 	"testing"[[if .HasMCP]]
 	"time"[[end]]
-
-	"connectrpc.com/connect"
+[[if or .HasLocal .HasSSO]]
+	"connectrpc.com/connect"[[end]]
 	"[[.KitModule]]/acl"
-	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"
-	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
+	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"[[if or .HasLocal .HasSSO]]
+	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"[[end]]
 	"[[.KitModule]]/identity"[[if or .HasLocal .HasMCP]]
 	"[[.KitModule]]/identity/local"[[end]][[if .HasSSO]]
 	"[[.KitModule]]/identity/sessionsvc"[[end]][[if .HasMCP]]
 	"[[.KitModule]]/mcp"[[end]]
-	"[[.KitModule]]/rpc"[[if .HasMCP]]
+[[- if or .HasLocal .HasSSO]]
+	"[[.KitModule]]/rpc"[[end]][[if .HasMCP]]
 	"[[.KitModule]]/session"[[end]]
 	"[[.KitModule]]/store"[[if .Postgres]]
 	"[[.KitModule]]/store/storetest"[[end]]
@@ -310,6 +311,11 @@ func TestServeRefusesAShortInternalToken(t *testing.T) {
 	database := storetest.Config(t, "postgres").DSN
 [[- end]]
 	getenv := func(k string) string {
+[[- if .HasLDAP]]
+		if v := ldapEnv(k); v != "" {
+			return v
+		}
+[[- end]]
 		return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]], "INTERNAL_API_TOKEN": "short"[[if .HasSSO]],
 			"OIDC_ISSUER": testIssuer[[end]]}[k]
 	}
@@ -318,6 +324,61 @@ func TestServeRefusesAShortInternalToken(t *testing.T) {
 		t.Fatalf("err %v: want a refusal naming INTERNAL_API_TOKEN that does not echo the token", err)
 	}
 }
+
+[[- if .HasLDAP]]
+
+// ldapEnv holds directory settings start-up accepts; nothing connects to the directory in these tests.
+func ldapEnv(k string) string {
+	return map[string]string{"LDAP_URL": "ldap://localhost:3890", "LDAP_BASE_DN": "dc=example,dc=test",
+		"LDAP_BIND_DN": "uid=svc,ou=people,dc=example,dc=test", "LDAP_BIND_PASSWORD": "a-test-bind-password"}[k]
+}
+
+// TestServeRefusesADirectoryOutsideTheTransportRule: plain ldap to a host that is not loopback, ldaps without the CA
+// file, or no directory at all is refused at start-up, naming the setting and never the bind password.
+func TestServeRefusesADirectoryOutsideTheTransportRule(t *testing.T) {
+	for name, c := range map[string]struct{ url, names string }{
+		"plain ldap to another host": {"ldap://directory.example.test:3890", "LDAP_URL"},
+		"ldaps without its CA file":  {"ldaps://directory.example.test:6360", "LDAP_CA_FILE"},
+		"no directory":               {"", "LDAP_URL"},
+	} {
+		t.Run(name, func(t *testing.T) {
+[[- if .Postgres]]
+			database := storetest.Config(t, "postgres").DSN
+[[- end]]
+			getenv := func(k string) string {
+				if k == "LDAP_URL" {
+					return c.url
+				}
+				if v := ldapEnv(k); v != "" {
+					return v
+				}
+				return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]],
+					"INTERNAL_API_TOKEN": testInternalToken[[if .HasSSO]], "OIDC_ISSUER": testIssuer[[end]]}[k]
+			}
+			err := run(context.Background(), []string{"serve"}, getenv, nil, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), c.names) || strings.Contains(err.Error(), ldapEnv("LDAP_BIND_PASSWORD")) {
+				t.Fatalf("err %v, want a refusal naming %s without the bind password", err, c.names)
+			}
+		})
+	}
+}
+[[- end]]
+[[- if and .HasLDAP (not .HasLocal)]]
+
+func TestAdminCreatesNoPasswordForDirectoryPeople(t *testing.T) {
+[[- if .Postgres]]
+	database := storetest.Config(t, "postgres").DSN
+[[- end]]
+	getenv := func(k string) string {
+		return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]]}[k]
+	}
+	err := run(context.Background(), []string{"admin", "create", "tester", "--role", "admin"}, getenv,
+		strings.NewReader("a test password, long enough\n"), io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "password sign-in is off") {
+		t.Fatalf("err %v, want a refusal naming why", err)
+	}
+}
+[[- end]]
 
 func TestUnsetExternalAccountsTakesTheDefault(t *testing.T) {
 [[- if .Postgres]]

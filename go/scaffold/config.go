@@ -55,11 +55,11 @@ type ACL struct {
 // The values this kit version generates. Known values that are not available yet are refused by name.
 var (
 	AvailableStores          = []string{"sqlite", "postgres"}
-	AvailableIdentitySources = []string{"local", "sso"}
+	AvailableIdentitySources = []string{"local", "sso", "ldap"}
 
 	plannedParts   []string
 	plannedStores  []string
-	plannedSources = []string{"ldap"}
+	plannedSources []string
 	// directorySources take roles from directory groups <tenant>-<role>, so a role must be a valid group name.
 	directorySources = []string{"sso", "ldap"}
 	serviceAuths     = []string{"token"}
@@ -166,6 +166,11 @@ func AvailableParts() []string {
 
 // hasSource reports whether nodekit.yaml lists the identity source.
 func (c Config) hasSource(source string) bool { return slices.Contains(c.Identity, source) }
+
+// hasDirectorySource reports whether a source takes roles from directory groups.
+func (c Config) hasDirectorySource() bool {
+	return slices.ContainsFunc(c.Identity, func(s string) bool { return slices.Contains(directorySources, s) })
+}
 
 // roleProblems names each role the edge platform would refuse as a directory group when a directory source is
 // configured: the platform's role pattern is the tenant-name pattern, at most 32 characters.

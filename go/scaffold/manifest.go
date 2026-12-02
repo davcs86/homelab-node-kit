@@ -75,6 +75,30 @@ func schemaHasRoleGroups() bool {
 	return true
 }
 
+// schemaHasRoles reports whether the platform schema defines top-level roles: the key that makes the platform create
+// the directory groups <tenant>-<role>, which every directory source reads.
+func schemaHasRoles() bool {
+	var s struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	return json.Unmarshal(vendoredSchema(), &s) == nil && s.Properties["roles"] != nil
+}
+
+// schemaHasLDAP reports whether the platform schema defines a top-level ldap: the key that gives the tenant's API a
+// read-only account in the platform's directory.
+func schemaHasLDAP() bool {
+	var s struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	return json.Unmarshal(vendoredSchema(), &s) == nil && s.Properties["ldap"] != nil
+}
+
+func vendoredSchema() []byte {
+	edgeSchema.Lock()
+	defer edgeSchema.Unlock()
+	return edgeSchema.json
+}
+
 // ValidateManifest checks a manifest against the edge platform's schema, vendored in edgeschema/.
 func ValidateManifest(manifest []byte) error {
 	sch, err := manifestSchema()

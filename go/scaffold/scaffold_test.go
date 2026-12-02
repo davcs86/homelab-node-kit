@@ -676,7 +676,7 @@ func TestRefusesUnknownChoice(t *testing.T) {
 		{"parts: [api]", "parts: []", "parts must contain api"},
 		{"store: sqlite", "store: mysql", `unknown store "mysql"`},
 		{"identity: [local]", "identity: [local, kerberos]", `unknown identity source "kerberos"`},
-		{"identity: [local]", "identity: [ldap]", `identity source "ldap" is not available in this kit version`},
+		{"identity: [local]", "identity: [ldap, ldap]", `identity source "ldap" is listed twice`},
 		{"identity: [local]", "identity: []", "identity must name at least one source"},
 		{"service_auth: token", "service_auth: mtls", "service_auth mtls needs the home-VM manifest kind"},
 		{"service_auth: token", "service_auth: magic", `unknown service_auth "magic"`},

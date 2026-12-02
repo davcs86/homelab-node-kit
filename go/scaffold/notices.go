@@ -17,7 +17,8 @@ import (
 const RolesFile = "api/acl/roles.yaml"
 
 // Notices returns advice that never fails check or upgrade: that RolesFile grants neither user-administration
-// permission to any role, and that an SSO tenant's edge-tenant.yml lacks keys the platform schema supports. An
+// permission to any role, and that a tenant with a directory source (sso, ldap) lacks keys of edge-tenant.yml the
+// platform schema supports. An
 // unreadable file is check's concern, not a notice.
 func Notices(dir string) []string {
 	roles, err := readRoles(dir)
@@ -59,11 +60,12 @@ func roleNames(dir string) ([]string, error) {
 	return slices.Sorted(maps.Keys(roles)), err
 }
 
-// roleGroupNotice names what an SSO tenant's edge-tenant.yml lacks of the keys the platform schema supports: the
-// top-level roles (each role of RolesFile) and groups: true on each OIDC client. Without them nobody holds a role.
+// roleGroupNotice names what a directory-source tenant's edge-tenant.yml lacks of the keys the platform schema
+// supports: the top-level roles (each role of RolesFile) and groups: true on each OIDC client. Without them nobody
+// holds a role.
 func roleGroupNotice(dir string, roles []string) string {
 	cfg, err := readConfig(dir)
-	if err != nil || !cfg.hasSource("sso") || !schemaHasRoleGroups() {
+	if err != nil || !cfg.hasDirectorySource() || !schemaHasRoles() {
 		return ""
 	}
 	b, err := os.ReadFile(filepath.Join(dir, ManifestFile))
@@ -84,13 +86,13 @@ func roleGroupNotice(dir string, roles []string) string {
 		}
 	}
 	for _, c := range m.OIDC {
-		if c["groups"] != true {
+		if schemaHasRoleGroups() && c["groups"] != true {
 			lacks = append(lacks, fmt.Sprintf("groups: true on the oidc client %v", c["client"]))
 		}
 	}
 	if len(lacks) == 0 {
 		return ""
 	}
-	return ManifestFile + " lacks keys the platform needs to give people roles through single sign-on, so nobody " +
-		"holds one and every sign-in through the provider is refused:\n    " + strings.Join(lacks, "\n    ")
+	return ManifestFile + " lacks keys the platform needs to give people roles through its directory, so nobody " +
+		"holds one and every sign-in through the provider or the directory is refused:\n    " + strings.Join(lacks, "\n    ")
 }

@@ -22,7 +22,10 @@ export default defineConfig({
 		launchOptions: executablePath ? { executablePath } : {}
 	},
 	projects: [
-		{ name: 'api-up', testIgnore: ['visual/**', 'api-down.spec.ts'] },
+		{ name: 'api-up', testIgnore: ['visual/**', 'api-down.spec.ts'[[if .HasLDAP]], 'directory-down.spec.ts'[[end]]] },
+[[- if .HasLDAP]]
+		{ name: 'directory-down', testMatch: 'directory-down.spec.ts' },
+[[- end]]
 		{ name: 'api-down', testMatch: 'api-down.spec.ts' }
 	]
 });

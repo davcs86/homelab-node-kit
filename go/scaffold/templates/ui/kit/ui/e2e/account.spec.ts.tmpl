@@ -40,11 +40,13 @@ test('a wrong current password keeps the form filled', async ({ page }) => {
 [[- else]]
 import { person, signIn } from './env';
 
-test('a person signed in through the provider has no password to change', async ({ page }) => {
+test('a person signed in through the [[if .HasPassword]]directory[[else]]provider[[end]] has no password to change', async ({ page }) => {
 	await signIn(page, person);
 	await page.goto('/account');
 	await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible();
 	await expect(page.getByLabel('Current password')).toHaveCount(0);
+[[- if not (and .HasSSO .HasPassword)]]
 	await expect(page.getByRole('button', { name: 'Link single sign-on' })).toHaveCount(0);
+[[- end]]
 });
 [[- end]]

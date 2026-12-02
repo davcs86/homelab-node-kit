@@ -1,14 +1,14 @@
 import { expect, test } from '@playwright/test';
-import { [[if .HasLocal]]nobody, origin, ownAddress, [[end]]person, sessionCookie, signIn } from './env';
+import { [[if .HasPassword]]nobody, origin, ownAddress, [[end]]person, sessionCookie, signIn } from './env';
 
 test('an anonymous visitor is sent to /login', async ({ page }) => {
 	for (const path of ['/', '/account', '/no-such-page']) {
 		await page.goto(path);
 		await expect(page).toHaveURL('/login');
 	}
-	await expect(page.getByRole('button', { name: '[[if .HasLocal]]Sign in[[else]]Sign in with SSO[[end]]', exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: '[[if .HasPassword]]Sign in[[else]]Sign in with SSO[[end]]', exact: true })).toBeVisible();
 });
-[[- if .HasLocal]]
+[[- if .HasPassword]]
 
 test.describe(() => {
 	test.use({ extraHTTPHeaders: ownAddress('auth: wrong password') });
@@ -55,7 +55,7 @@ test('signing in again ends the session the browser held', async ({ page }) => {
 	await page.goto('/');
 	await expect(page).toHaveURL('/login');
 });
-[[- if .HasLocal]]
+[[- if .HasPassword]]
 
 test.describe(() => {
 	test.use({ extraHTTPHeaders: ownAddress('auth: failed sign-in keeps the session') });

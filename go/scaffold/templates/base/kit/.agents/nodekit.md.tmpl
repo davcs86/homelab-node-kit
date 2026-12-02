@@ -133,6 +133,41 @@
   its `oidc` clients, because without role groups everyone's sign-in through the provider is refused.
 [[- end]]
 [[- end]]
+[[- if .HasLDAP]]
+- Sign-in through the directory: the login page's password is proved by binding to the platform's LDAP directory as
+  the person. The platform sets `LDAP_URL`, `LDAP_BASE_DN`, `LDAP_BIND_DN`, `LDAP_BIND_PASSWORD` (a secret) and
+  `LDAP_CA_FILE`. `LDAP_URL` must be `ldaps://`, its certificate verified against `LDAP_CA_FILE`, host name included,
+  with no way to skip that; `ldap://` is accepted only to `localhost`, `127.x.y.z` or `[::1]` (tests); StartTLS is never
+  used. The API refuses to start otherwise, naming the setting. `AUTH_MODE` `local` means password sign-in[[if .HasLocal]]: a
+  local password is tried first, and the directory only when it does not match. A directory person whose username a
+  local user holds creates nothing until an operator runs `admin link <username> --issuer ldap --subject <entryUUID>`[[else]],
+  and nobody has a local password: `admin create` and `admin reset-password` are refused, and a local user's assigned
+  roles count for nothing in the lock-out guard[[end]].
+- The service account (`LDAP_BIND_DN`) can read every person and every group in the directory, not only this tenant's;
+  it can change nothing. Its password is as sensitive as that.
+- Roles come from the directory's groups `[[.Name]]-<role>` (each person's `memberOf`), read by the service account at
+  every sign-in, and count only for a person also in the group `[[.Name]]`. A person without a role group is refused
+  and the roles recorded before are cleared. Sessions are never refreshed from the directory: a group change reaches
+  every session and access token of that person at their next sign-in, or when they are disabled here. Every role in
+  `api/acl/roles.yaml` must be a valid group name (`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, at most 32 characters).
+- A directory that cannot answer (down, a TLS failure, the service account refused, a failed read) refuses sign-in with
+  "sign-in is unavailable", not the wrong-password answer; nothing is recorded or cleared, sessions run to their expiry,
+  and the API logs `sessionsvc: directory unavailable` with the reason. Failed attempts are limited as for local
+  passwords; an outage counts against nobody.
+[[- if .LDAPKey]]
+- `edge-tenant.yml` sets `ldap: true`: the platform gives the API its account in the directory and the settings above.
+[[- else]]
+- The platform schema this kit vendors does not define `ldap` yet, so `edge-tenant.yml` asks the platform for no
+  directory account: once it does, add its key, the secret `LDAP_BIND_PASSWORD` and the CA file at `LDAP_CA_FILE` as it
+  defines them, by hand. Until then nobody signs in through the directory on the platform.
+[[- end]]
+[[- if and .RoleList (not .HasSSO)]]
+- `edge-tenant.yml` lists the roles under `roles`: the platform then creates each group `[[.Name]]-<role>`. Keep it equal
+  to `api/acl/roles.yaml`'s roles; `nodekit check` prints a notice when one is missing.
+[[- end]]
+- `scripts/directory.sh` starts a throwaway directory from the platform's image for `scripts/smoke.sh`[[if .HasUI]] and
+  `scripts/ui-e2e.sh`[[end]]; never point it at a real one.
+[[- end]]
 [[- if .Postgres]]
 - The store is PostgreSQL. The API connects through `DATABASE_URL`, the connection string: a secret, declared in
   `edge-tenant.yml` as the owner-supplied `database_url` and never written anywhere else. Its shape:

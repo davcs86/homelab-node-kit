@@ -1,5 +1,5 @@
 <script lang="ts">
-[[- if .HasLocal]]
+[[- if .HasPassword]]
 	import { applyAction, deserialize } from '$app/forms';
 [[- end]]
 	import { LoginScreen } from '@hom3lab/node-kit-ui';
@@ -8,7 +8,7 @@
 	[[if .HasSSO]]let { data } = $props();
 	[[end]]let busy = $state(false);
 	let error = $state<string>();
-[[- if .HasLocal]]
+[[- if .HasPassword]]
 
 	async function signIn(credentials: { username: string; password: string }) {
 		busy = true;
@@ -57,7 +57,7 @@
 	error={error ?? data.message}
 	passwordAvailable={data.offer.password}
 	ssoAvailable={data.offer.sso}
-	onSubmit={[[if .HasLocal]]signIn[[else]]() => {}[[end]]}
+	onSubmit={[[if .HasPassword]]signIn[[else]]() => {}[[end]]}
 	onSso={signInWithSso}
 />
 [[- else -]]

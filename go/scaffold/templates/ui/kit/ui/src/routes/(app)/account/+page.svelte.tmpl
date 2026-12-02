@@ -65,6 +65,9 @@
 	ssoLinkError={data.ssoLinkError}
 	onLinkSso={linkSso}
 />
-[[- else -]]
+[[- else if .HasLocal -]]
 <AccountScreen user={data.user} {busy} {saved} {error} onChangePassword={changePassword} />
+[[- else -]]
+<!-- Passwords are kept by the directory: none is changed here. -->
+<AccountScreen user={data.user} {busy} {saved} {error} passwordChange={false} onChangePassword={() => {}} />
 [[- end]]

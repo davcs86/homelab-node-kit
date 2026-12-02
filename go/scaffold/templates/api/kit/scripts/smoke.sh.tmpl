@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs the API image hardened as the edge runs it and checks health, the admin CLI, signing in[[if .HasMCP]], the MCP
-# listener[[end]] and restarts.
-# Needs Linux, bash, curl and a Docker daemon.
+# Runs the API image hardened as the edge runs it and checks health, the admin CLI, signing in[[if .HasLDAP]] (through a
+# test directory from scripts/directory.sh)[[end]][[if .HasMCP]], the MCP listener[[end]] and restarts.
+# Needs Linux, bash, curl[[if .HasLDAP]], openssl[[end]] and a Docker daemon.
 set -euo pipefail
 
 IMAGE="${1:?usage: smoke.sh <api-image>}"
@@ -29,9 +29,20 @@ SSO_ENV=(-e "OIDC_ISSUER=${ISSUER}"[[if .HasMCP]] -e "MCP_OAUTH_ISSUER=${ISSUER}
   -e MCP_ACCEPT_ACCESS_TOKENS=true[[end]])
 [[- end]]
 HARDENED=(--read-only --cap-drop ALL --security-opt no-new-privileges --memory 96m)
+[[- if .HasLDAP]]
+DIRECTORY="$(mktemp -d)"
+# The CA of the test directory's certificate, where the API reads it.
+LDAP_ENV=(-e LDAP_URL -e LDAP_BASE_DN -e LDAP_BIND_DN -e LDAP_BIND_PASSWORD -e LDAP_CA_FILE=/etc/ssl/ldap-ca.pem
+  -v "${DIRECTORY}/ca.pem:/etc/ssl/ldap-ca.pem:ro")
+directory() { bash "$(dirname "$0")/directory.sh" "$1" "$DIRECTORY" "${@:2}"; }
+[[- end]]
 
 cleanup() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
+[[- if .HasLDAP]]
+  directory stop || true
+  rm -rf "$DIRECTORY"
+[[- end]]
 [[- if .Postgres]]
   docker rm -f "$DATABASE" >/dev/null 2>&1 || true
 [[- else]]
@@ -86,13 +97,35 @@ ready || fail "database" "PostgreSQL not ready within 60 s"
 pass "PostgreSQL answers"
 # Passed by name (-e DATABASE_URL), never on a command line.
 export DATABASE_URL="postgres://smoke:${DATABASE_SECRET}@127.0.0.1:5432/smoke?sslmode=disable"
+[[- if .HasLDAP]]
+# The directory joins the same namespace; the API reaches it on loopback, as ldaps://localhost:6360.
+directory start [[.Name]] --network "container:${DATABASE}"
+set -a
+# shellcheck disable=SC1091 # written by directory.sh
+. "$DIRECTORY/directory.env"
+set +a
+pass "the test directory answers"
+[[- end]]
 docker run -d --name "$NAME" "${HARDENED[@]}" --network "container:${DATABASE}" -e DATABASE_URL \
-  -e INTERNAL_API_TOKEN="$TOKEN" [[if .HasSSO]]"${SSO_ENV[@]}" [[end]]"$IMAGE" >/dev/null
+  -e INTERNAL_API_TOKEN="$TOKEN" [[if .HasSSO]]"${SSO_ENV[@]}" [[end]][[if .HasLDAP]]"${LDAP_ENV[@]}" [[end]]"$IMAGE" >/dev/null
 [[- else -]]
 docker volume create "$VOLUME" >/dev/null
+[[- if .HasLDAP]]
+# The directory owns the network namespace and publishes the API's ports; the API joins it and reaches the directory on
+# loopback, as ldaps://localhost:6360.
+directory start [[.Name]] -p "127.0.0.1:${PORT}:8080"[[if .HasMCP]] -p "127.0.0.1:${MCP_PORT}:[[.MCPPort]]"[[end]]
+set -a
+# shellcheck disable=SC1091 # written by directory.sh
+. "$DIRECTORY/directory.env"
+set +a
+pass "the test directory answers"
+docker run -d --name "$NAME" "${HARDENED[@]}" -v "$VOLUME":/data --network "container:${DIRECTORY_CONTAINER}" \
+  -e INTERNAL_API_TOKEN="$TOKEN" [[if .HasSSO]]"${SSO_ENV[@]}" [[end]]"${LDAP_ENV[@]}" "$IMAGE" >/dev/null
+[[- else]]
 docker run -d --name "$NAME" "${HARDENED[@]}" -v "$VOLUME":/data -p "127.0.0.1:${PORT}:8080" \[[if .HasMCP]]
   -p "127.0.0.1:${MCP_PORT}:[[.MCPPort]]" \[[end]]
   -e INTERNAL_API_TOKEN="$TOKEN" [[if .HasSSO]]"${SSO_ENV[@]}" [[end]]"$IMAGE" >/dev/null
+[[- end]]
 [[- end]]
 wait_healthy "serve answers /healthz on a read-only root"
 
@@ -110,6 +143,13 @@ users() {
 list="$(users)" || fail "admin list" "exit $?"
 [ -z "$list" ] || fail "no user at start" "admin list shows users"
 pass "no user exists until [[if .HasLocal]]admin create[[else]]the first sign-in[[end]]"
+[[- if .HasLDAP]]
+
+# signin signs $1 in with password $2 through SignIn and prints the answer.
+signin() {
+  printf '{"username":"%s","password":"%s","clientAddress":"127.0.0.1"}' "$1" "$2" | call nodekit.identity.v1.SessionService/SignIn
+}
+[[- end]]
 
 # The tenant's own roles.yaml decides the administrator's role: one that manages users, else any.
 roles="$(admin roles | grep -v '^{' | tail -n +2)" || fail "admin roles" "exit $?"
@@ -135,6 +175,17 @@ answer="$(printf '{"username":"%s","password":"%s","clientAddress":"127.0.0.1"}'
 session="$(sed -n 's/.*"sessionToken": *"\([^"]*\)".*/\1/p' <<<"$answer")"
 [ -n "$session" ] || fail "sign in" "no session token in the answer"
 pass "the administrator signs in"
+[[- else if .HasLDAP]]
+
+# Holding [[.Name]] and [[.Name]]-${ROLE} in the directory, the first sign-in makes an administrator.
+DPERSON="$PERSON"
+secret="$(directory person "$DPERSON" [[.Name]] "[[.Name]]-${ROLE}")" || fail "directory" "could not add ${DPERSON}"
+answer="$(signin "$PERSON" "$secret")" || fail "sign in" "exit $?"
+session="$(sed -n 's/.*"sessionToken": *"\([^"]*\)".*/\1/p' <<<"$answer")"
+[ -n "$session" ] || fail "sign in" "no session token in the answer"
+list="$(users)" || fail "admin list" "exit $?"
+grep -q "^${PERSON} .*${ROLE}" <<<"$list" || fail "admin list" "${PERSON} with role ${ROLE} not listed"
+pass "the first sign-in through the directory, holding the ${ROLE} group, makes an administrator"
 [[- else]]
 
 # As the UI server does once the provider has proved the person: holding [[.Name]]-admin makes an administrator.
@@ -148,6 +199,19 @@ pass "the first sign-in through the provider, holding the ${ROLE} group, makes a
 answer="$(printf '{"issuer":"%s","subject":"sub-x%s","username":"x%s","groups":["other-%s"]}' "$ISSUER" "$SUFFIX" "$PERSON" "$ROLE" |
   call nodekit.identity.v1.SessionService/CreateOIDCSession 2>&1)" && fail "sign in" "a person in no role group signed in"
 pass "a person in no role group of this tenant is refused"
+[[- end]]
+[[- if and .HasLDAP .HasLocal]]
+DPERSON="d${PERSON}"
+secret="$(directory person "$DPERSON" [[.Name]] "[[.Name]]-${ROLE}")" || fail "directory" "could not add ${DPERSON}"
+signin "$DPERSON" "$secret" >/dev/null || fail "sign in" "a directory person was refused"
+pass "after local passwords, a person in the directory signs in through it"
+[[- end]]
+[[- if .HasLDAP]]
+status="$(printf '{"username":"%s","password":"%s-wrong","clientAddress":"127.0.0.2"}' "$DPERSON" "$secret" |
+  curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Content-Type: application/json" -H "Authorization: Bearer ${TOKEN}" \
+    --data-binary @- "http://127.0.0.1:${PORT}/nodekit.identity.v1.SessionService/SignIn")"
+[ "$status" = 401 ] || fail "sign in" "a wrong directory password got ${status}, want 401"
+pass "a wrong directory password is refused"
 [[- end]]
 
 echo '{}' | call "[[.Pkg]].v1.[[.Service]]/ListItems" "$session" >/dev/null || fail "guarded method" "exit $?"

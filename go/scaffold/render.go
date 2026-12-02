@@ -43,6 +43,10 @@ const (
 // smoke and end-to-end scripts and CI run the database a PostgreSQL tenant's tests need from it.
 const postgresImage = "postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5"
 
+// lldapImage is the platform's pinned directory image (LLDAP), which the LDAP integration test and an LDAP tenant's
+// smoke and end-to-end scripts start: the kit tests against the directory the platform runs.
+const lldapImage = "lldap/lldap:v0.6.3-alpine-rootless@sha256:ba2c50930ea998eefd5454aa678a7977448019248b1827da87d330df0b71c284"
+
 // databaseCAPath is where a PostgreSQL tenant's API reads the server's CA certificate, mounted read-only from the
 // owner secret database_ca; DATABASE_URL names it in sslrootcert.
 const databaseCAPath = "/etc/ssl/database-ca.pem"
@@ -94,7 +98,7 @@ type Part struct {
 var (
 	partsMu sync.RWMutex
 	parts   = map[string]Part{
-		"api": {Files: templateFiles("api"), Manifest: templateManifest("api")},
+		"api": {Files: apiFiles, Manifest: templateManifest("api")},
 		"ui":  {Files: uiFiles, Manifest: templateManifest("ui")},
 		"mcp": {Files: templateFiles("mcp"), Manifest: templateManifest("mcp")},
 	}
@@ -121,15 +125,21 @@ type data struct {
 	ImageRepo, CodegenImage string
 	KitModule               string
 	Header                  string
-	// HasLocal and HasSSO are set when identity lists local and sso. AuthModes are the AUTH_MODE values they
-	// allow (local, oidc, both), DefaultAuthMode the one used when AUTH_MODE is unset.
-	HasLocal, HasSSO bool
-	AuthModes        []string
-	DefaultAuthMode  string
+	// HasLocal, HasSSO and HasLDAP are set when identity lists local, sso and ldap; HasPassword when people sign in
+	// with a password (local or ldap). AuthModes are the AUTH_MODE values they allow (local: passwords, oidc, both),
+	// DefaultAuthMode the one used when AUTH_MODE is unset.
+	HasLocal, HasSSO, HasLDAP, HasPassword bool
+	AuthModes                              []string
+	DefaultAuthMode                        string
+	// LDAPImage is the directory the smoke and end-to-end scripts start; LDAPKey is set when the vendored platform
+	// schema defines ldap, so the manifest asks for the directory.
+	LDAPImage string
+	LDAPKey   bool
 	// RoleGroups is set for an SSO tenant when the vendored platform schema defines top-level roles and groups
-	// on OIDC clients; Roles are the generated role set's names, which the manifest's roles then lists.
-	RoleGroups bool
-	Roles      []string
+	// on OIDC clients; RoleList for a tenant with a directory source when it defines top-level roles. Roles are
+	// the generated role set's names, which the manifest's roles then lists.
+	RoleGroups, RoleList bool
+	Roles                []string
 	// HasUI is set when parts holds ui; KitPackageVersion is the kit's npm package version.
 	HasUI                           bool
 	UIImageRepo, KitPackageVersion  string
@@ -163,9 +173,14 @@ func newData(cfg Config) data {
 
 		HasLocal:        cfg.hasSource("local"),
 		HasSSO:          cfg.hasSource("sso"),
+		HasLDAP:         cfg.hasSource("ldap"),
+		HasPassword:     cfg.hasSource("local") || cfg.hasSource("ldap"),
 		AuthModes:       authModes(cfg),
 		DefaultAuthMode: defaultAuthMode(cfg),
+		LDAPImage:       lldapImage,
+		LDAPKey:         cfg.hasSource("ldap") && schemaHasLDAP(),
 		RoleGroups:      cfg.hasSource("sso") && schemaHasRoleGroups(),
+		RoleList:        cfg.hasDirectorySource() && schemaHasRoles(),
 		Roles:           generatedRoles(),
 
 		HasUI:             slices.Contains(cfg.Parts, "ui"),
@@ -187,11 +202,11 @@ func newData(cfg Config) data {
 	}
 }
 
-// authModes are the AUTH_MODE values the configured sources allow: local (passwords), oidc (single sign-on) and,
-// with both sources, both.
+// authModes are the AUTH_MODE values the configured sources allow: local (passwords, the tenant's or the
+// directory's), oidc (single sign-on) and, with both kinds, both.
 func authModes(cfg Config) []string {
 	var modes []string
-	if cfg.hasSource("local") {
+	if cfg.hasSource("local") || cfg.hasSource("ldap") {
 		modes = append(modes, "local")
 	}
 	if cfg.hasSource("sso") {
@@ -292,14 +307,29 @@ func templateFiles(dir string) func(Config) ([]File, error) {
 	}
 }
 
-// uiFiles renders templates/ui and, with sso among identity, templates/ui-sso: the relying party's routes.
-func uiFiles(cfg Config) ([]File, error) {
-	files, err := templateFiles("ui")(cfg)
-	if err != nil || !cfg.hasSource("sso") {
+// apiFiles renders templates/api and, with ldap among identity, templates/api-ldap: the test directory's script.
+func apiFiles(cfg Config) ([]File, error) {
+	files, err := templateFiles("api")(cfg)
+	if err != nil || !cfg.hasSource("ldap") {
 		return files, err
 	}
-	sso, err := templateFiles("ui-sso")(cfg)
-	return append(files, sso...), err
+	ldap, err := templateFiles("api-ldap")(cfg)
+	return append(files, ldap...), err
+}
+
+// uiFiles renders templates/ui and, with sso among identity, templates/ui-sso: the relying party's routes; with ldap,
+// templates/ui-ldap: the end-to-end tests of sign-in through the directory.
+func uiFiles(cfg Config) ([]File, error) {
+	files, err := templateFiles("ui")(cfg)
+	for _, extra := range []string{"sso", "ldap"} {
+		if err != nil || !cfg.hasSource(extra) {
+			continue
+		}
+		var more []File
+		more, err = templateFiles("ui-" + extra)(cfg)
+		files = append(files, more...)
+	}
+	return files, err
 }
 
 // Render returns every file cfg generates, kit-owned ones with their header, sorted by path.

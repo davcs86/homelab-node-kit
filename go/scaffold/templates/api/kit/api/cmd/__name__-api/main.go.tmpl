@@ -22,8 +22,9 @@ import (
 	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
 	"[[.KitModule]]/health"
 	"[[.KitModule]]/identity"
-	"[[.KitModule]]/identity/adminsvc"
-	"[[.KitModule]]/identity/local"
+	"[[.KitModule]]/identity/adminsvc"[[if .HasLDAP]]
+	"[[.KitModule]]/identity/ldap"[[end]][[if .HasLocal]]
+	"[[.KitModule]]/identity/local"[[end]]
 	"[[.KitModule]]/identity/sessionsvc"[[if .HasMCP]]
 	"[[.KitModule]]/mcp"[[end]]
 	"[[.KitModule]]/rpc"
@@ -37,7 +38,7 @@ import (
 	apiv1 "[[.ModulePath]]/gen/[[.Pkg]]/v1"
 	apiv1connect "[[.ModulePath]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
 )
-[[- if .HasSSO]]
+[[- if or .HasSSO .HasLDAP]]
 
 // groupPrefix starts each directory group that grants a role: <tenant>-<role>.
 const groupPrefix = "[[.Name]]-"
@@ -65,7 +66,7 @@ const (
 // identitySources are the sources compiled in, from nodekit.yaml.
 var identitySources = []string{[[range $i, $s := .Identity]][[if $i]], [[end]]"[[$s]]"[[end]]}
 
-// authModes are the AUTH_MODE values the compiled-in sources allow: local (passwords), oidc (single sign-on), both.
+// authModes are the AUTH_MODE values the compiled-in sources allow: local (passwords[[if .HasLDAP]], the directory's[[end]]), oidc (single sign-on), both.
 var authModes = []string{[[range $i, $s := .AuthModes]][[if $i]], [[end]]"[[$s]]"[[end]]}
 
 type settings struct {
@@ -107,7 +108,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	if !slices.Contains(authModes, cfg.AuthMode) {
 		return fmt.Errorf("config: AUTH_MODE must be one of %v", authModes)
 	}
-	[[if not (or .HasMCP .HasSSO)]]_[[else]]accounts[[end]], err := identity.ParseExternalAccounts(cfg.ExternalAccounts)
+	[[if not (or .HasMCP .HasSSO .HasLDAP)]]_[[else]]accounts[[end]], err := identity.ParseExternalAccounts(cfg.ExternalAccounts)
 	if err != nil {
 		return fmt.Errorf("config: EXTERNAL_ACCOUNTS %w", err)
 	}
@@ -159,8 +160,24 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 				return nil, errors.New("config: OIDC_ISSUER and MCP_OAUTH_ISSUER must name the same issuer")
 			}
 [[- end]]
-[[- if .HasSSO]]
+[[- if or .HasSSO .HasLDAP]]
 			var signIn []sessionsvc.Option
+[[- end]]
+[[- if .HasLDAP]]
+			// Password sign-in asks the directory; its settings are refused here, at start-up, never at a sign-in.
+			if cfg.AuthMode != sessionsvc.AuthModeOIDC {
+				var ls ldap.Settings
+				if err := config.Load(getenv, &ls); err != nil {
+					return nil, err
+				}
+				directory, err := ldap.New(ls, "[[.Name]]")
+				if err != nil {
+					return nil, err
+				}
+				signIn = append(signIn, sessionsvc.WithLDAP(sessionsvc.LDAP{Source: directory, GroupPrefix: groupPrefix, Accounts: accounts}))
+			}
+[[- end]]
+[[- if .HasSSO]]
 			if cfg.AuthMode != sessionsvc.AuthModeLocal {
 				if cfg.OIDCIssuer == "" {
 					return nil, errors.New("config: OIDC_ISSUER is required unless AUTH_MODE is local")
@@ -172,7 +189,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 				return nil, err
 			}
 			svc := service.New(db, log)
-			h, err := newHandler(db, roles, svc, s.InternalAPIToken, cfg.AuthMode, log[[if .HasSSO]], signIn...[[end]])
+			h, err := newHandler(db, roles, svc, s.InternalAPIToken, cfg.AuthMode, log[[if or .HasSSO .HasLDAP]], signIn...[[end]])
 			if err != nil {
 				return nil, err
 			}
@@ -199,7 +216,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 }
 
 // newHandler serves the tenant's RPCs and the kit's session, admin and access-token services behind one
-// interceptor chain, and /healthz. signIn configures the session service (sessionsvc.WithOIDC).
+// interceptor chain, and /healthz. signIn configures the session service (sessionsvc.WithOIDC, sessionsvc.WithLDAP).
 func newHandler(db *store.DB, roles acl.RoleSet, svc *service.Service, internalToken, authMode string, log *slog.Logger, signIn ...sessionsvc.Option) (http.Handler, error) {
 	internal, err := rpc.InternalTokenAuthenticator(internalToken)
 	if err != nil {
@@ -209,11 +226,11 @@ func newHandler(db *store.DB, roles acl.RoleSet, svc *service.Service, internalT
 	if err != nil {
 		return nil, err
 	}
-	sessionService, err := sessionsvc.New(db, local.NewSource(db), sessions, roles, authMode, log, signIn...)
+	sessionService, err := sessionsvc.New(db, [[if .HasLocal]]local.NewSource(db)[[else]]nil[[end]], sessions, roles, authMode, log, signIn...)
 	if err != nil {
 		return nil, err
 	}
-	admin, err := adminsvc.New(db, roles, authMode, log)
+	admin, err := adminsvc.New(db, roles, authMode, log[[if not .HasLocal]], adminsvc.WithoutLocalSource()[[end]])
 	if err != nil {
 		return nil, err
 	}

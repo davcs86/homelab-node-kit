@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Starts the API with fresh accounts[[if .HasSSO]], a stub OpenID provider[[end]] and the built UI, runs the UI's end-to-end tests, then stops the API for
-# the api-down project. `visual [args]` runs the visual tests instead. Needs Go, pnpm and ui/ installed[[if .Postgres]], and
-# Docker for the database[[end]].
+# Starts the API with fresh accounts[[if .HasSSO]], a stub OpenID provider[[end]][[if .HasLDAP]], a test directory[[end]] and the built UI, runs the UI's end-to-end tests, then[[if .HasLDAP]]
+# stops the directory for the directory-down project and[[end]] stops the API for the api-down project. `visual [args]` runs the visual
+# tests instead. Needs Go, pnpm and ui/ installed[[if or .Postgres .HasLDAP]], and Docker[[end]][[if .HasLDAP]] and openssl[[end]].
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,6 +13,10 @@ ISSUER_PID=""
 [[- end]]
 [[- if .Postgres]]
 DATABASE=""
+[[- end]]
+[[- if .HasLDAP]]
+DIRECTORY="$WORK/directory"
+DIRECTORY_SH="$PWD/scripts/directory.sh"
 [[- end]]
 API_URL="http://127.0.0.1:8080"
 export E2E_ORIGIN="http://localhost:${E2E_UI_PORT:-13000}"
@@ -26,6 +30,9 @@ cleanup() {
 [[- end]]
 [[- if .Postgres]]
   [ -z "$DATABASE" ] || docker rm -f "$DATABASE" >/dev/null 2>&1 || true
+[[- end]]
+[[- if .HasLDAP]]
+  bash "$DIRECTORY_SH" stop "$DIRECTORY" || true
 [[- end]]
   if [ "$code" -ne 0 ]; then
     for log in "$WORK"/*.log; do [ -f "$log" ] && { echo "== $log" >&2; tail -n 50 "$log" >&2; }; done
@@ -73,6 +80,16 @@ node ui/e2e/stub-issuer.ts >"$WORK/issuer.log" 2>&1 &
 ISSUER_PID=$!
 wait_for "$E2E_OIDC_ISSUER/healthz"
 [[- end]]
+[[- if .HasLDAP]]
+# The API reads the directory's settings (LDAP_*) from the environment.
+bash "$DIRECTORY_SH" start "$DIRECTORY" [[.Name]]
+set -a
+# shellcheck disable=SC1091 # written by directory.sh
+. "$DIRECTORY/directory.env"
+set +a
+# person puts $1 in the directory, in the tenant's group and the group of role $2 if given, and prints its password.
+person() { bash "$DIRECTORY_SH" person "$DIRECTORY" "$1" [[.Name]] ${2:+"[[.Name]]-$2"}; }
+[[- end]]
 # The tenant's own roles.yaml decides the roles people get: one that manages users (else any), and one that does not.
 roles="$("$WORK/api" admin roles | grep -v '^{' | tail -n +2)"
 manages='(^|,)nodekit_users:manage(,|$)'
@@ -104,6 +121,18 @@ for who in "${local_accounts[@]}"; do
   printf '%s\n' "${who#*:}" | "$WORK/api" admin create "${who%%:*}" --role "$E2E_PERSON_ROLE" >/dev/null
   "$WORK/api" admin revoke "${who%%:*}" "$E2E_PERSON_ROLE" >/dev/null
 done
+[[- if .HasLDAP]]
+# Signs in after the lock-out test needs E2E_USERNAME as the only administrator: a role without user administration if any.
+E2E_DIRECTORY_USERNAME="e2e-$(random 4)"
+E2E_DIRECTORY_PASSWORD="$(person "$E2E_DIRECTORY_USERNAME" "${E2E_MEMBER_ROLE:-$E2E_PERSON_ROLE}")"
+export E2E_DIRECTORY_USERNAME E2E_DIRECTORY_PASSWORD
+[[- end]]
+[[- else if .HasLDAP]]
+# E2E_USERNAME becomes the only administrator at its first sign-in, through its group; the member holds the role without
+# user administration, if the tenant has one, also through its group.
+E2E_PASSWORD="$(person "$E2E_USERNAME" "$E2E_PERSON_ROLE")"
+E2E_MEMBER_PASSWORD="$(person "$E2E_MEMBER_USERNAME" "$E2E_MEMBER_ROLE")"
+export E2E_USERNAME E2E_PASSWORD E2E_MEMBER_USERNAME E2E_MEMBER_PASSWORD
 [[- else]]
 # E2E_USERNAME becomes the only administrator at its first sign-in, through its group; the member's role, if the
 # tenant has one without user administration, comes from its group too.
@@ -141,8 +170,12 @@ if [ "${1:-}" = visual ]; then
   exit
 fi
 pnpm exec playwright test --project api-up --trace off "$@"
-# Arguments select tests; the api-down project runs only in a full run.
+# Arguments select tests; the [[if .HasLDAP]]directory-down and [[end]]api-down project[[if .HasLDAP]]s run[[else]] runs[[end]] only in a full run.
 [ "$#" -eq 0 ] || exit 0
+[[- if .HasLDAP]]
+bash "$DIRECTORY_SH" stop "$DIRECTORY"
+pnpm exec playwright test --project directory-down --trace off
+[[- end]]
 kill "$API_PID"
 wait "$API_PID" 2>/dev/null || true
 API_PID=""

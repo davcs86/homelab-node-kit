@@ -2,8 +2,13 @@
 import { fail } from '@sveltejs/kit';
 import { toHttpError } from '@hom3lab/node-kit-server';
 [[end -]]
+[[if or .HasLocal .HasSSO -]]
 import { server } from '../../../lib/server/api.js';
 import type { [[if .HasLocal]]Actions[[end]][[if and .HasLocal .HasSSO]], [[end]][[if .HasSSO]]PageServerLoad[[end]] } from './$types';
+[[- else -]]
+// Passwords are kept by the directory: the account page changes nothing here.
+export {};
+[[- end]]
 [[- if .HasSSO]]
 
 // Each reason the single sign-on callback sends back here after a link, as the person reads it.
@@ -20,10 +25,10 @@ const LINK_MESSAGES: Record<string, string> = {
 };
 
 export const load: PageServerLoad = ({ url }) => {
-	const { mode, offer } = server();
+	const { mode[[if .HasLocal]], offer[[end]] } = server();
 	const reason = url.searchParams.get('sso');
 	return {
-		passwordChange: offer.password,
+		passwordChange: [[if .HasLocal]]offer.password[[else]]false[[end]],
 		ssoLink: mode === 'both',
 		ssoLinked: reason === 'linked',
 		ssoLinkError:

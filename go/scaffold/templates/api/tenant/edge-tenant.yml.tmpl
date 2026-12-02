@@ -1,9 +1,13 @@
 # Manifest for the edge platform. Yours to extend; `nodekit check` requires the entries your parts need.
 schema: 1
 name: [[.Name]]
-[[- if .RoleGroups]]
+[[- if .RoleList]]
 # One directory group [[.Name]]-<role> per role; a person needs one, and the group [[.Name]], to sign in.
 roles: [ [[- range $i, $r := .Roles]][[if $i]], [[end]][[$r]][[end -]] ]
+[[- end]]
+[[- if .LDAPKey]]
+# A read-only account in the platform's directory: the API proves passwords there and reads people's groups.
+ldap: true
 [[- end]]
 images:
   api: {repository: [[.ImageRepo]]}
