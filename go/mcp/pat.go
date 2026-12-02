@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -34,8 +35,11 @@ func (v *PATVerifier) Authenticate(ctx context.Context, h http.Header) (principa
 		return principal.Principal{}, false, err
 	}
 	p, err := v.tokens.Resolve(ctx, token)
-	if err != nil {
+	switch {
+	case errors.Is(err, session.ErrInvalid):
 		return principal.Principal{}, false, err
+	case err != nil:
+		return principal.Principal{}, false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return p, true, nil
 }

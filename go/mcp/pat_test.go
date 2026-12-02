@@ -67,3 +67,24 @@ func TestRevokedPATDenied(t *testing.T) {
 		t.Fatalf("the method ran %d times, want 1", n)
 	}
 }
+
+func TestBearerSchemeIsCaseInsensitive(t *testing.T) {
+	e := newEnv(t, envOptions{})
+	token, _ := e.pat(t, e.localUser(t, "reader-case", "reader"), "reports.read")
+	h := http.Header{"Authorization": {"bEaReR " + token}}
+	pat, _ := NewPATVerifier(e.tokens)
+	if p, ok, err := pat.Authenticate(context.Background(), h); err != nil || !ok || p.Username != "reader-case" {
+		t.Fatalf("ok %t, err %v", ok, err)
+	}
+}
+
+func TestPATStoreFailureIs503(t *testing.T) {
+	e := newEnv(t, envOptions{})
+	token, _ := e.pat(t, e.localUser(t, "reader-db", "reader"), "reports.read")
+	if err := e.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.listReports(t, token); r.status != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503", r.status)
+	}
+}

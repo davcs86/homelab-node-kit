@@ -296,7 +296,7 @@ func TestNewGuardFollowsTheIdentitySources(t *testing.T) {
 		{[]string{"local", "sso"}, sso, []string{"oauth"}},
 		{[]string{"sso"}, Settings{OAuthIssuer: sso.OAuthIssuer, OAuthResource: sso.OAuthResource, AcceptAccessTokens: true}, []string{"oauth", "pat"}},
 	} {
-		g, err := NewGuard(c.sources, c.s, db, roles, tenant, nil)
+		g, err := NewGuard(c.sources, c.s, "", db, roles, tenant, nil)
 		if err != nil {
 			t.Fatalf("%v: %v", c.sources, err)
 		}
@@ -318,7 +318,7 @@ func TestNewGuardFollowsTheIdentitySources(t *testing.T) {
 		{[]string{"local"}, Settings{OAuthIssuer: "https://" + secretish}, "MCP_OAUTH_ISSUER"},
 		{[]string{"local"}, Settings{AcceptAccessTokens: true}, "MCP_ACCEPT_ACCESS_TOKENS"},
 	} {
-		_, err := NewGuard(c.sources, c.s, db, roles, tenant, nil)
+		_, err := NewGuard(c.sources, c.s, "", db, roles, tenant, nil)
 		if err == nil || !strings.Contains(err.Error(), c.names) || strings.Contains(err.Error(), secretish) {
 			t.Errorf("%v %+v: err %v, want one naming %s without the value", c.sources, c.s, err, c.names)
 		}

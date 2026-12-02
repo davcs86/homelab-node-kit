@@ -12,6 +12,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/davcs86/homelab-node-kit/go/acl"
+	"github.com/davcs86/homelab-node-kit/go/identity"
 	"github.com/davcs86/homelab-node-kit/go/principal"
 	"github.com/davcs86/homelab-node-kit/go/rpc"
 	"github.com/davcs86/homelab-node-kit/go/session"
@@ -78,10 +79,15 @@ func (g Guard) check(next http.Handler) http.Handler {
 			return
 		}
 		if g.Log != nil {
-			g.Log.InfoContext(r.Context(), "mcp: request refused", slog.String("reason", reason))
+			attrs := []any{slog.String("reason", reason)}
+			if reason == "unavailable" {
+				// The cause is a store error; it never holds the token.
+				attrs = append(attrs, slog.String("error", err.Error()))
+			}
+			g.Log.InfoContext(r.Context(), "mcp: request refused", attrs...)
 		}
 		switch {
-		case errors.Is(err, ErrIssuerUnavailable):
+		case errors.Is(err, ErrIssuerUnavailable), errors.Is(err, ErrUnavailable):
 			refuse(w, http.StatusServiceUnavailable, "issuer unavailable", "")
 		case errors.Is(err, ErrInsufficientScope):
 			refuse(w, http.StatusForbidden, "insufficient scope", g.scopeChallenge())
@@ -105,6 +111,8 @@ func (g Guard) authenticate(r *http.Request) (principal.Principal, string, error
 		switch {
 		case errors.Is(err, ErrIssuerUnavailable):
 			return p, "issuer_unavailable", err
+		case errors.Is(err, ErrUnavailable):
+			return p, "unavailable", err
 		case errors.Is(err, ErrInsufficientScope):
 			return p, "scope", err
 		case errors.Is(err, ErrNoAccount):
@@ -152,11 +160,9 @@ type Settings struct {
 	AcceptAccessTokens bool   `env:"MCP_ACCEPT_ACCESS_TOKENS"`
 }
 
-// NewGuard chooses how the MCP listener authenticates. With sso among sources it accepts OAuth access
-// tokens for the tenant (required scope tenant, groups <tenant>-<role>), and personal access tokens too
-// only when AcceptAccessTokens is set; without sso, personal access tokens only. An error names the
-// setting at fault and never holds its value.
-func NewGuard(sources []string, s Settings, db *store.DB, roles acl.RoleSet, tenant string, log *slog.Logger) (Guard, error) {
+// NewGuard accepts OAuth tokens (scope tenant, groups <tenant>-<role>) with sso among sources, plus access
+// tokens only if AcceptAccessTokens; without sso, access tokens only. Errors name the setting, never its value.
+func NewGuard(sources []string, s Settings, accounts identity.ExternalAccounts, db *store.DB, roles acl.RoleSet, tenant string, log *slog.Logger) (Guard, error) {
 	g := Guard{Log: log}
 	if !slices.Contains(sources, "sso") {
 		var errs []error
@@ -178,6 +184,7 @@ func NewGuard(sources []string, s Settings, db *store.DB, roles acl.RoleSet, ten
 	}
 	oauth, err := NewOAuthVerifier(OAuthConfig{
 		Issuer: s.OAuthIssuer, Resource: s.OAuthResource, RequiredScope: tenant, GroupPrefix: tenant + "-", Roles: roles, DB: db,
+		Accounts: accounts, Log: log,
 	})
 	if err != nil {
 		return Guard{}, err

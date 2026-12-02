@@ -1,6 +1,5 @@
-// Package mcp serves a tenant's RPCs marked with the mcp_tool option as MCP tools over Streamable HTTP.
-// A tool call is dispatched as a Connect call through the interceptor chain to the service method; no
-// tool has a handler of its own.
+// Package mcp serves the RPCs marked mcp_tool as MCP tools over Streamable HTTP. A tool has no handler:
+// its call must go through the interceptor chain to the service method.
 package mcp
 
 import (
@@ -48,9 +47,8 @@ func LoadTools(lists ...[]byte) ([]Tool, error) {
 	return all, nil
 }
 
-// Methods returns the access rules of the tools' methods only, for the chain behind the MCP listener:
-// any other procedure, the kit's user administration and token services included, has no rule there
-// and is refused. A tool whose method is not marked as a tool, or needs no permission, is an error.
+// Methods returns the rules of the tools' methods only, so the MCP chain refuses every other procedure.
+// A tool whose method is not marked mcp_tool or needs no permission is an error.
 func Methods(all map[string]rpc.MethodAccess, tools []Tool) (map[string]rpc.MethodAccess, error) {
 	out := map[string]rpc.MethodAccess{}
 	for _, t := range tools {

@@ -11,23 +11,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/davcs86/homelab-node-kit/go/acl"
+	"github.com/davcs86/homelab-node-kit/go/identity"
 	"github.com/davcs86/homelab-node-kit/go/principal"
 	"github.com/davcs86/homelab-node-kit/go/rpc"
 	"github.com/davcs86/homelab-node-kit/go/store"
+	"github.com/davcs86/homelab-node-kit/go/useradmin"
 )
 
-// The OAuth resource server's limits, as webhooks-mcp proved them against Authelia.
+// Limits of the OAuth resource server; webhooks-mcp runs with the same ones against Authelia.
 const (
 	clockSkew        = 60 * time.Second
 	keysMaxAge       = time.Hour
@@ -50,8 +54,10 @@ var (
 	ErrInsufficientScope = errors.New("mcp: the token lacks a required scope")
 	// ErrIssuerUnavailable means a key was needed and no key set fetched within the last hour is held.
 	ErrIssuerUnavailable = errors.New("mcp: the issuer cannot be reached")
-	// ErrNoAccount refuses a valid token whose subject has no enabled user in this tenant.
+	// ErrNoAccount refuses a valid token whose subject has, and may not be given, no enabled user here.
 	ErrNoAccount = errors.New("mcp: no enabled user has this identity")
+	// ErrUnavailable means a store the check needs failed; it says nothing about the credential.
+	ErrUnavailable = errors.New("mcp: the credential cannot be checked now")
 
 	errInvalidToken = errors.New("mcp: invalid access token")
 	errFetch        = errors.New("mcp: issuer fetch failed")
@@ -73,6 +79,10 @@ type OAuthConfig struct {
 	DB *store.DB
 	// Client fetches from the issuer; nil means a client that follows no redirect.
 	Client *http.Client
+	// Accounts decides what becomes of a subject no user holds; empty means provision.
+	Accounts identity.ExternalAccounts
+	// Log receives the audit line of a provisioned user; nil discards it.
+	Log *slog.Logger
 }
 
 // OAuthVerifier authenticates OAuth access tokens issued for the MCP endpoint (an rpc.Authenticator).
@@ -81,19 +91,32 @@ type OAuthVerifier struct {
 	client *http.Client
 	now    func() time.Time
 
+	admin *useradmin.Admin
+
 	mu          sync.Mutex
 	keys        map[string]*rsa.PublicKey
 	userinfo    string
 	fetched     time.Time
 	lastAttempt time.Time
+	keyFetch    chan struct{} // closed when the fetch in flight ends; nil when none is
 
-	rolesMu sync.Mutex
-	roles   map[string]cachedGroups
+	infoMu    sync.Mutex
+	infos     map[string]cachedInfo
+	infoCalls map[string]*infoCall
 }
 
-type cachedGroups struct {
-	groups  []string
-	fetched time.Time
+// cachedInfo is what userinfo said about a subject.
+type cachedInfo struct {
+	groups   []string
+	username string
+	fetched  time.Time
+}
+
+// infoCall is a userinfo fetch in flight that callers for the same subject wait on.
+type infoCall struct {
+	done chan struct{}
+	info cachedInfo
+	err  error
 }
 
 var _ rpc.Authenticator = (*OAuthVerifier)(nil)
@@ -112,11 +135,19 @@ func NewOAuthVerifier(cfg OAuthConfig) (*OAuthVerifier, error) {
 	case cfg.DB == nil:
 		return nil, errors.New("mcp: OAuth needs the database")
 	}
+	accounts, err := identity.ParseExternalAccounts(string(cfg.Accounts))
+	if err != nil {
+		return nil, fmt.Errorf("mcp: OAuthConfig.Accounts %w", err)
+	}
+	cfg.Accounts = accounts
 	client := cfg.Client
 	if client == nil {
 		client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	return &OAuthVerifier{cfg: cfg, client: client, now: time.Now, roles: map[string]cachedGroups{}}, nil
+	return &OAuthVerifier{
+		cfg: cfg, client: client, now: time.Now, admin: useradmin.New(cfg.DB, cfg.Roles, cfg.Log),
+		infos: map[string]cachedInfo{}, infoCalls: map[string]*infoCall{},
+	}, nil
 }
 
 func checkIssuer(raw string) error {
@@ -191,17 +222,19 @@ func (v *OAuthVerifier) Authenticate(ctx context.Context, h http.Header) (princi
 	if len(scopes) == 0 {
 		return principal.Principal{}, false, ErrInsufficientScope
 	}
-	userID, err := v.linkedUser(ctx, c.sub)
+	userID, username, err := v.account(ctx, c, token)
 	if err != nil {
 		return principal.Principal{}, false, err
 	}
 	groups := c.groups
 	if !c.hasGroups {
-		if groups, err = v.userGroups(ctx, c.sub, token); err != nil {
+		info, err := v.userInfo(ctx, c.sub, token)
+		if err != nil {
 			return principal.Principal{}, false, err
 		}
+		groups = info.groups
 	}
-	return principal.Principal{Kind: principal.User, UserID: userID, Username: c.username, Roles: v.rolesOf(groups), Scopes: scopes}, true, nil
+	return principal.Principal{Kind: principal.User, UserID: userID, Username: username, Roles: v.rolesOf(groups), Scopes: scopes}, true, nil
 }
 
 // bearer returns the token of the one Authorization header; ok is false without one or for another scheme.
@@ -213,10 +246,11 @@ func bearer(h http.Header) (string, bool, error) {
 	case len(v) > 1:
 		return "", false, errInvalidToken
 	}
-	token, ok := strings.CutPrefix(v[0], "Bearer ")
-	if !ok {
+	const scheme = "bearer "
+	if len(v[0]) < len(scheme) || !strings.EqualFold(v[0][:len(scheme)], scheme) {
 		return "", false, nil
 	}
+	token := v[0][len(scheme):]
 	if token == "" || len(token) > maxTokenBytes || strings.ContainsAny(token, " \t\r\n") {
 		return "", false, errInvalidToken
 	}
@@ -236,19 +270,39 @@ func (v *OAuthVerifier) rolesOf(groups []string) []string {
 	return roles
 }
 
-// linkedUser returns the enabled user whose identity is (issuer, sub).
-func (v *OAuthVerifier) linkedUser(ctx context.Context, sub string) (string, error) {
-	var id string
+// account returns the enabled user whose identity is (issuer, sub) and its username. Without one, it
+// provisions a user named by preferred_username (the token's, else userinfo's) unless Accounts is existing.
+func (v *OAuthVerifier) account(ctx context.Context, c claims, token string) (string, string, error) {
+	var id, username string
 	var disabled bool
-	err := v.cfg.DB.Reader().QueryRowContext(ctx, `SELECT u.id, u.disabled FROM identities i JOIN users u ON u.id = i.user_id
-		WHERE i.issuer = ? AND i.subject = ?`, v.cfg.Issuer, sub).Scan(&id, &disabled)
+	err := v.cfg.DB.Reader().QueryRowContext(ctx, `SELECT u.id, u.username, u.disabled FROM identities i
+		JOIN users u ON u.id = i.user_id WHERE i.issuer = ? AND i.subject = ?`, v.cfg.Issuer, c.sub).Scan(&id, &username, &disabled)
 	switch {
-	case errors.Is(err, sql.ErrNoRows) || (err == nil && disabled):
-		return "", ErrNoAccount
-	case err != nil:
-		return "", fmt.Errorf("mcp: read identity: %w", err)
+	case err == nil && disabled:
+		return "", "", ErrNoAccount
+	case err == nil:
+		return id, username, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return "", "", fmt.Errorf("%w: read identity: %w", ErrUnavailable, err)
+	case v.cfg.Accounts != identity.ProvisionAccounts:
+		return "", "", ErrNoAccount
 	}
-	return id, nil
+	username = c.username
+	if username == "" {
+		info, err := v.userInfo(ctx, c.sub, token)
+		if err != nil {
+			return "", "", err
+		}
+		username = info.username
+	}
+	id, err = v.admin.Provision(ctx, identity.Result{Issuer: v.cfg.Issuer, Subject: c.sub, Username: username})
+	switch {
+	case errors.Is(err, identity.ErrDisabled), errors.Is(err, identity.ErrLinkRequired), errors.Is(err, identity.ErrNoUsername):
+		return "", "", ErrNoAccount
+	case err != nil:
+		return "", "", fmt.Errorf("%w: provision: %w", ErrUnavailable, err)
+	}
+	return id, username, nil
 }
 
 type claims struct {
@@ -301,13 +355,10 @@ func (v *OAuthVerifier) verify(ctx context.Context, token string) (claims, error
 			return claims{}, errInvalidToken
 		}
 	}
-	c := claims{sub: stringClaim(body, "sub"), scopes: scopesOf(body)}
-	if c.sub == "" {
+	scopes, ok := scopesOf(body)
+	c := claims{sub: stringClaim(body, "sub"), scopes: scopes, username: stringClaim(body, "preferred_username")}
+	if c.sub == "" || !ok {
 		return claims{}, errInvalidToken
-	}
-	c.username = stringClaim(body, "preferred_username")
-	if c.username == "" {
-		c.username = c.sub
 	}
 	if raw, ok := body["groups"]; ok {
 		if json.Unmarshal(raw, &c.groups) != nil {
@@ -353,37 +404,58 @@ func audienceHolds(raw json.RawMessage, resource string) bool {
 	return json.Unmarshal(raw, &many) == nil && slices.Contains(many, resource)
 }
 
-// scopesOf reads scp (a list) or, without it, scope (space-separated).
-func scopesOf(body map[string]json.RawMessage) []string {
+// scopesOf reads scp (a list) or, without it, scope (space-separated, RFC 9068). An scp that is not a
+// list of strings is not read as scope: ok is false and the token is refused.
+func scopesOf(body map[string]json.RawMessage) ([]string, bool) {
 	if raw, ok := body["scp"]; ok {
 		var scp []string
-		if json.Unmarshal(raw, &scp) != nil {
-			return nil
-		}
-		return scp
+		return scp, json.Unmarshal(raw, &scp) == nil
 	}
-	return strings.Fields(stringClaim(body, "scope"))
+	return strings.Fields(stringClaim(body, "scope")), true
 }
 
-// key returns the issuer's key kid, or nil for an unknown kid. Keys come from the issuer's discovery
-// document, are used for at most keysMaxAge after a fetch, and are fetched at most once per refetchMin.
+// key returns the issuer's key kid, or nil for an unknown kid. A held key set serves without waiting.
+// One fetch runs at a time, outside the lock, at most once per refetchMin; a set older than keysMaxAge is never used.
 func (v *OAuthVerifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
 	now := v.now()
 	if k, ok := v.keys[kid]; ok && v.fresh(now) {
+		v.mu.Unlock()
 		return k, nil
 	}
-	if since := now.Sub(v.lastAttempt); v.lastAttempt.IsZero() || since < 0 || since >= refetchMin {
+	wait := v.keyFetch
+	if since := now.Sub(v.lastAttempt); wait == nil && (v.lastAttempt.IsZero() || since < 0 || since >= refetchMin) {
 		v.lastAttempt = now
-		if keys, userinfo, err := v.fetchKeys(ctx); err == nil {
-			v.keys, v.userinfo, v.fetched = keys, userinfo, now
+		done := make(chan struct{})
+		v.keyFetch, wait = done, done
+		go v.refreshKeys(context.WithoutCancel(ctx), done)
+	}
+	v.mu.Unlock()
+	if wait != nil {
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ErrIssuerUnavailable
 		}
 	}
-	if !v.fresh(now) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.fresh(v.now()) {
 		return nil, ErrIssuerUnavailable
 	}
 	return v.keys[kid], nil
+}
+
+// refreshKeys fetches the key set and, on success, replaces the held one; it closes done when it ends.
+func (v *OAuthVerifier) refreshKeys(ctx context.Context, done chan struct{}) {
+	keys, userinfo, err := v.fetchKeys(ctx)
+	v.mu.Lock()
+	if err == nil {
+		v.keys, v.userinfo, v.fetched = keys, userinfo, v.now()
+	}
+	v.keyFetch = nil
+	v.mu.Unlock()
+	close(done)
 }
 
 func (v *OAuthVerifier) fresh(now time.Time) bool {
@@ -457,6 +529,11 @@ func rsaKey(raw json.RawMessage) (string, *rsa.PublicKey, bool) {
 	return jwk.Kid, k, true
 }
 
+// statusError is an issuer answer other than 200.
+type statusError struct{ status int }
+
+func (e statusError) Error() string { return "mcp: issuer answered " + strconv.Itoa(e.status) }
+
 // getJSON fetches url, with token as bearer when set, and decodes at most maxIssuerBody bytes of JSON.
 func (v *OAuthVerifier) getJSON(ctx context.Context, url, token string, into any) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
@@ -474,50 +551,88 @@ func (v *OAuthVerifier) getJSON(ctx context.Context, url, token string, into any
 		return errFetch
 	}
 	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return statusError{res.StatusCode}
+	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxIssuerBody+1))
-	if err != nil || res.StatusCode != http.StatusOK || len(body) > maxIssuerBody || json.Unmarshal(body, into) != nil {
+	if err != nil || len(body) > maxIssuerBody || json.Unmarshal(body, into) != nil {
 		return errFetch
 	}
 	return nil
 }
 
-// userGroups returns sub's groups from the userinfo endpoint, cached for rolesCacheTTL.
-func (v *OAuthVerifier) userGroups(ctx context.Context, sub, token string) ([]string, error) {
+// userInfo returns userinfo's answer for sub, cached for rolesCacheTTL and fetched once for concurrent
+// callers. The issuer refusing the token (401, 403) is errInvalidToken; any other failure is unavailability.
+func (v *OAuthVerifier) userInfo(ctx context.Context, sub, token string) (cachedInfo, error) {
 	now := v.now()
-	v.rolesMu.Lock()
-	c, ok := v.roles[sub]
-	v.rolesMu.Unlock()
-	if age := now.Sub(c.fetched); ok && age >= 0 && age < rolesCacheTTL {
-		return c.groups, nil
+	v.infoMu.Lock()
+	if c, ok := v.infos[sub]; ok {
+		if age := now.Sub(c.fetched); age >= 0 && age < rolesCacheTTL {
+			v.infoMu.Unlock()
+			return c, nil
+		}
 	}
+	call, joined := v.infoCalls[sub]
+	if !joined {
+		call = &infoCall{done: make(chan struct{})}
+		v.infoCalls[sub] = call
+	}
+	v.infoMu.Unlock()
+	if !joined {
+		call.info, call.err = v.fetchInfo(ctx, sub, token)
+		v.infoMu.Lock()
+		delete(v.infoCalls, sub)
+		if call.err == nil {
+			v.remember(sub, call.info)
+		}
+		v.infoMu.Unlock()
+		close(call.done)
+	}
+	select {
+	case <-call.done:
+		return call.info, call.err
+	case <-ctx.Done():
+		return cachedInfo{}, ErrIssuerUnavailable
+	}
+}
+
+func (v *OAuthVerifier) fetchInfo(ctx context.Context, sub, token string) (cachedInfo, error) {
 	v.mu.Lock()
 	endpoint := v.userinfo
 	v.mu.Unlock()
 	if endpoint == "" {
-		return nil, nil
+		return cachedInfo{fetched: v.now()}, nil
 	}
 	var info struct {
-		Sub    string   `json:"sub"`
-		Groups []string `json:"groups"`
+		Sub      string   `json:"sub"`
+		Groups   []string `json:"groups"`
+		Username string   `json:"preferred_username"`
 	}
-	if err := v.getJSON(ctx, endpoint, token, &info); err != nil {
-		return nil, ErrIssuerUnavailable
+	err := v.getJSON(ctx, endpoint, token, &info)
+	var status statusError
+	switch {
+	case errors.As(err, &status) && (status.status == http.StatusUnauthorized || status.status == http.StatusForbidden):
+		return cachedInfo{}, errInvalidToken
+	case err != nil:
+		return cachedInfo{}, ErrIssuerUnavailable
+	case info.Sub != sub:
+		return cachedInfo{}, errInvalidToken
 	}
-	if info.Sub != sub {
-		return nil, errInvalidToken
-	}
-	v.rolesMu.Lock()
-	defer v.rolesMu.Unlock()
-	if len(v.roles) >= maxRolesCached {
-		for k, e := range v.roles {
+	return cachedInfo{groups: info.Groups, username: info.Username, fetched: v.now()}, nil
+}
+
+// remember caches info under sub, holding at most maxRolesCached subjects; infoMu is held.
+func (v *OAuthVerifier) remember(sub string, info cachedInfo) {
+	now := v.now()
+	if len(v.infos) >= maxRolesCached {
+		for k, e := range v.infos {
 			if age := now.Sub(e.fetched); age < 0 || age >= rolesCacheTTL {
-				delete(v.roles, k)
+				delete(v.infos, k)
 			}
 		}
-		if len(v.roles) >= maxRolesCached {
-			clear(v.roles)
+		if len(v.infos) >= maxRolesCached {
+			clear(v.infos)
 		}
 	}
-	v.roles[sub] = cachedGroups{groups: info.Groups, fetched: now}
-	return info.Groups, nil
+	v.infos[sub] = info
 }

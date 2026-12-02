@@ -25,6 +25,7 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/acl"
 	identityv1 "github.com/davcs86/homelab-node-kit/go/gen/nodekit/identity/v1"
 	"github.com/davcs86/homelab-node-kit/go/gen/nodekit/identity/v1/identityv1connect"
+	"github.com/davcs86/homelab-node-kit/go/identity"
 	"github.com/davcs86/homelab-node-kit/go/identity/adminsvc"
 	"github.com/davcs86/homelab-node-kit/go/identity/local"
 	"github.com/davcs86/homelab-node-kit/go/internal/kittest"
@@ -101,10 +102,14 @@ type stubIssuer struct {
 	down     bool
 	requests map[string]int
 	groups   map[string][]string // sub -> groups, served by userinfo
+	names    map[string]string   // sub -> preferred_username, served by userinfo
+	status   map[string]int      // sub -> userinfo status other than 200
+	gates    map[string]chan struct{}
 }
 
 func newIssuer(t *testing.T, c *clock) *stubIssuer {
-	i := &stubIssuer{t: t, clock: c, kids: []string{"k1"}, requests: map[string]int{}, groups: map[string][]string{}}
+	i := &stubIssuer{t: t, clock: c, kids: []string{"k1"}, requests: map[string]int{}, groups: map[string][]string{},
+		names: map[string]string{}, status: map[string]int{}, gates: map[string]chan struct{}{}}
 	i.srv = httptest.NewTLSServer(http.HandlerFunc(i.serve))
 	t.Cleanup(i.srv.Close)
 	return i
@@ -114,8 +119,14 @@ func (i *stubIssuer) URL() string { return i.srv.URL }
 
 func (i *stubIssuer) serve(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
-	defer i.mu.Unlock()
 	i.requests[r.URL.Path]++
+	gate := i.gates[r.URL.Path]
+	i.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
 	if i.down {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 		return
@@ -140,7 +151,15 @@ func (i *stubIssuer) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "no token", http.StatusUnauthorized)
 			return
 		}
-		writeJSON(w, map[string]any{"sub": sub, "groups": i.groups[sub]})
+		if code := i.status[sub]; code != 0 {
+			http.Error(w, "refused", code)
+			return
+		}
+		info := map[string]any{"sub": sub, "groups": i.groups[sub]}
+		if name, ok := i.names[sub]; ok {
+			info["preferred_username"] = name
+		}
+		writeJSON(w, info)
 	default:
 		http.NotFound(w, r)
 	}
@@ -149,6 +168,41 @@ func (i *stubIssuer) serve(w http.ResponseWriter, r *http.Request) {
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// hold makes requests to path wait until the returned function is called.
+func (i *stubIssuer) hold(path string) (release func()) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	gate := make(chan struct{})
+	i.gates[path] = gate
+	return sync.OnceFunc(func() {
+		i.mu.Lock()
+		delete(i.gates, path)
+		i.mu.Unlock()
+		close(gate)
+	})
+}
+
+// waitFor waits until path has been requested n times.
+func (i *stubIssuer) waitFor(t *testing.T, path string, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for i.count(path) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s requested %d times, want %d", path, i.count(path), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func (i *stubIssuer) setUserinfo(sub, name string, status int) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if name != "" {
+		i.names[sub] = name
+	}
+	i.status[sub] = status
 }
 
 func (i *stubIssuer) setDown(down bool) {
@@ -247,6 +301,8 @@ type env struct {
 type envOptions struct {
 	oauth      bool
 	acceptPATs bool
+	// accounts is the external-accounts setting; empty is the default, provision.
+	accounts identity.ExternalAccounts
 }
 
 func newEnv(t *testing.T, opts envOptions) *env {
@@ -288,7 +344,7 @@ func newEnv(t *testing.T, opts envOptions) *env {
 		e.issuer = newIssuer(t, e.clock)
 		e.oauth, err = NewOAuthVerifier(OAuthConfig{
 			Issuer: e.issuer.URL(), Resource: resource, RequiredScope: tenant, GroupPrefix: tenant + "-",
-			Roles: e.roles, DB: e.db, Client: e.issuer.srv.Client(),
+			Roles: e.roles, DB: e.db, Client: e.issuer.srv.Client(), Accounts: opts.accounts, Log: log,
 		})
 		if err != nil {
 			t.Fatal(err)
