@@ -16,6 +16,8 @@ WORKDIR /opt/protoc-gen-es
 COPY codegen/package.json codegen/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY --from=build /out/ /usr/local/bin/
+# buf (Go) reads the system CA bundle to reach buf.build; the slim image has none.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 ENV HOME=/tmp PATH=/opt/protoc-gen-es/node_modules/.bin:$PATH
 USER 10001:10001
 WORKDIR /workspace
