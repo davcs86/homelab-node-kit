@@ -1,4 +1,4 @@
-import { Code, ConnectError } from '@connectrpc/connect';
+import { Code } from '@connectrpc/connect';
 import { isHttpError, type RequestEvent } from '@sveltejs/kit';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { auth, createApiClient, sessionHandle } from '../src/index.js';
@@ -8,6 +8,7 @@ import {
 	EXPIRES_AT,
 	INTERNAL_TOKEN,
 	PASSWORD,
+	OTHER_TOKEN,
 	SESSION_TOKEN,
 	USER,
 	USERNAME,
@@ -56,13 +57,20 @@ describe('auth', () => {
 		]);
 	});
 
-	it('signIn passes on a refusal and sets no cookie', async () => {
+	it('a failed sign-in exposes a status and a fixed text only', async () => {
 		const { event, calls } = fakeEvent();
-		const err = await auth
+		const wrong = await auth
 			.signIn(event, api, { username: USERNAME, password: 'wrong' })
 			.catch((e) => e);
-		expect(err).toBeInstanceOf(ConnectError);
-		expect(err.code).toBe(Code.Unauthenticated);
+		expect(isHttpError(wrong, 401)).toBe(true);
+		expect(wrong.body.message).not.toContain('invalid username');
+
+		stub.state.fail = Code.ResourceExhausted;
+		const limited = await auth
+			.signIn(event, api, { username: USERNAME, password: PASSWORD })
+			.catch((e) => e);
+		expect(isHttpError(limited, 429)).toBe(true);
+		expect(limited.body.message).not.toContain('secret internal detail');
 		expect(calls).toEqual([]);
 	});
 
@@ -89,7 +97,7 @@ describe('auth', () => {
 	});
 
 	it('currentUser clears the cookie on unauthenticated', async () => {
-		const { event, jar } = fakeEvent({ cookies: { [COOKIE]: 'revoked' } });
+		const { event, jar } = fakeEvent({ cookies: { [COOKIE]: OTHER_TOKEN } });
 		expect(await auth.currentUser(event, api)).toBeNull();
 		expect(jar.has(COOKIE)).toBe(false);
 	});
@@ -104,6 +112,20 @@ describe('auth', () => {
 			const err = await auth.currentUser(event, client).catch((e) => e);
 			expect(isHttpError(err, 503)).toBe(true);
 			expect(jar.get(COOKIE)).toBe(SESSION_TOKEN);
+		}
+	});
+
+	it('currentUser treats a malformed cookie as no session, asks nothing and clears it', async () => {
+		for (const value of [
+			`${SESSION_TOKEN}\r\nx`,
+			`${SESSION_TOKEN.slice(1)}é`,
+			`${SESSION_TOKEN.slice(1)} `
+		]) {
+			const before = stub.state.seen.length;
+			const { event, jar } = fakeEvent({ cookies: { [COOKIE]: value } });
+			expect(await auth.currentUser(event, api)).toBeNull();
+			expect(stub.state.seen.length).toBe(before);
+			expect(jar.has(COOKIE)).toBe(false);
 		}
 	});
 

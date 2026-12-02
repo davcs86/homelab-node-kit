@@ -10,7 +10,9 @@ import { SessionService, UserSchema } from '../src/gen/nodekit/identity/v1/sessi
 export const INTERNAL_TOKEN = 'internal-token-of-at-least-32-characters';
 export const USERNAME = 'ada';
 export const PASSWORD = 'correct horse battery staple';
-export const SESSION_TOKEN = 'session-token-1';
+// The API's session token shape: 32 random bytes, base64url without padding.
+export const SESSION_TOKEN = 'S'.repeat(42) + 'A';
+export const OTHER_TOKEN = 'R'.repeat(42) + 'A';
 export const EXPIRES_AT = new Date('2030-01-02T03:04:05Z');
 export const CLIENT_ADDRESS = '203.0.113.7';
 export const USER = create(UserSchema, { id: 'u1', username: USERNAME, roles: ['admin'] });

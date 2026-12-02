@@ -6,7 +6,7 @@ const ANSWERS: Partial<Record<Code, [number, string]>> = {
 	[Code.InvalidArgument]: [400, 'The request is not valid'],
 	[Code.Unauthenticated]: [401, 'Sign in to continue'],
 	[Code.PermissionDenied]: [403, 'You do not have access to this'],
-	[Code.ResourceExhausted]: [429, 'Too many attempts, try again in a minute'],
+	[Code.ResourceExhausted]: [429, 'Too many attempts, try again later'],
 	[Code.Unavailable]: [503, 'The service is not responding, try again soon'],
 	[Code.DeadlineExceeded]: [503, 'The service is not responding, try again soon']
 };

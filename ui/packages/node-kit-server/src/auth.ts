@@ -20,16 +20,17 @@ declare global {
 }
 
 export const auth = {
-	/** Signs in with a password and sets the session cookie; a refusal throws the API's ConnectError. */
+	/** Signs in with a password and sets the session cookie; a refusal throws toHttpError's answer. */
 	async signIn(
 		event: RequestEvent,
 		api: ApiClient,
 		credentials: { username: string; password: string }
 	): Promise<User> {
-		const res = await api.session.signIn({
-			...credentials,
-			clientAddress: event.getClientAddress()
-		});
+		const res = await api.session
+			.signIn({ ...credentials, clientAddress: event.getClientAddress() })
+			.catch((err: unknown) => {
+				throw toHttpError(err);
+			});
 		if (!res.sessionToken || !res.expiresAt || !res.user)
 			throw toHttpError(new ConnectError('incomplete sign-in response', Code.Internal));
 		sessionCookie.set(event.cookies, res.sessionToken, timestampDate(res.expiresAt), api.appName);
@@ -50,7 +51,12 @@ export const auth = {
 
 	/** The signed-in user, or null. An unreachable API throws a 503 and keeps the cookie. */
 	async currentUser(event: RequestEvent, api: ApiClient): Promise<User | null> {
-		if (sessionCookie.read(event.cookies, api.appName) === undefined) return null;
+		if (sessionCookie.read(event.cookies, api.appName) === undefined) {
+			if (event.cookies.get(sessionCookie.name(api.appName)) !== undefined) {
+				sessionCookie.clear(event.cookies, api.appName);
+			}
+			return null;
+		}
 		try {
 			const res = await api.forRequest(event).session.whoAmI({});
 			return res.user ?? null;

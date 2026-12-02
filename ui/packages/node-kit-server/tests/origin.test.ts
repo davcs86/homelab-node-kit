@@ -25,5 +25,16 @@ describe('originGuard', () => {
 		expect(await status('POST', { referer: 'https://evil.example/app.example.test' })).toBe(400);
 		expect(await status('POST', { referer: 'not a url' })).toBe(400);
 		expect(await status('POST', { referer: 'https://app.example.test/login' })).toBe(200);
+		for (const method of ['PUT', 'PATCH', 'DELETE', 'patch']) {
+			expect(await status(method)).toBe(400);
+			expect(await status(method, { referer: 'https://evil.example/' })).toBe(400);
+			expect(await status(method, { referer: 'https://app.example.test/x' })).toBe(200);
+		}
+		expect(await status('get')).toBe(200);
+	});
+
+	it('a same-origin Origin decides, whatever the Referer', async () => {
+		const headers = { origin: 'https://app.example.test', referer: 'https://evil.example/' };
+		expect(await status('POST', headers)).toBe(200);
 	});
 });

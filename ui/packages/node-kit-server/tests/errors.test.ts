@@ -23,6 +23,8 @@ describe('toHttpError', () => {
 			const http = toHttpError(err);
 			expect(http.status).toBe(status);
 			expect(JSON.stringify(http.body)).not.toContain('internal detail');
+			// Retry timing belongs to the API, so no text names a duration.
+			expect(http.body.message).not.toMatch(/second|minute|hour/);
 		}
 	});
 });
