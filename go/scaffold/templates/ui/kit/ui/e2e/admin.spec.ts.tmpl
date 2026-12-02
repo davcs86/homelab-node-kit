@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 [[end -]]
 import { expect, test, type Page } from '@playwright/test';
-import { adminSkipReason, member, [[if .HasLocal]]origin, ownAddress, [[else]]memberRoleSkipReason, [[end]]person, signIn } from './env';
+import { adminSkipReason, member, [[if .HasLocal]]personRole, origin, ownAddress, [[else]]memberRoleSkipReason, [[end]]person, signIn } from './env';
 
 // One administrator at a time: the last test needs person to be the only one.
 test.describe.configure({ mode: 'serial' });
@@ -21,7 +21,7 @@ const fresh = {
 async function editRole(page: Page, username: string, checked: boolean) {
 	await page.getByRole('button', { name: `Edit roles for ${username}`, exact: true }).click();
 	const dialog = page.getByRole('dialog', { name: `Roles for ${username}` });
-	const box = dialog.getByRole('checkbox', { name: 'admin', exact: true });
+	const box = dialog.getByRole('checkbox', { name: personRole, exact: true });
 	await box.click();
 	await (checked ? expect(box).toBeChecked() : expect(box).not.toBeChecked());
 	await page.keyboard.press('Escape');
@@ -48,7 +48,7 @@ test('an administrator creates, promotes, disables and enables a user', async ({
 	await expect(user).toContainText('Active');
 
 	await editRole(page, fresh.username, true);
-	await expect(user.getByText('admin', { exact: true })).toBeVisible();
+	await expect(user.getByText(personRole, { exact: true })).toBeVisible();
 
 	await page.getByRole('button', { name: `Disable ${fresh.username}`, exact: true }).click();
 	await expect(user).toContainText('Disabled');
@@ -67,7 +67,7 @@ test('an administrator creates, promotes, disables and enables a user', async ({
 	await page.getByRole('button', { name: `Enable ${fresh.username}`, exact: true }).click();
 	await expect(user).toContainText('Active');
 	await editRole(page, fresh.username, false);
-	await expect(user.getByText('admin', { exact: true })).toHaveCount(0);
+	await expect(user.getByText(personRole, { exact: true })).toHaveCount(0);
 });
 [[- end]]
 

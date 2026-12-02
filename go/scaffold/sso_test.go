@@ -2,8 +2,10 @@ package scaffold
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -277,26 +279,29 @@ func TestRoleNamesMustBeGroupNamesWithADirectorySource(t *testing.T) {
 	}
 }
 
-// TestE2ENamesNoTenantRoleButAdmin: roles.yaml is the tenant's and upgrade never rewrites it, so the kit's end-to-end
-// files take roles from it at test time (E2E_MANAGER_ROLE, E2E_MEMBER_ROLE) and name no role of the sample set.
-func TestE2ENamesNoTenantRoleButAdmin(t *testing.T) {
+// TestE2ENamesNoSampleRole: roles.yaml is the tenant's and upgrade never rewrites it, so the kit's end-to-end files
+// take roles from it at test time (scripts/ui-e2e.sh) and name no role of the sample set, however quoted.
+func TestE2ENamesNoSampleRole(t *testing.T) {
 	sample := generatedRoles()
-	for name, config := range ssoConfigs {
+	for _, want := range []string{"admin", "member"} {
+		if !slices.Contains(sample, want) {
+			t.Fatalf("the sample role set has no %s role; this test no longer proves anything", want)
+		}
+	}
+	configs := maps.Clone(ssoConfigs)
+	configs["local"] = uiMCPConfig
+	for name, config := range configs {
 		for path, data := range rendered(t, config) {
-			if !strings.HasPrefix(path, "ui/e2e/") {
+			if !strings.HasPrefix(path, "ui/e2e/") && path != "scripts/ui-e2e.sh" && path != "scripts/smoke.sh" {
 				continue
 			}
 			for _, role := range sample {
-				if role == "admin" {
-					continue
-				}
-				if strings.Contains(string(data), "'"+role+"'") || strings.Contains(string(data), "-"+role+"`") {
-					t.Errorf("%s: %s names the sample role %q", name, path, role)
+				q, r := "['\"`]", regexp.QuoteMeta(role)
+				named := regexp.MustCompile(q + r + q + "|-" + r + q + "|--role " + r + "\\b")
+				if loc := named.FindIndex(data); loc != nil {
+					t.Errorf("%s: %s names the sample role %q: %q", name, path, role, data[loc[0]:loc[1]])
 				}
 			}
 		}
-	}
-	if !slices.Contains(sample, "member") {
-		t.Fatal("the sample role set has no member role; this test no longer proves anything")
 	}
 }

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Kit CI only, on a copy outside git: generated-ui-smoke.sh <copy> [--legacy-roles|--without-member|--renamed-member].
+# Kit CI only, on a copy outside git: generated-ui-smoke.sh <copy> [--legacy-roles|--without-member|--renamed-*].
 # Installs its UI from this checkout's packed packages (Go, pnpm, Chromium); each flag edits roles.yaml first.
 set -euo pipefail
 
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
-USAGE="usage: generated-ui-smoke.sh <tenant-dir> [--legacy-roles|--without-member|--renamed-member]"
+USAGE="usage: generated-ui-smoke.sh <tenant-dir> [--legacy-roles|--without-member|--renamed-member|--renamed-admin]"
 TENANT="$(cd "${1:?$USAGE}" && pwd)"
 MODE="${2:-}"
-case "$MODE" in "" | --legacy-roles | --without-member | --renamed-member) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+case "$MODE" in "" | --legacy-roles | --without-member | --renamed-member | --renamed-admin) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
 LEGACY=""
 [ "$MODE" != --legacy-roles ] || LEGACY=1
 PACKS="$TENANT/ui/.kit-packages"
@@ -54,10 +54,16 @@ fs.writeFileSync(file, JSON.stringify(pkg, null, '\t') + '\n');
 JS
 
 roles="$TENANT/api/acl/roles.yaml"
-if [ "$MODE" = --without-member ] || [ "$MODE" = --renamed-member ]; then
-  grep -q '^  member:' "$roles" || { echo "$MODE: $roles has no member role" >&2; exit 1; }
-  if [ "$MODE" = --without-member ]; then sed -i '/^  member:/d' "$roles"; else sed -i 's/^  member:/  viewer:/' "$roles"; fi
-fi
+case "$MODE" in
+  --without-member | --renamed-member)
+    grep -q '^  member:' "$roles" || { echo "$MODE: $roles has no member role" >&2; exit 1; }
+    if [ "$MODE" = --without-member ]; then sed -i '/^  member:/d' "$roles"; else sed -i 's/^  member:/  viewer:/' "$roles"; fi
+    ;;
+  --renamed-admin)
+    grep -q '^  admin:' "$roles" || { echo "$MODE: $roles has no admin role" >&2; exit 1; }
+    sed -i 's/^  admin:/  owner:/' "$roles"
+    ;;
+esac
 if [ -n "$LEGACY" ]; then
   sed -e 's/, nodekit_users:read, nodekit_users:manage//' -e '/^# Scopes/,$d' "$roles" >"$roles.new"
   mv "$roles.new" "$roles"

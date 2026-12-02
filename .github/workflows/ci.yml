@@ -299,6 +299,9 @@ jobs:
         run: |
           docker build -t tenant-ui:ci ui
           scripts/ui-smoke.sh tenant-ui:ci
+      - name: "UI: a role set whose administrator role is not named admin passes"
+        if: steps.parts.outputs.ui == 'true'
+        run: scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant" --renamed-admin
       - name: "UI: a role set without a member role skips the single sign-on tests that need one and passes"
         if: steps.parts.outputs.ui == 'true'
         run: scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant" --without-member

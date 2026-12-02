@@ -111,6 +111,12 @@ list="$(users)" || fail "admin list" "exit $?"
 [ -z "$list" ] || fail "no user at start" "admin list shows users"
 pass "no user exists until [[if .HasLocal]]admin create[[else]]the first sign-in[[end]]"
 
+# The tenant's own roles.yaml decides the administrator's role: one that manages users, else any.
+roles="$(admin roles | grep -v '^{' | tail -n +2)" || fail "admin roles" "exit $?"
+ROLE="$(awk '$2 ~ /(^|,)nodekit_users:manage(,|$)/ { print $1; exit }' <<<"$roles")"
+ROLE="${ROLE:-$(awk 'NR == 1 { print $1 }' <<<"$roles")}"
+[ -n "$ROLE" ] || fail "admin roles" "api/acl/roles.yaml declares no role"
+
 # call POSTs stdin as JSON to an RPC (Connect protocol) as the UI server does, with a session if given.
 call() {
   local headers=(-H "Content-Type: application/json" -H "Authorization: Bearer ${TOKEN}")
@@ -119,9 +125,9 @@ call() {
 }
 [[- if .HasLocal]]
 
-printf '%s\n' "$SECRET" | admin create "$PERSON" --role admin >/dev/null || fail "admin create" "exit $?"
+printf '%s\n' "$SECRET" | admin create "$PERSON" --role "$ROLE" >/dev/null || fail "admin create" "exit $?"
 list="$(users)" || fail "admin list" "exit $?"
-grep -q "^${PERSON} .*admin" <<<"$list" || fail "admin list" "${PERSON} with role admin not listed"
+grep -q "^${PERSON} .*${ROLE}" <<<"$list" || fail "admin list" "${PERSON} with role ${ROLE} not listed"
 pass "admin create makes the first administrator"
 
 answer="$(printf '{"username":"%s","password":"%s","clientAddress":"127.0.0.1"}' "$PERSON" "$SECRET" |
@@ -132,14 +138,14 @@ pass "the administrator signs in"
 [[- else]]
 
 # As the UI server does once the provider has proved the person: holding [[.Name]]-admin makes an administrator.
-answer="$(printf '{"issuer":"%s","subject":"sub-%s","username":"%s","groups":["[[.Name]]-admin"]}' "$ISSUER" "$SUFFIX" "$PERSON" |
+answer="$(printf '{"issuer":"%s","subject":"sub-%s","username":"%s","groups":["[[.Name]]-%s"]}' "$ISSUER" "$SUFFIX" "$PERSON" "$ROLE" |
   call nodekit.identity.v1.SessionService/CreateOIDCSession)" || fail "sign in" "exit $?"
 session="$(sed -n 's/.*"sessionToken": *"\([^"]*\)".*/\1/p' <<<"$answer")"
 [ -n "$session" ] || fail "sign in" "no session token in the answer"
 list="$(users)" || fail "admin list" "exit $?"
-grep -q "^${PERSON} .*admin" <<<"$list" || fail "admin list" "${PERSON} with role admin not listed"
-pass "the first sign-in through the provider, holding the admin group, makes an administrator"
-answer="$(printf '{"issuer":"%s","subject":"sub-x%s","username":"x%s","groups":["other-admin"]}' "$ISSUER" "$SUFFIX" "$PERSON" |
+grep -q "^${PERSON} .*${ROLE}" <<<"$list" || fail "admin list" "${PERSON} with role ${ROLE} not listed"
+pass "the first sign-in through the provider, holding the ${ROLE} group, makes an administrator"
+answer="$(printf '{"issuer":"%s","subject":"sub-x%s","username":"x%s","groups":["other-%s"]}' "$ISSUER" "$SUFFIX" "$PERSON" "$ROLE" |
   call nodekit.identity.v1.SessionService/CreateOIDCSession 2>&1)" && fail "sign in" "a person in no role group signed in"
 pass "a person in no role group of this tenant is refused"
 [[- end]]

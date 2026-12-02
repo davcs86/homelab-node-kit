@@ -72,14 +72,17 @@ export E2E_OIDC_CLIENT_ID E2E_OIDC_CLIENT_SECRET
 node ui/e2e/stub-issuer.ts >"$WORK/issuer.log" 2>&1 &
 ISSUER_PID=$!
 wait_for "$E2E_OIDC_ISSUER/healthz"
-# The tenant's own roles.yaml decides the groups people get: a role that manages users, and one that does not.
+[[- end]]
+# The tenant's own roles.yaml decides the roles people get: one that manages users (else any), and one that does not.
 roles="$("$WORK/api" admin roles | grep -v '^{' | tail -n +2)"
 manages='(^|,)nodekit_users:manage(,|$)'
 E2E_MANAGER_ROLE="$(awk -v m="$manages" '$2 ~ m { print $1; exit }' <<<"$roles")"
 E2E_MEMBER_ROLE="$(awk -v m="$manages" '$2 !~ m { print $1; exit }' <<<"$roles")"
-[ -n "$E2E_MANAGER_ROLE$E2E_MEMBER_ROLE" ] || { echo "api/acl/roles.yaml declares no role" >&2; exit 1; }
-export E2E_MANAGER_ROLE E2E_MEMBER_ROLE
-[[- end]]
+E2E_PERSON_ROLE="${E2E_MANAGER_ROLE:-$E2E_MEMBER_ROLE}"
+[ -n "$E2E_PERSON_ROLE" ] || { echo "api/acl/roles.yaml declares no role" >&2; exit 1; }
+# Says the role set was read, so a test may skip for a role the tenant lacks; without it the tests fail.
+E2E_ROLES_READ=1
+export E2E_MANAGER_ROLE E2E_MEMBER_ROLE E2E_PERSON_ROLE E2E_ROLES_READ
 E2E_USERNAME="e2e-$(random 4)"
 E2E_MEMBER_USERNAME="e2e-$(random 4)"
 [[- if .HasLocal]]
@@ -88,7 +91,7 @@ E2E_CHANGER_USERNAME="e2e-$(random 4)"
 E2E_CHANGER_PASSWORD="$(random 16)"
 E2E_MEMBER_PASSWORD="$(random 16)"
 export E2E_USERNAME E2E_PASSWORD E2E_CHANGER_USERNAME E2E_CHANGER_PASSWORD E2E_MEMBER_USERNAME E2E_MEMBER_PASSWORD
-printf '%s\n' "$E2E_PASSWORD" | "$WORK/api" admin create "$E2E_USERNAME" --role admin >/dev/null
+printf '%s\n' "$E2E_PASSWORD" | "$WORK/api" admin create "$E2E_USERNAME" --role "$E2E_PERSON_ROLE" >/dev/null
 # create needs a role; the lock-out test needs E2E_USERNAME to be the only administrator.
 local_accounts=("$E2E_CHANGER_USERNAME:$E2E_CHANGER_PASSWORD" "$E2E_MEMBER_USERNAME:$E2E_MEMBER_PASSWORD")
 [[- if .HasSSO]]
@@ -98,11 +101,12 @@ export E2E_LINKER_USERNAME E2E_LINKER_PASSWORD
 local_accounts+=("$E2E_LINKER_USERNAME:$E2E_LINKER_PASSWORD")
 [[- end]]
 for who in "${local_accounts[@]}"; do
-  printf '%s\n' "${who#*:}" | "$WORK/api" admin create "${who%%:*}" --role admin >/dev/null
-  "$WORK/api" admin revoke "${who%%:*}" admin >/dev/null
+  printf '%s\n' "${who#*:}" | "$WORK/api" admin create "${who%%:*}" --role "$E2E_PERSON_ROLE" >/dev/null
+  "$WORK/api" admin revoke "${who%%:*}" "$E2E_PERSON_ROLE" >/dev/null
 done
 [[- else]]
-# E2E_USERNAME becomes the only administrator at its first sign-in, through its group; the member holds no role.
+# E2E_USERNAME becomes the only administrator at its first sign-in, through its group; the member's role, if the
+# tenant has one without user administration, comes from its group too.
 E2E_SUBJECT="sub-$(random 6)"
 E2E_MEMBER_SUBJECT="sub-$(random 6)"
 export E2E_USERNAME E2E_SUBJECT E2E_MEMBER_USERNAME E2E_MEMBER_SUBJECT
