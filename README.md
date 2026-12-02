@@ -73,6 +73,32 @@ rules for agents live in the kit-owned `.agents/nodekit.md`. `add` prints the ma
 the kit's `SessionService`, `AdminService` and `AccessTokenService` beside its own service, through the same chain; `AUTH_MODE` decides whether password
 sign-in is open.
 
+`identity` lists the sources compiled in: `local` (passwords) and `sso` (the platform's OpenID provider). One run-time
+setting, `AUTH_MODE`, chooses among them, with the owner's apps' values: `local`, `oidc` and, with both sources,
+`both` (the default with both; otherwise the one source's mode). With `sso`, the UI server is the relying party
+(`@hom3lab/node-kit-server`'s `createOidcFlow`, routes `/auth/login`, `/auth/callback` and `/auth/link`) and hands the
+person it proved to the API's service-only `CreateOIDCSession`; the login page shows the password form, the SSO button
+or both. `identity: [sso]` alone generates no password form, password change, user creation or password reset; the
+admin CLI still disables users and links identities. Roles come from the provider's groups `<tenant>-<role>`, re-read
+at every sign-in through it; a change reaches every session of that person at their next sign-in, and nothing syncs
+in the background. With a directory source (`sso`), `nodekit check` refuses a role in `api/acl/roles.yaml` that the
+platform would refuse as a group name: it must match the tenant-name pattern and be at most 32 characters.
+
+### What this needs from the platform
+
+- Role groups and the `groups` claim (homelab-edge pull request #189, merge commit `bf8e5f1`): a manifest's top-level
+  `roles` makes the platform create one directory group `<tenant>-<role>` per role, and `groups: true` on an `oidc`
+  client releases the `groups` claim to that client (a web client in its ID token and userinfo, an MCP client in its
+  access token only). The vendored schema (`go/scaffold/edgeschema/`, `SOURCE` names the commit) decides whether a
+  generated manifest carries them: at `bf8e5f1` an SSO tenant's `edge-tenant.yml` lists every role of its role set and
+  asks for `groups` on its web and MCP clients. Generated against a schema without them, it carries neither and its
+  `.agents/nodekit.md` says what to add by hand. `nodekit check` prints a notice, without failing, when the schema
+  supports the keys and the tenant's own `edge-tenant.yml` lacks them.
+- The access group: the platform's provider admits a person to a tenant's clients only when they are in the group
+  named after the tenant. The kit does nothing about it; without a role group as well, the kit refuses the person.
+- The `groups` scope for MCP: an MCP client must ask for `groups`; the API's protected-resource metadata and its
+  challenge list it beside the tenant's scope, and a token without it is refused.
+
 With `ui` in `parts` (`nodekit new`, or `nodekit add ui` later), the tenant gets a SvelteKit app in `ui/` on
 `@hom3lab/node-kit-server` and `@hom3lab/node-kit-ui`, pinned in `ui/package.json` at the kit version (`check`
 holds them there, `upgrade` moves them): sign-in, sign-out, account and home pages, user administration (`/admin/users`, `/admin/roles`, shown to holders
