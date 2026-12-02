@@ -19,7 +19,15 @@ VOLUME="[[.Name]]-smoke-${SUFFIX}"
 [[- end]]
 TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 PERSON="smoke-${SUFFIX}"
+[[- if .HasLocal]]
 SECRET="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+[[- end]]
+[[- if .HasSSO]]
+# Never fetched here: the API only compares the issuer the UI server names with OIDC_ISSUER.
+ISSUER="https://sso-${SUFFIX}.invalid"
+SSO_ENV=(-e "OIDC_ISSUER=${ISSUER}"[[if .HasMCP]] -e "MCP_OAUTH_ISSUER=${ISSUER}" -e "MCP_OAUTH_RESOURCE=https://smoke-${SUFFIX}.invalid/mcp"
+  -e MCP_ACCEPT_ACCESS_TOKENS=true[[end]])
+[[- end]]
 HARDENED=(--read-only --cap-drop ALL --security-opt no-new-privileges --memory 96m)
 
 cleanup() {
@@ -79,12 +87,12 @@ pass "PostgreSQL answers"
 # Passed by name (-e DATABASE_URL), never on a command line.
 export DATABASE_URL="postgres://smoke:${DATABASE_SECRET}@127.0.0.1:5432/smoke?sslmode=disable"
 docker run -d --name "$NAME" "${HARDENED[@]}" --network "container:${DATABASE}" -e DATABASE_URL \
-  -e INTERNAL_API_TOKEN="$TOKEN" "$IMAGE" >/dev/null
+  -e INTERNAL_API_TOKEN="$TOKEN" [[if .HasSSO]]"${SSO_ENV[@]}" [[end]]"$IMAGE" >/dev/null
 [[- else -]]
 docker volume create "$VOLUME" >/dev/null
 docker run -d --name "$NAME" "${HARDENED[@]}" -v "$VOLUME":/data -p "127.0.0.1:${PORT}:8080" \[[if .HasMCP]]
   -p "127.0.0.1:${MCP_PORT}:[[.MCPPort]]" \[[end]]
-  -e INTERNAL_API_TOKEN="$TOKEN" "$IMAGE" >/dev/null
+  -e INTERNAL_API_TOKEN="$TOKEN" [[if .HasSSO]]"${SSO_ENV[@]}" [[end]]"$IMAGE" >/dev/null
 [[- end]]
 wait_healthy "serve answers /healthz on a read-only root"
 
@@ -101,12 +109,7 @@ users() {
 
 list="$(users)" || fail "admin list" "exit $?"
 [ -z "$list" ] || fail "no user at start" "admin list shows users"
-pass "no user exists until admin create"
-
-printf '%s\n' "$SECRET" | admin create "$PERSON" --role admin >/dev/null || fail "admin create" "exit $?"
-list="$(users)" || fail "admin list" "exit $?"
-grep -q "^${PERSON} .*admin" <<<"$list" || fail "admin list" "${PERSON} with role admin not listed"
-pass "admin create makes the first administrator"
+pass "no user exists until [[if .HasLocal]]admin create[[else]]the first sign-in[[end]]"
 
 # call POSTs stdin as JSON to an RPC (Connect protocol) as the UI server does, with a session if given.
 call() {
@@ -114,12 +117,32 @@ call() {
   [ -z "${2:-}" ] || headers+=(-H "X-Session-Token: $2")
   curl -fsS -X POST "${headers[@]}" --data-binary @- "http://127.0.0.1:${PORT}/$1"
 }
+[[- if .HasLocal]]
+
+printf '%s\n' "$SECRET" | admin create "$PERSON" --role admin >/dev/null || fail "admin create" "exit $?"
+list="$(users)" || fail "admin list" "exit $?"
+grep -q "^${PERSON} .*admin" <<<"$list" || fail "admin list" "${PERSON} with role admin not listed"
+pass "admin create makes the first administrator"
 
 answer="$(printf '{"username":"%s","password":"%s","clientAddress":"127.0.0.1"}' "$PERSON" "$SECRET" |
   call nodekit.identity.v1.SessionService/SignIn)" || fail "sign in" "exit $?"
 session="$(sed -n 's/.*"sessionToken": *"\([^"]*\)".*/\1/p' <<<"$answer")"
 [ -n "$session" ] || fail "sign in" "no session token in the answer"
 pass "the administrator signs in"
+[[- else]]
+
+# As the UI server does once the provider has proved the person: holding [[.Name]]-admin makes an administrator.
+answer="$(printf '{"issuer":"%s","subject":"sub-%s","username":"%s","groups":["[[.Name]]-admin"]}' "$ISSUER" "$SUFFIX" "$PERSON" |
+  call nodekit.identity.v1.SessionService/CreateOIDCSession)" || fail "sign in" "exit $?"
+session="$(sed -n 's/.*"sessionToken": *"\([^"]*\)".*/\1/p' <<<"$answer")"
+[ -n "$session" ] || fail "sign in" "no session token in the answer"
+list="$(users)" || fail "admin list" "exit $?"
+grep -q "^${PERSON} .*admin" <<<"$list" || fail "admin list" "${PERSON} with role admin not listed"
+pass "the first sign-in through the provider, holding the admin group, makes an administrator"
+answer="$(printf '{"issuer":"%s","subject":"sub-x%s","username":"x%s","groups":["other-admin"]}' "$ISSUER" "$SUFFIX" "$PERSON" |
+  call nodekit.identity.v1.SessionService/CreateOIDCSession 2>&1)" && fail "sign in" "a person in no role group signed in"
+pass "a person in no role group of this tenant is refused"
+[[- end]]
 
 echo '{}' | call "[[.Pkg]].v1.[[.Service]]/ListItems" "$session" >/dev/null || fail "guarded method" "exit $?"
 pass "a guarded method accepts the session"
@@ -140,6 +163,11 @@ pass "the MCP listener refuses the internal token"
 status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:${PORT}/mcp")"
 [ "$status" = 404 ] || fail "mcp" "the internal listener answered /mcp with ${status}"
 pass "the internal listener does not serve /mcp"
+[[- if .HasSSO]]
+meta="$(curl -fsS "http://127.0.0.1:${MCP_PORT}/.well-known/oauth-protected-resource/mcp")" || fail "mcp" "no metadata"
+grep -q '"groups"' <<<"$meta" || fail "mcp" "the protected-resource metadata does not list the groups scope"
+pass "the MCP listener's metadata asks for the groups scope"
+[[- end]]
 
 answer="$(echo '{"name":"smoke","scopes":["items.read"],"ttl":"3600s"}' |
   call nodekit.identity.v1.AccessTokenService/CreateToken "$session")" || fail "create token" "exit $?"

@@ -28,7 +28,11 @@ pass "image runs as 10001:10001"
 # Port 9 has no API behind it: the UI must start and report it.
 docker run -d --name "$NAME" "${HARDENED[@]}" -p "127.0.0.1:${PORT}:[[.UIPort]]" \
   -e INTERNAL_API_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
-  -e API_BASE_URL=http://127.0.0.1:9 -e ORIGIN="http://localhost:${PORT}" "$IMAGE" >/dev/null
+  -e API_BASE_URL=http://127.0.0.1:9 -e ORIGIN="http://localhost:${PORT}" \[[if .HasSSO]]
+  -e OIDC_ISSUER=https://sso.invalid -e OIDC_CLIENT_ID=smoke \
+  -e OIDC_CLIENT_SECRET="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+  -e SESSION_SEAL_KEY="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" \[[end]]
+  "$IMAGE" >/dev/null
 for _ in $(seq 1 30); do
   [ "$(status /healthz)" = 200 ] && break
   sleep 1
