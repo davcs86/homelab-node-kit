@@ -144,16 +144,19 @@
   and nobody has a local password: `admin create` and `admin reset-password` are refused, and a local user's assigned
   roles count for nothing in the lock-out guard[[end]].
 - The service account (`LDAP_BIND_DN`) can read every person and every group in the directory, not only this tenant's;
-  it can change nothing. Its password is as sensitive as that.
+  it can change nothing, and its own entry is never taken for a person. Its password is as sensitive as that.
 - Roles come from the directory's groups `[[.Name]]-<role>` (each person's `memberOf`), read by the service account at
-  every sign-in, and count only for a person also in the group `[[.Name]]`. A person without a role group is refused
-  and the roles recorded before are cleared. Sessions are never refreshed from the directory: a group change reaches
-  every session and access token of that person at their next sign-in, or when they are disabled here. Every role in
+  every sign-in, before the person is bound as. Someone outside the group `[[.Name]]` gets the wrong-password answer,
+  right password or not, and an account linked to them loses its roles; someone in it without a role group is refused
+  and the roles recorded before are cleared. Sessions are never refreshed from the directory: a group change, or the
+  person's removal, reaches their sessions and access tokens at their next sign-in attempt, or when disabled here. Every role in
   `api/acl/roles.yaml` must be a valid group name (`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, at most 32 characters).
 - A directory that cannot answer (down, a TLS failure, the service account refused, a failed read) refuses sign-in with
   "sign-in is unavailable", not the wrong-password answer; nothing is recorded or cleared, sessions run to their expiry,
-  and the API logs `sessionsvc: directory unavailable` with the reason. Failed attempts are limited as for local
-  passwords; an outage counts against nobody.
+  and the API logs `sessionsvc: directory unavailable` with the kit's reason and the kind of failure. Failed attempts
+  are limited as for local passwords; an attempt leaves the count only when no password was checked for it. Refusals
+  take at least 500 ms; each is audited with the attempted username (first 64 bytes, escaped), so a password typed
+  into the username field is recorded.
 [[- if .LDAPKey]]
 - `edge-tenant.yml` sets `ldap: true`: the platform gives the API its account in the directory and the settings above.
 [[- else]]

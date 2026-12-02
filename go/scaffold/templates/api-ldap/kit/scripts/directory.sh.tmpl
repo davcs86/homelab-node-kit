@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Test-only: a throwaway directory from the platform's pinned image, LDAPS on a certificate from a CA made here.
-#   directory.sh start <dir> <tenant> [<docker run option> ...]  writes <dir>/directory.env (LDAP_*, DIRECTORY_CONTAINER)
-#   directory.sh person <dir> <uid> [<group> ...]                prints the person's new password
-#   directory.sh stop <dir>
-# Without options the LDAPS port is published on 127.0.0.1; options (ports to publish, a network) replace that, and
-# a container sharing the directory's network reaches it as ldaps://localhost:6360.
-# Needs bash, openssl and a Docker daemon.
-# GraphQL variables are written $name: single quotes keep them from the shell.
-# shellcheck disable=SC2016
+# Needs bash, openssl and Docker; `directory.sh --help` says how to use it.
+# shellcheck disable=SC2016 # GraphQL variables are written $name: single quotes keep them from the shell
 set -euo pipefail
+
+HELP='usage:
+  directory.sh start <dir> <tenant> [<docker run option> ...]  writes <dir>/directory.env (LDAP_*, DIRECTORY_CONTAINER)
+  directory.sh person <dir> <uid> [<group> ...]                prints the new password of the person it adds
+  directory.sh stop <dir>
+Without options the LDAPS port is published on 127.0.0.1; options (ports to publish, a network) replace that, and a
+container sharing the directory'"'"'s network reaches it as ldaps://localhost:6360.'
+case "${1:-}" in -h | --help) echo "$HELP"; exit 0 ;; esac
 
 IMAGE="[[.LDAPImage]]"
 BASE_DN="dc=example,dc=test"
@@ -21,12 +23,14 @@ name() { case "$1" in "" | *[!a-z0-9_-]*) die "name ${1@Q} must be [a-z0-9_-]+" 
 CMD="${1:-}"
 DIR="${2:?usage: directory.sh start|person|stop <dir> ...}"
 
-# call POSTs stdin to the directory's HTTP API from inside its container; its port is never published.
+# call POSTs stdin to the directory's HTTP API from inside its container; its port is never published. The token goes
+# in by environment, never on a command line.
 call() {
-  local auth=()
-  [ ! -f "$DIR/token" ] || auth=(-H "Authorization: Bearer $(cat "$DIR/token")")
-  docker exec -i "$CONTAINER" curl -fsS -H 'Content-Type: application/json' "${auth[@]}" --data-binary @- \
-    "http://127.0.0.1:17170$1"
+  local token=""
+  [ ! -f "$DIR/token" ] || token="$(cat "$DIR/token")"
+  LLDAP_TOKEN=$token docker exec -i -e LLDAP_TOKEN "$CONTAINER" sh -c \
+    'curl -fsS -H "Content-Type: application/json" ${LLDAP_TOKEN:+-H "Authorization: Bearer $LLDAP_TOKEN"} --data-binary @- "$1"' \
+    _ "http://127.0.0.1:17170$1"
 }
 
 gql() {
@@ -58,10 +62,10 @@ new_person() {
   domain="$(random 4).invalid"
   gql 'mutation($u: CreateUserInput!){createUser(user: $u){id}}' "{\"u\":{\"id\":\"$uid\",\"email\":\"$uid@$domain\"}}" >/dev/null
   password="$(random 18)"
-  # The password goes in by environment, never on a command line.
-  LLDAP_USER_PASSWORD=$password docker exec -e LLDAP_USER_PASSWORD "$CONTAINER" /app/lldap_set_password \
-    --base-url http://127.0.0.1:17170 --token="$(cat "$DIR/token")" --username "$uid" >/dev/null ||
-    die "could not set the password of $uid"
+  # The password and the token go in by environment, never on a docker command line.
+  LLDAP_USER_PASSWORD=$password LLDAP_TOKEN=$(cat "$DIR/token") docker exec -e LLDAP_USER_PASSWORD -e LLDAP_TOKEN \
+    "$CONTAINER" sh -c '/app/lldap_set_password --base-url http://127.0.0.1:17170 --token="$LLDAP_TOKEN" --username "$1"' \
+    _ "$uid" >/dev/null || die "could not set the password of $uid"
   for group in "$@"; do
     name "$group"
     gql 'mutation($u: String!, $g: Int!){addUserToGroup(userId: $u, groupId: $g){ok}}' \
