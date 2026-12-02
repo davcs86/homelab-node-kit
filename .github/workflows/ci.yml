@@ -99,7 +99,58 @@ jobs:
           for _ in $(seq 1 60); do ready && break; sleep 1; done
           ready
           echo "NODEKIT_TEST_POSTGRES_TLS=$dir" >> "$GITHUB_ENV"
+      - name: PgBouncer 1.26 (the platform's package and settings) in front of that server, TLS on both sides
+        # Mirrors roles/db_host's pgbouncer.ini; the wildcard database, admin user and server TLS are the test's own.
+        run: |
+          tls="$RUNNER_TEMP/postgres-tls"
+          address="$(jq -r .server "$tls/tls.json")"
+          address="${address%:*}"
+          pooler="$RUNNER_TEMP/pgbouncer"
+          mkdir -p "$pooler" "$RUNNER_TEMP/postgres-tls-pooled"
+          cp "$tls/ca.pem" "$tls/pooler.pem" "$tls/pooler-key.pem" "$pooler/"
+          secret="$(cat "$tls/password")"
+          printf '"nodekit" "%s"\n' "$secret" >"$pooler/userlist.txt"
+          cat >"$pooler/pgbouncer.ini" <<EOF
+          [databases]
+          * = host=${address} port=55433
+
+          [pgbouncer]
+          listen_addr = 0.0.0.0
+          listen_port = 6432
+          unix_socket_dir =
+          auth_type = scram-sha-256
+          auth_file = /etc/pgbouncer/ci/userlist.txt
+          admin_users = nodekit
+          pool_mode = transaction
+          max_client_conn = 200
+          default_pool_size = 10
+          max_prepared_statements = 100
+          ignore_startup_parameters = extra_float_digits
+          client_tls_sslmode = require
+          client_tls_cert_file = /etc/pgbouncer/ci/pooler.pem
+          client_tls_key_file = /etc/pgbouncer/ci/pooler-key.pem
+          server_tls_sslmode = verify-full
+          server_tls_ca_file = /etc/pgbouncer/ci/ca.pem
+          EOF
+          chmod a+r "$pooler"/*
+          docker build -q -t nodekit-pgbouncer ../testdata/pgbouncer >/dev/null
+          docker run -d --name pgbouncer -p 56433:6432 -v "$pooler:/etc/pgbouncer/ci:ro" nodekit-pgbouncer >/dev/null
+          for _ in $(seq 1 30); do (exec 3<>"/dev/tcp/${address}/56433") 2>/dev/null && break; sleep 1; done
+          (exec 3<>"/dev/tcp/${address}/56433") || { docker logs pgbouncer; exit 1; }
+          q="sslmode=verify-full&sslrootcert=${tls}/ca.pem"
+          printf '{"admin": "postgres://nodekit:%s@%s:56433/pgbouncer?%s", "pooled": "postgres://nodekit:%s@%s:56433/postgres?%s"}\n' \
+            "$secret" "$address" "$q" "$secret" "$address" "$q" >"$pooler/pgbouncer.json"
+          cp "$tls"/ca.pem "$tls"/ca-key.pem "$RUNNER_TEMP/postgres-tls-pooled/"
+          jq --arg s "${address}:56433" '.server = $s' "$tls/tls.json" >"$RUNNER_TEMP/postgres-tls-pooled/tls.json"
+          echo "NODEKIT_TEST_PGBOUNCER=$pooler/pgbouncer.json" >> "$GITHUB_ENV"
       - run: go test -race ./...
+      - name: The kit's suite and the TLS cases again, through PgBouncer; then PgBouncer must have served them
+        # scaffold is left out: it tests generation, and its tenants' database tests ran in the step above.
+        run: |
+          pooled="$(jq -r .pooled "$NODEKIT_TEST_PGBOUNCER")"
+          NODEKIT_TEST_POSTGRES="$pooled" NODEKIT_TEST_POSTGRES_TLS="$RUNNER_TEMP/postgres-tls-pooled" \
+            go test -race -count=1 $(go list ./... | grep -v /scaffold)
+          NODEKIT_TEST_PGBOUNCER_XACTS=1000 go test -count=1 -v -run TestPgBouncerIsInThePath ./store/postgres
 
   ui:
     runs-on: ubuntu-24.04

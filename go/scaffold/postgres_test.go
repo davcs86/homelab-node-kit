@@ -152,3 +152,21 @@ func TestPostgresImageHasOneSource(t *testing.T) {
 		t.Errorf("the generated ci.yml does not run %s with %s", postgresImage, postgresInitDBArgs)
 	}
 }
+
+// TestPgBouncerIsPinnedOnce: CI's PgBouncer is the platform's PGDG package at its exact version on a digest-pinned
+// Debian 13, both pinned in testdata/pgbouncer/Dockerfile only; ci.yml builds that and installs no PgBouncer itself.
+func TestPgBouncerIsPinnedOnce(t *testing.T) {
+	const version = "1.26.0-4.pgdg13+1"
+	root := filepath.Join(kitPath, "..")
+	dockerfile := read(t, root, "testdata/pgbouncer/Dockerfile")
+	if !regexp.MustCompile(`(?m)^FROM debian:13\.[0-9]+-slim@sha256:[0-9a-f]{64}$`).MatchString(dockerfile) {
+		t.Error("the PgBouncer image's base is not a digest-pinned Debian 13")
+	}
+	if strings.Count(dockerfile, "pgbouncer="+version) != 1 || strings.Count(dockerfile, "pgbouncer=") != 1 {
+		t.Errorf("the Dockerfile does not install exactly pgbouncer=%s", version)
+	}
+	ci := read(t, root, ".github/workflows/ci.yml")
+	if strings.Contains(ci, "pgbouncer=") || strings.Contains(ci, "install pgbouncer") || !strings.Contains(ci, "docker build -q -t nodekit-pgbouncer ../testdata/pgbouncer") {
+		t.Error("ci.yml must run PgBouncer only from testdata/pgbouncer")
+	}
+}

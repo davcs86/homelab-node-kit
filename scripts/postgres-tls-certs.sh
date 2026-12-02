@@ -20,8 +20,13 @@ openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=nodeki
 printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "$san" >server.ext
 openssl x509 -req -in server.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 2 -extfile server.ext \
   -out server.pem 2>/dev/null
-chmod 600 server-key.pem ca-key.pem
-rm -f server.csr server.ext ca.srl
+# A pooler in front of the server gets its own certificate, for the same host, from the same CA.
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=nodekit test pooler" \
+  -keyout pooler-key.pem -out pooler.csr 2>/dev/null
+openssl x509 -req -in pooler.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 2 -extfile server.ext \
+  -out pooler.pem 2>/dev/null
+chmod 600 server-key.pem pooler-key.pem ca-key.pem
+rm -f server.csr pooler.csr server.ext ca.srl
 
 head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >password
 printf '{"server": "%s", "in_cert": "%s", "not_in_cert": "%s", "user": "%s", "password": "%s"}\n' \
