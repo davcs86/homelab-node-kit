@@ -19,9 +19,10 @@ const (
 	EnvPgBouncerXacts = "NODEKIT_TEST_PGBOUNCER_XACTS"
 )
 
-// wantPgBouncer is the platform's PgBouncer series and the settings it runs with (roles/db_host).
+// wantPgBouncer is the platform's PgBouncer settings (roles/db_host; default_pool_size is db_pgbouncer_pool_size).
 var wantPgBouncer = map[string]string{
-	"pool_mode": "transaction", "max_prepared_statements": "100", "client_tls_sslmode": "require", "auth_type": "scram-sha-256",
+	"pool_mode": "transaction", "max_prepared_statements": "100", "client_tls_sslmode": "require",
+	"auth_type": "scram-sha-256", "default_pool_size": "20",
 }
 
 // TestPgBouncerIsInThePath proves the pooled URL reaches PgBouncer 1.26 in transaction mode: its console's

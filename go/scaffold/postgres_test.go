@@ -115,13 +115,18 @@ func TestCheckRequiresTheDatabaseSecret(t *testing.T) {
 func TestPostgresImageHasOneSource(t *testing.T) {
 	ci := read(t, filepath.Join(kitPath, ".."), ".github/workflows/ci.yml")
 	images := regexp.MustCompile(`(?m)^\s*image: (postgres:\S+)$`).FindAllStringSubmatch(ci, -1)
-	args := regexp.MustCompile(`(?m)^\s*POSTGRES_INITDB_ARGS: (.+)$`).FindAllStringSubmatch(ci, -1)
-	if len(images) != 2 || len(args) != 2 {
-		t.Fatalf("ci.yml has %d PostgreSQL services and %d initdb arguments, want 2 of each", len(images), len(args))
+	args := regexp.MustCompile(`POSTGRES_INITDB_ARGS(?:: |=)([^"\n]+)`).FindAllStringSubmatch(ci, -1)
+	if len(images) != 2 || len(args) != 3 {
+		t.Fatalf("ci.yml has %d PostgreSQL services and %d initdb arguments, want 2 services and 3 servers", len(images), len(args))
 	}
-	for i := range images {
-		if images[i][1] != postgresImage || args[i][1] != postgresInitDBArgs {
-			t.Errorf("ci.yml runs %s with %s, render.go pins %s with %s", images[i][1], args[i][1], postgresImage, postgresInitDBArgs)
+	for _, image := range images {
+		if image[1] != postgresImage {
+			t.Errorf("ci.yml runs %s, render.go pins %s", image[1], postgresImage)
+		}
+	}
+	for _, arg := range args {
+		if arg[1] != postgresInitDBArgs {
+			t.Errorf("ci.yml initialises a server with %s, render.go pins %s", arg[1], postgresInitDBArgs)
 		}
 	}
 	anyImage := regexp.MustCompile(`postgres:[0-9]\S*`)

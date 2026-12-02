@@ -93,9 +93,10 @@ jobs:
           DATABASE_SECRET="$(cat "$dir/password")"
           echo "::add-mask::${DATABASE_SECRET}"
           docker run -d --name postgres-tls -p 55433:5432 -e POSTGRES_USER=nodekit -e "POSTGRES_PASSWORD=${DATABASE_SECRET}" \
+            -e "POSTGRES_INITDB_ARGS=--locale-provider=icu --icu-locale=tr-TR" \
             -v "$dir/server.pem:/tls/server.pem:ro" -v "$dir/server-key.pem:/tls/server-key.pem:ro" \
             postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5 \
-            -c ssl=on -c ssl_cert_file=/tls/server.pem -c ssl_key_file=/tls/server-key.pem >/dev/null
+            -c ssl=on -c ssl_cert_file=/tls/server.pem -c ssl_key_file=/tls/server-key.pem -c max_connections=100 >/dev/null
           ready() { docker exec postgres-tls pg_isready -q -h 127.0.0.1 -U nodekit; }
           for _ in $(seq 1 60); do ready && break; sleep 1; done
           ready
@@ -125,7 +126,7 @@ jobs:
           admin_users = nodekit
           pool_mode = transaction
           max_client_conn = 200
-          default_pool_size = 10
+          default_pool_size = 20
           max_prepared_statements = 100
           ignore_startup_parameters = extra_float_digits
           client_tls_sslmode = require
