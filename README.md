@@ -73,9 +73,10 @@ rules for agents live in the kit-owned `.agents/nodekit.md`. `add` prints the ma
 the kit's `SessionService`, `AdminService` and `AccessTokenService` beside its own service, through the same chain; `AUTH_MODE` decides whether password
 sign-in is open.
 
-`identity` lists the sources compiled in: `local` (passwords) and `sso` (the platform's OpenID provider). One run-time
-setting, `AUTH_MODE`, chooses among them, with the owner's apps' values: `local`, `oidc` and, with both sources,
-`both` (the default with both; otherwise the one source's mode). With `sso`, the UI server is the relying party
+`identity` lists the sources compiled in: `local` (passwords), `sso` (the platform's OpenID provider) and `ldap` (the
+platform's LDAP directory). One run-time setting, `AUTH_MODE`, chooses among them, with the owner's apps' values:
+`local` (password sign-in: local passwords, the directory's, or the local password first and then the directory's),
+`oidc` and, with both kinds, `both` (the default with both; otherwise the one kind's mode). With `sso`, the UI server is the relying party
 (`@hom3lab/node-kit-server`'s `createOidcFlow`, routes `/auth/login`, `/auth/callback` and `/auth/link`) and hands the
 person it proved to the API's service-only `CreateOIDCSession`; the login page shows the password form, the SSO button
 or both. `identity: [sso]` alone generates no password form, password change, user creation or password reset; the
@@ -83,6 +84,25 @@ admin CLI still disables users and links identities. Roles come from the provide
 at every sign-in through it; a change reaches every session of that person at their next sign-in, and nothing syncs
 in the background. With a directory source (`sso`), `nodekit check` refuses a role in `api/acl/roles.yaml` that the
 platform would refuse as a group name: it must match the tenant-name pattern and be at most 32 characters.
+
+With `ldap`, the API proves a password by binding to the directory as the person (`go/identity/ldap`), after finding
+their one entry `uid=<username>` under `ou=people` as the tenant's read-only service account, which also reads their
+`memberOf`. The platform sets `LDAP_URL`, `LDAP_BASE_DN`, `LDAP_BIND_DN`, `LDAP_BIND_PASSWORD` and `LDAP_CA_FILE`.
+Transport: `ldaps://` only, the certificate verified against `LDAP_CA_FILE` with its host name and no way to skip it;
+`ldap://` only to `localhost`, `127.x.y.z` or `[::1]` as written (tests); no StartTLS; anything else stops the API at
+start-up, naming the setting. The service account can read every person and group in the directory, not only this
+tenant's. Roles map from `<tenant>-<role>` groups exactly as for single sign-on, counted only for a member of the group
+named after the tenant, and the person is admitted through the same decision (`useradmin.Admin.Admit`), so
+`external_accounts`, the lock-out guard, disabled users and auditing behave alike; the identity is (`ldap`, the
+person's `entryUUID`). A wrong password, an unknown username and a username several entries hold get one answer, never
+sooner than 500 ms after the attempt began, so their timing tells them apart only on a directory slower than that; a
+directory that cannot answer gets a distinct "sign-in is unavailable" (Connect `unavailable`), changes nothing, and is
+logged with its reason. Each directory operation has a 5 s limit (dial, bind, search), each sign-in holds at most one
+connection at a time, and at most 8 sign-ins use the directory at once (others wait up to 5 s, then get the
+unavailable answer). Sessions are not refreshed: roles change at the next sign-in, as for single sign-on, and no API
+call reaches the directory. `scripts/ldap-integration-test.sh` runs the source against the platform's pinned image
+(`lldap/lldap:v0.6.3-alpine-rootless`, digest in `go/scaffold/render.go`), which an LDAP tenant's smoke and end-to-end
+scripts also start through its `scripts/directory.sh`.
 
 ### What this needs from the platform
 
@@ -96,6 +116,9 @@ platform would refuse as a group name: it must match the tenant-name pattern and
   supports the keys and the tenant's own `edge-tenant.yml` lacks them.
 - The access group: the platform's provider admits a person to a tenant's clients only when they are in the group
   named after the tenant. The kit does nothing about it; without a role group as well, the kit refuses the person.
+- The directory account (`ldap`): not in the vendored schema at `bf8e5f1`. A generated LDAP tenant's
+  `edge-tenant.yml` therefore asks for nothing, its `.agents/nodekit.md` says what to add by hand, and a scaffold test
+  fails as soon as a vendored schema defines `ldap` while the generator still leaves it out.
 - The `groups` scope for MCP: an MCP client must ask for `groups`; the API's protected-resource metadata and its
   challenge list it beside the tenant's scope, and a token without it is refused.
 
@@ -121,7 +144,8 @@ protected-resource metadata's `scopes_supported` and the `insufficient_scope` ch
 discovers its scopes asks for `groups`. Groups come from the access token; userinfo is asked only for a token
 granted `openid`, which an MCP client at the platform's provider never is. A token granted `groups` that carries no
 `groups` claim (or `null`) gets the no-account 403, not `insufficient_scope`, which would only send the client to
-authorize again; it records nothing. A present claim, even an empty one, decides. Web sign-in follows the same
+authorize again; it records nothing, and the API logs it with the reason `no_groups`, apart from `no_account`. A
+present claim, even an empty one, decides. Web sign-in follows the same
 rule: with no `groups` from the ID token or userinfo the UI server refuses (reason `no_groups`) without asking
 the API.
 
