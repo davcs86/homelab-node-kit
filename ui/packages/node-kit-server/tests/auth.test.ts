@@ -16,7 +16,7 @@ import {
 	startStubApi
 } from './stub-api.js';
 
-const COOKIE = '__Secure-reports_session';
+const COOKIE = '__Host-reports_session';
 let stub: Awaited<ReturnType<typeof startStubApi>>;
 let api: ReturnType<typeof createApiClient>;
 const down = createApiClient({

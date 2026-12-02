@@ -7,12 +7,12 @@ describe('sessionCookie', () => {
 	it('session cookie attributes', () => {
 		const { event, calls } = fakeEvent();
 		const expires = new Date('2030-01-02T03:04:05Z');
-		expect(sessionCookie.name('reports')).toBe('__Secure-reports_session');
+		expect(sessionCookie.name('reports')).toBe('__Host-reports_session');
 
 		sessionCookie.set(event.cookies, TOKEN, expires, 'reports');
 		expect(calls[0]).toEqual({
 			op: 'set',
-			name: '__Secure-reports_session',
+			name: '__Host-reports_session',
 			value: TOKEN,
 			opts: { path: '/', httpOnly: true, secure: true, sameSite: 'lax', expires }
 		});
@@ -21,7 +21,7 @@ describe('sessionCookie', () => {
 		sessionCookie.clear(event.cookies, 'reports');
 		expect(calls[1]).toEqual({
 			op: 'delete',
-			name: '__Secure-reports_session',
+			name: '__Host-reports_session',
 			opts: { path: '/', httpOnly: true, secure: true, sameSite: 'lax' }
 		});
 		expect(sessionCookie.read(event.cookies, 'reports')).toBeUndefined();
@@ -29,7 +29,7 @@ describe('sessionCookie', () => {
 
 	it('reads a value outside the session-token shape as no session', () => {
 		for (const value of [`${TOKEN}\r\nx`, `${TOKEN.slice(1)}é`, `${TOKEN.slice(1)} `, 'short']) {
-			const { event } = fakeEvent({ cookies: { '__Secure-reports_session': value } });
+			const { event } = fakeEvent({ cookies: { '__Host-reports_session': value } });
 			expect(sessionCookie.read(event.cookies, 'reports')).toBeUndefined();
 		}
 	});
@@ -42,11 +42,11 @@ describe('sessionCookie', () => {
 		expect(fixture.valid.length).toBeGreaterThan(0);
 		expect(fixture.invalid.length).toBeGreaterThan(0);
 		for (const token of fixture.valid) {
-			const { event } = fakeEvent({ cookies: { '__Secure-reports_session': token } });
+			const { event } = fakeEvent({ cookies: { '__Host-reports_session': token } });
 			expect(sessionCookie.read(event.cookies, 'reports'), token).toBe(token);
 		}
 		for (const { case: name, token } of fixture.invalid) {
-			const { event } = fakeEvent({ cookies: { '__Secure-reports_session': token } });
+			const { event } = fakeEvent({ cookies: { '__Host-reports_session': token } });
 			expect(sessionCookie.read(event.cookies, 'reports'), name).toBeUndefined();
 		}
 	});

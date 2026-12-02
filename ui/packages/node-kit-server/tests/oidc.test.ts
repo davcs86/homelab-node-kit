@@ -7,8 +7,8 @@ import { INTERNAL_TOKEN, OIDC_TOKEN, SESSION_TOKEN, fakeEvent, startStubApi } fr
 
 const ORIGIN = 'https://app.example.test';
 const APP = 'reports';
-const SESSION = `__Secure-${APP}_session`;
-const TXN = `__Secure-${APP}_oidc`;
+const SESSION = `__Host-${APP}_session`;
+const TXN = `__Host-${APP}_oidc`;
 const SEAL_KEY = 'seal-key-generated-for-the-tests-only-0123';
 
 let stub: Awaited<ReturnType<typeof startStubApi>>;
@@ -99,12 +99,13 @@ describe('oidc sign-in', () => {
 		expect(ended[0].body).toMatchObject({ sessionToken: SESSION_TOKEN });
 	});
 
-	it('the transaction cookie is sealed, short-lived and scoped to /auth', async () => {
+	it('the transaction cookie is sealed, short-lived and __Host-: no Domain, Path=/, Secure', async () => {
 		const start = fakeEvent({ method: 'POST' });
 		await newFlow().start(start.event, 'login');
 		const set = start.calls.find((c) => c.name === TXN)!;
+		expect(set.name).toMatch(/^__Host-/);
 		expect(set.opts).toEqual({
-			path: '/auth',
+			path: '/',
 			httpOnly: true,
 			secure: true,
 			sameSite: 'lax',
@@ -146,7 +147,7 @@ describe('oidc refusals', () => {
 		const b = await begin();
 		b.callback.searchParams.set('state', 'forged');
 		const { outcome } = await finish(b);
-		expect(outcome).toMatchObject({ ok: false, reason: 'failed' });
+		expect(outcome).toMatchObject({ ok: false, reason: 'retry' });
 		expect(created()).toHaveLength(0);
 	});
 
@@ -186,7 +187,7 @@ describe('oidc refusals', () => {
 		expect((await finish(b)).outcome.ok).toBe(true);
 		// The browser lost the cookie at the first callback; a replay with the captured cookie is refused too.
 		const replay = await finish(b);
-		expect(replay.outcome).toMatchObject({ ok: false, reason: 'failed' });
+		expect(replay.outcome).toMatchObject({ ok: false, reason: 'retry' });
 		expect(created()).toHaveLength(1);
 	});
 
@@ -195,15 +196,28 @@ describe('oidc refusals', () => {
 		const b = await begin();
 		expect((await finish(b)).outcome.ok).toBe(true);
 		const replay = await finish(b);
-		expect(replay.outcome).toMatchObject({ ok: false, reason: 'failed' });
+		expect(replay.outcome).toMatchObject({ ok: false, reason: 'retry' });
 		expect(replay.ev.jar.has(SESSION)).toBe(false);
 		expect(created()).toHaveLength(1);
+	});
+
+	it('two sign-ins in one browser: the later replaces the earlier, both end asking to sign in again', async () => {
+		const flow = newFlow();
+		const first = await begin(flow);
+		const second = await begin(flow);
+		// One browser holds one transaction cookie: the second start replaced the first's.
+		const jar = { ...first.cookies, ...second.cookies };
+		const a = await finish({ ...first, cookies: jar });
+		expect(a.outcome).toEqual({ ok: false, purpose: 'login', reason: 'retry' });
+		const b = await finish({ ...second, cookies: {} });
+		expect(b.outcome).toEqual({ ok: false, purpose: null, reason: 'retry' });
+		expect(created()).toHaveLength(0);
 	});
 
 	it('a callback without the transaction cookie', async () => {
 		const b = await begin();
 		const { outcome } = await finish({ ...b, cookies: {} });
-		expect(outcome).toEqual({ ok: false, purpose: null, reason: 'failed' });
+		expect(outcome).toEqual({ ok: false, purpose: null, reason: 'retry' });
 	});
 
 	it('a tampered or foreign transaction cookie', async () => {
@@ -331,15 +345,24 @@ describe('oidc link', () => {
 		expect(created()).toHaveLength(0);
 	});
 
-	it('refuses an auth_time older than the start, accepts one absent', async () => {
-		issuer.configure({ idToken: { authTime: Math.floor(clock / 1000) - 3600 } });
-		let b = await begin(undefined, 'link', signedIn);
-		expect((await finish({ ...b, cookies: { ...b.cookies, ...signedIn } })).outcome).toMatchObject({
-			ok: false
-		});
-		issuer.configure({ idToken: { authTime: null } });
-		b = await begin(undefined, 'link', signedIn);
+	it('needs a numeric auth_time within the window: absent, non-numeric, stale or future refuse it', async () => {
+		const nowS = Math.floor(clock / 1000);
+		for (const authTime of [null, 'recent', nowS - 3600, nowS + 3600]) {
+			issuer.configure({ idToken: { authTime } });
+			const b = await begin(undefined, 'link', signedIn);
+			const { outcome, ev } = await finish({ ...b, cookies: { ...b.cookies, ...signedIn } });
+			expect(outcome, `auth_time ${authTime}`).toMatchObject({ ok: false, purpose: 'link' });
+			expect(ev.jar.get(SESSION)).toBe(SESSION_TOKEN);
+		}
+		expect(created()).toHaveLength(0);
+		issuer.configure({ idToken: { authTime: nowS } });
+		const b = await begin(undefined, 'link', signedIn);
 		expect((await finish({ ...b, cookies: { ...b.cookies, ...signedIn } })).outcome.ok).toBe(true);
+	});
+
+	it('a sign-in, unlike a link, does not need auth_time', async () => {
+		issuer.configure({ idToken: { authTime: null } });
+		expect((await finish(await begin())).outcome.ok).toBe(true);
 	});
 
 	it('maps the API’s refusals', async () => {

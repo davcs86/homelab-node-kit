@@ -27,7 +27,7 @@ describe('createApiClient', () => {
 		expect(plain.headers['authorization']).toEqual([`Bearer ${INTERNAL_TOKEN}`]);
 		expect(plain.headers['x-session-token']).toBeUndefined();
 
-		const { event } = fakeEvent({ cookies: { '__Secure-reports_session': SESSION_TOKEN } });
+		const { event } = fakeEvent({ cookies: { '__Host-reports_session': SESSION_TOKEN } });
 		await api.forRequest(event).session.whoAmI({}, { headers: { 'x-session-token': 'forged' } });
 		const scoped = stub.state.seen.at(-1)!;
 		expect(scoped.procedure).toBe('WhoAmI');
@@ -54,7 +54,7 @@ describe('createApiClient', () => {
 			internalToken: INTERNAL_TOKEN,
 			appName: 'reports'
 		});
-		const { event } = fakeEvent({ cookies: { '__Secure-reports_session': SESSION_TOKEN } });
+		const { event } = fakeEvent({ cookies: { '__Host-reports_session': SESSION_TOKEN } });
 		await api.forService(event).session.signOut({ sessionToken: 'x' });
 		const seen = stub.state.seen.at(-1)!;
 		expect(seen.headers['authorization']).toEqual([`Bearer ${INTERNAL_TOKEN}`]);
@@ -68,7 +68,7 @@ describe('createApiClient', () => {
 			internalToken: INTERNAL_TOKEN,
 			appName: 'reports'
 		});
-		const { event } = fakeEvent({ cookies: { '__Secure-reports_session': SESSION_TOKEN } });
+		const { event } = fakeEvent({ cookies: { '__Host-reports_session': SESSION_TOKEN } });
 		const clients = api.forRequest(event);
 		expect((await clients.admin.listRoles({})).roles.map((r) => r.name)).toEqual(['admin']);
 		expect(stub.state.seen.at(-1)!.headers['x-session-token']).toEqual([SESSION_TOKEN]);

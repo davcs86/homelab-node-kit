@@ -47,7 +47,7 @@ export type RelyingParty = {
 };
 
 export const CALLBACK_PATH = '/auth/callback';
-// The owner's rules proved against Authelia: keys at most 300 s old, failing closed; one unknown-kid refetch a minute.
+// Keys older than 300 s are never used (fail closed); an unknown kid refetches at most once a minute.
 const KEYS_MAX_AGE_MS = 300_000;
 const REFETCH_MIN_MS = 60_000;
 const TIMEOUT_MS = 5000;
@@ -282,11 +282,12 @@ export function createRelyingParty(config: OidcConfig, deps: Deps = {}): Relying
 		) {
 			return 'id_token';
 		}
-		// A link needs a fresh sign-in at the provider; auth_time is checked when the provider sends it.
+		// A link asked for max_age, so auth_time is required (OIDC Core 3.1.2.1) and must be since the link started.
 		if (
 			txn.purpose === 'link' &&
-			claims.auth_time !== undefined &&
-			(!num(claims.auth_time) || (claims.auth_time as number) < txn.startedAt - AUTH_TIME_SKEW_S)
+			(!num(claims.auth_time) ||
+				(claims.auth_time as number) < txn.startedAt - AUTH_TIME_SKEW_S ||
+				(claims.auth_time as number) > nowS + CLOCK_SKEW_S)
 		) {
 			return 'auth_time';
 		}

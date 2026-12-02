@@ -16,7 +16,7 @@ import {
 import { MIN_SEAL_KEY_LENGTH, seal, unseal } from './seal.js';
 
 export type OidcFlowConfig = OidcConfig & {
-	/** The tenant's name: the transaction cookie is `__Secure-<appName>_oidc`. */
+	/** The tenant's name: the transaction cookie is `__Host-<appName>_oidc`. */
 	appName: string;
 	/** Seals the transaction cookie; a generated secret of at least 32 characters. */
 	sealKey: string;
@@ -30,6 +30,8 @@ export type OidcFailure =
 	| 'last_manager'
 	| 'session_ended'
 	| 'unavailable'
+	/** The sign-in was interrupted or replaced (another tab, a replay, an expired or missing transaction): start again. */
+	| 'retry'
 	| 'failed';
 
 export type OidcOutcome =
@@ -56,10 +58,13 @@ type Transaction = {
 };
 
 const TXN_MAX_AGE_S = 600;
-const TXN_PATH = '/auth';
+const AUTH_PATH = '/auth';
+// __Host-: no Domain and Path=/, so a sibling subdomain cannot plant or overwrite it.
 // The callback is a top-level navigation from the provider's site: Lax lets the cookie through on it.
-const TXN_ATTRIBUTES = { path: TXN_PATH, httpOnly: true, secure: true, sameSite: 'lax' } as const;
+const TXN_ATTRIBUTES = { path: '/', httpOnly: true, secure: true, sameSite: 'lax' } as const;
 const MAX_CONSUMED = 10_000;
+const RETRY_CODES = new Set<RefusalCode>(['state']);
+const UNAVAILABLE_CODES = new Set<RefusalCode>(['discovery', 'jwks']);
 
 const binding = (token: string) => createHash('sha256').update(token, 'utf8').digest('base64url');
 
@@ -84,7 +89,8 @@ export function safeReturnTo(
 	}
 	if (!URL.canParse(value, origin)) return fallback;
 	const u = new URL(value, origin);
-	if (u.origin !== new URL(origin).origin || u.pathname.startsWith(`${TXN_PATH}/`)) return fallback;
+	if (u.origin !== new URL(origin).origin || u.pathname.startsWith(`${AUTH_PATH}/`))
+		return fallback;
 	return u.pathname + u.search + u.hash;
 }
 
@@ -120,7 +126,7 @@ export function createOidcFlow(
 		throw new Error('the seal key must be at least 32 characters');
 	const now = deps.now ?? Date.now;
 	const rp = deps.rp ?? createRelyingParty(config, { fetch: deps.fetch, now });
-	const cookieName = `__Secure-${config.appName}_oidc`;
+	const cookieName = `__Host-${config.appName}_oidc`;
 	// Single use: a transaction's state is spent at its first callback, whatever the outcome.
 	const consumed = new Map<string, number>();
 
@@ -178,7 +184,7 @@ export function createOidcFlow(
 			clear(event.cookies);
 			if (!isTransaction(raw, nowS)) {
 				logRefusal('transaction');
-				return { ok: false, purpose: null, reason: 'failed' };
+				return { ok: false, purpose: null, reason: 'retry' };
 			}
 			const txn = raw;
 			const fail = (
@@ -188,7 +194,7 @@ export function createOidcFlow(
 				logRefusal(code);
 				return { ok: false, purpose: txn.purpose, reason };
 			};
-			if (!spend(txn.state, txn.exp, nowS)) return fail('replay');
+			if (!spend(txn.state, txn.exp, nowS)) return fail('replay', 'retry');
 			const current = sessionCookie.read(event.cookies, config.appName);
 			if (
 				txn.purpose === 'link' &&
@@ -198,7 +204,14 @@ export function createOidcFlow(
 			}
 			const r = await rp.finish(event.url, txn);
 			if (!r.ok)
-				return fail(r.code, r.code === 'discovery' || r.code === 'jwks' ? 'unavailable' : 'failed');
+				return fail(
+					r.code,
+					RETRY_CODES.has(r.code)
+						? 'retry'
+						: UNAVAILABLE_CODES.has(r.code)
+							? 'unavailable'
+							: 'failed'
+				);
 			let res;
 			try {
 				res = await api.forService(event).session.createOIDCSession({

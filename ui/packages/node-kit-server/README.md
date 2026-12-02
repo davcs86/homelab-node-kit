@@ -44,7 +44,7 @@ export const handle = sequence(originGuard(env.origin), sessionHandle(api));
 | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loadEnv(spec, env)`                                           | Reads the variables `spec` declares; an empty variable is unset; the error names every missing or refused variable, never a value                                                                                                                                                                  |
 | `originGuard(origin)`                                          | `handle`: 400 for a foreign `Origin`, or a foreign or missing `Referer` on a non-GET request without `Origin`                                                                                                                                                                                      |
-| `sessionCookie`                                                | `name(appName)`, `set(cookies, token, expiresAt, appName)`, `read(cookies, appName)`, `clear(cookies, appName)`: `__Secure-<appName>_session` (a value that is not a session token reads as none), `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, expiring with the API's session                 |
+| `sessionCookie`                                                | `name(appName)`, `set(cookies, token, expiresAt, appName)`, `read(cookies, appName)`, `clear(cookies, appName)`: `__Host-<appName>_session` (a value that is not a session token reads as none), `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, expiring with the API's session                   |
 | `createApiClient({ baseUrl, internalToken, appName, fetch? })` | Connect clients (`session`, `admin`, `accessTokens`, `service(desc)`) that send `Authorization: Bearer <internalToken>`; `forRequest(event)` adds `X-Session-Token` and `X-Client-Address`; `forService(event)` adds `X-Client-Address` only, for `SignIn` and `SignOut`; calls time out after 5 s |
 | `auth.signIn`, `auth.signOut`, `auth.currentUser`              | Sign in (sets the cookie; a refusal throws `toHttpError`'s answer, 401 or 429 by status), sign out (clears the cookie even when the API is down), the signed-in user or `null` (an unreachable API is a 503 that keeps the cookie)                                                                 |
 | `sessionHandle(api)`                                           | `handle`: `event.locals.user` is a promise of the user, asked of the API once, on first use                                                                                                                                                                                                        |
@@ -61,19 +61,29 @@ export const handle = sequence(originGuard(env.origin), sessionHandle(api));
 `createOidcFlow({ issuer, clientId, clientSecret, origin, appName, sealKey, scopes? })` is the UI server's relying
 party: authorization code flow with PKCE (S256), `state` and `nonce`, redirect URI exactly `<origin>/auth/callback`.
 
-- `start(event, 'login' | 'link', returnTo?)` sets `__Secure-<appName>_oidc` (AES-256-GCM sealed under a key derived
-  from `sealKey`, `Path=/auth`, `HttpOnly`, `Secure`, `SameSite=Lax`, 600 s) and returns the provider's authorization
+- `start(event, 'login' | 'link', returnTo?)` sets `__Host-<appName>_oidc` (AES-256-GCM sealed under a key derived
+  from `sealKey`, `Path=/`, no `Domain`, `HttpOnly`, `Secure`, `SameSite=Lax`, 600 s) and returns the provider's authorization
   URL, or null when the provider cannot be reached. `link` needs a session, binds the transaction to it, and asks
   for a fresh sign-in (`prompt=login`, `max_age=1`). `returnTo` passes through `safeReturnTo`.
 - `callback(event, api)` clears and spends the transaction (single use, in this process), checks `state`, exchanges
   the code (`client_secret_basic`, the PKCE verifier) and verifies the ID token: RS256 only, a key from the
   provider's JWKS on the issuer's own origin (refetched once older than 300 s, failing closed; an unknown `kid`
   refetches at most once a minute), `iss`, `aud`, `azp` (required when `aud` lists several), `exp`, `iat`, `nbf`,
-  `nonce`, and for a link `auth_time` when sent. Groups come from the ID token's `groups`, else from userinfo,
+  `nonce`, and for a link a numeric `auth_time` no earlier than the link's start (less 30 s) and not in the future:
+  the request carried `max_age`, so its absence refuses the link. A sign-in does not check `auth_time`. Groups come from the ID token's `groups`, else from userinfo,
   whose `sub` must be the ID token's. It then calls the API's service-only `CreateOIDCSession` (with the bound
   session's token for a link), sets the new session cookie, and returns `{ ok, purpose, to }` or a `reason`:
-  `link_required`, `no_access`, `already_linked`, `last_manager`, `session_ended`, `unavailable` or `failed`.
+  `link_required`, `no_access`, `already_linked`, `last_manager`, `session_ended`, `unavailable`, `retry` (the
+  transaction is missing, expired, already spent or another one's: a second tab's start replaces the first's, and a
+  stray navigation to the callback spends a pending one; both fail closed and the person starts again) or `failed`.
   Every refusal logs one line with an enumerated code only.
+
+Security notes:
+
+- Single use of a transaction is remembered in this process's memory only. After a restart, or across several UI
+  processes, a replayed callback inside the cookie's 600 s is stopped only by the provider's one-time code and the
+  PKCE verifier, not by the relying party.
+- Both cookies use the `__Host-` prefix, so a sibling subdomain cannot plant or overwrite them.
 
 Discovery, every endpoint and the keys must be on the issuer's origin; plain http is accepted only for a loopback
 issuer, which only tests use.

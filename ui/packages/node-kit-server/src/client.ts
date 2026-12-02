@@ -13,7 +13,7 @@ export type ApiClientOptions = {
 	/** The API's internal listener, for example `http://api:8081`. */
 	baseUrl: string;
 	internalToken: string;
-	/** Names the session cookie, `__Secure-<appName>_session`. */
+	/** Names the session cookie, `__Host-<appName>_session`. */
 	appName: string;
 	fetch?: typeof globalThis.fetch;
 };

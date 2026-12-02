@@ -17,7 +17,7 @@ export type Behaviour = {
 		alg: string;
 		kid: string;
 		nonce: string;
-		authTime: number | null;
+		authTime: number | string | null;
 		badSignature: boolean;
 		groupsInToken: boolean;
 		typ: string;

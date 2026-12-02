@@ -4,10 +4,10 @@ const ATTRIBUTES = { path: '/', httpOnly: true, secure: true, sameSite: 'lax' } 
 // Twin of go/session's token: 32 bytes, base64url without padding; testdata/session-tokens.json holds both.
 const SESSION_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
-/** The session cookie, `__Secure-<appName>_session`; it expires when the API's session does. */
+/** The session cookie, `__Host-<appName>_session`; it expires when the API's session does. */
 export const sessionCookie = {
 	name(appName: string): string {
-		return `__Secure-${appName}_session`;
+		return `__Host-${appName}_session`;
 	},
 	set(cookies: Cookies, token: string, expiresAt: Date, appName: string): void {
 		cookies.set(sessionCookie.name(appName), token, { ...ATTRIBUTES, expires: expiresAt });
