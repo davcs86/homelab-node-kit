@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/davcs86/homelab-node-kit/go/identity"
+	"github.com/davcs86/homelab-node-kit/go/mcp"
 )
 
 var (
@@ -101,5 +104,27 @@ func TestAddMCPMatchesNew(t *testing.T) {
 	routes, _ := manifestOf(t, fresh)["routes"].(map[string]any)
 	if len(routes) != 2 || routes["ui"] == nil || !reflect.DeepEqual(routes["mcp"], wantMCPRoute) {
 		t.Fatalf("routes %v", routes)
+	}
+}
+
+func TestMCPBodyLimitIsTheListenersCap(t *testing.T) {
+	if mcpBodyLimit != mcp.MaxBodyBytes {
+		t.Fatalf("the route's body_limit %d differs from the listener's cap %d", mcpBodyLimit, mcp.MaxBodyBytes)
+	}
+}
+
+// TestExternalAccountsReachTheService: nodekit.yaml's choice is the service's default, provision when unset.
+func TestExternalAccountsReachTheService(t *testing.T) {
+	if !slices.Equal(ExternalAccountChoices, []string{string(identity.ProvisionAccounts), string(identity.ExistingAccounts)}) {
+		t.Fatalf("choices %v differ from the identity package's", ExternalAccountChoices)
+	}
+	for cfg, want := range map[string]string{
+		baseConfig: `default:"provision"`,
+		baseConfig + "external_accounts: existing\n": `default:"existing"`,
+	} {
+		main := snapshot(t, newRepo(t, cfg))[filepath.Join("api", "cmd", "reports-api", "main.go")].data
+		if !strings.Contains(main, "`env:\"EXTERNAL_ACCOUNTS\" "+want+"`") {
+			t.Errorf("main.go does not default EXTERNAL_ACCOUNTS to %s", want)
+		}
 	}
 }

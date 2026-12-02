@@ -20,6 +20,7 @@ import (
 	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"
 	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
 	"[[.KitModule]]/health"
+	"[[.KitModule]]/identity"
 	"[[.KitModule]]/identity/adminsvc"
 	"[[.KitModule]]/identity/local"
 	"[[.KitModule]]/identity/sessionsvc"[[if .HasMCP]]
@@ -45,6 +46,13 @@ const (
 
 // mcpListenAddr serves MCP only and is the listener the manifest routes to; listenAddr never is.
 const mcpListenAddr = ":[[.MCPPort]]"
+
+// The MCP listener's limits beyond readHeaderTimeout; a tool call must finish within mcpWriteTimeout.
+const (
+	mcpReadTimeout  = 30 * time.Second
+	mcpWriteTimeout = 60 * time.Second
+	mcpIdleTimeout  = 120 * time.Second
+)
 [[- end]]
 
 // identitySources are the sources compiled in, from nodekit.yaml; AUTH_MODE selects one.
@@ -53,6 +61,8 @@ var identitySources = []string{[[range $i, $s := .Identity]][[if $i]], [[end]]"[
 type settings struct {
 	DataDir  string `env:"DATA_DIR" default:"/data"`
 	AuthMode string `env:"AUTH_MODE" default:"[[.DefaultAuthMode]]"`
+	// ExternalAccounts is nodekit.yaml's external_accounts: provision or existing.
+	ExternalAccounts string `env:"EXTERNAL_ACCOUNTS" default:"[[.ExternalAccounts]]"`
 }
 
 type serveSettings struct {
@@ -73,6 +83,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	}
 	if !slices.Contains(identitySources, cfg.AuthMode) {
 		return fmt.Errorf("config: AUTH_MODE must be one of %v", identitySources)
+	}
+	[[if not .HasMCP]]_[[else]]accounts[[end]], err := identity.ParseExternalAccounts(cfg.ExternalAccounts)
+	if err != nil {
+		return fmt.Errorf("config: EXTERNAL_ACCOUNTS %w", err)
 	}
 	roles, err := acl.LoadRoles(aclfiles.FS, "roles.yaml")
 	if err != nil {
@@ -112,11 +126,14 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 			if err := config.Load(getenv, &ms); err != nil {
 				return nil, err
 			}
-			m, err := newMCPHandler(db, roles, svc, ms, log)
+			m, err := newMCPHandler(db, roles, svc, ms, accounts, log)
 			if err != nil {
 				return nil, err
 			}
-			servers = append(servers, &http.Server{Addr: mcpListenAddr, Handler: m, ReadHeaderTimeout: readHeaderTimeout})[[end]]
+			servers = append(servers, &http.Server{
+				Addr: mcpListenAddr, Handler: m, ReadHeaderTimeout: readHeaderTimeout,
+				ReadTimeout: mcpReadTimeout, WriteTimeout: mcpWriteTimeout, IdleTimeout: mcpIdleTimeout,
+			})[[end]]
 			return servers, nil
 		},
 		Admin: func(ctx context.Context, args []string) error {
@@ -166,10 +183,9 @@ func newHandler(db *store.DB, roles acl.RoleSet, svc *service.Service, internalT
 }
 [[- if .HasMCP]]
 
-// newMCPHandler serves the RPCs marked as MCP tools on /mcp. A tool call goes to svc through a chain
-// whose rules hold the tool methods only and whose authenticators are the MCP listener's: the internal
-// token is no credential here, and the kit's admin and token services are unreachable.
-func newMCPHandler(db *store.DB, roles acl.RoleSet, svc *service.Service, s mcp.Settings, log *slog.Logger) (http.Handler, error) {
+// newMCPHandler serves the tools on /mcp through a chain holding only the tool methods and the MCP
+// authenticators: the internal token must never be accepted here.
+func newMCPHandler(db *store.DB, roles acl.RoleSet, svc *service.Service, s mcp.Settings, accounts identity.ExternalAccounts, log *slog.Logger) (http.Handler, error) {
 	tools, err := mcp.LoadTools(apiv1.MCPTools)
 	if err != nil {
 		return nil, err
@@ -178,7 +194,7 @@ func newMCPHandler(db *store.DB, roles acl.RoleSet, svc *service.Service, s mcp.
 	if err != nil {
 		return nil, err
 	}
-	guard, err := mcp.NewGuard(identitySources, s, db, roles, "[[.Name]]", log)
+	guard, err := mcp.NewGuard(identitySources, s, accounts, db, roles, "[[.Name]]", log)
 	if err != nil {
 		return nil, err
 	}

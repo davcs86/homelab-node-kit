@@ -8,3 +8,4 @@ identity: [local]
 acl: {resource_grants: true}
 service_auth: token
 exposure: public
+external_accounts: existing

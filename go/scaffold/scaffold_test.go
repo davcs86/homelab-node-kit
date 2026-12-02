@@ -683,6 +683,7 @@ func TestRefusesUnknownChoice(t *testing.T) {
 		{"service_auth: token", "service_auth: mtls", "service_auth mtls"},
 		{"service_auth: token", "service_auth: magic", `unknown service_auth "magic"`},
 		{"exposure: private", "exposure: internet", `unknown exposure "internet"`},
+		{"exposure: private\n", "exposure: private\nexternal_accounts: everyone\n", `unknown external_accounts "everyone"`},
 		{"name: reports", "name: Reports", `name "Reports"`},
 		{"kit: v0.0.0", "kit: latest", `kit "latest"`},
 		{"image: {registry: ghcr.io/example}", "image: {registry: ghcr.io/example:1.0}", `image.registry "ghcr.io/example:1.0"`},
@@ -723,8 +724,9 @@ func TestCoveringSetCoversEveryAvailableChoice(t *testing.T) {
 		}
 		seen["store="+cfg.Store] = true
 		seen[fmt.Sprintf("resource_grants=%t", cfg.ACL.ResourceGrants)] = true
+		seen["external_accounts="+cfg.ExternalAccounts] = true
 	}
-	want := []string{"resource_grants=false", "resource_grants=true"}
+	want := []string{"resource_grants=false", "resource_grants=true", "external_accounts=", "external_accounts=existing"}
 	for _, p := range AvailableParts() {
 		if !slices.Contains(testParts, p) {
 			want = append(want, "parts="+p)

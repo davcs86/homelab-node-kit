@@ -19,6 +19,7 @@ import ([[if .HasMCP]]
 	"[[.KitModule]]/acl"
 	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"
 	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
+	"[[.KitModule]]/identity"
 	"[[.KitModule]]/identity/local"[[if .HasMCP]]
 	"[[.KitModule]]/mcp"[[end]]
 	"[[.KitModule]]/rpc"[[if .HasMCP]]
@@ -187,6 +188,19 @@ func TestServeRefusesAShortInternalToken(t *testing.T) {
 	}
 }
 
+func TestUnknownExternalAccountsIsRefused(t *testing.T) {
+	getenv := func(k string) string {
+		return map[string]string{"DATA_DIR": t.TempDir(), "EXTERNAL_ACCOUNTS": "everyone"}[k]
+	}
+	err := run(context.Background(), []string{"migrate"}, getenv, nil, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "EXTERNAL_ACCOUNTS") || strings.Contains(err.Error(), "everyone") {
+		t.Fatalf("err %v, want one naming EXTERNAL_ACCOUNTS without the value", err)
+	}
+	if _, err := identity.ParseExternalAccounts("[[.ExternalAccounts]]"); err != nil {
+		t.Fatalf("nodekit.yaml's external_accounts: %v", err)
+	}
+}
+
 func TestUnknownAuthModeIsRefused(t *testing.T) {
 	getenv := func(k string) string { return map[string]string{"DATA_DIR": t.TempDir(), "AUTH_MODE": "nobody"}[k] }
 	err := run(context.Background(), []string{"migrate"}, getenv, nil, io.Discard, io.Discard)
@@ -199,7 +213,7 @@ func TestUnknownAuthModeIsRefused(t *testing.T) {
 func newMCPServer(t *testing.T, db *store.DB, roles acl.RoleSet) *httptest.Server {
 	t.Helper()
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	h, err := newMCPHandler(db, roles, service.New(db, log), mcp.Settings{}, log)
+	h, err := newMCPHandler(db, roles, service.New(db, log), mcp.Settings{}, identity.ProvisionAccounts, log)
 	if err != nil {
 		t.Fatal(err)
 	}

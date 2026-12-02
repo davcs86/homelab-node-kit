@@ -27,7 +27,10 @@ type Config struct {
 	Identity    []string `yaml:"identity"`
 	ACL         ACL      `yaml:"acl"`
 	ServiceAuth string   `yaml:"service_auth"`
-	Exposure    string   `yaml:"exposure"`
+	// ExternalAccounts decides what becomes of a person an external identity source vouches for who has
+	// no user here: provision (the default) creates one, existing admits only users linked beforehand.
+	ExternalAccounts string `yaml:"external_accounts"`
+	Exposure         string `yaml:"exposure"`
 }
 
 // Image says where the tenant's images are pushed: <registry>/<name>-api and <registry>/<name>-ui.
@@ -58,8 +61,10 @@ var (
 	plannedSources = []string{"ldap", "sso"}
 	serviceAuths   = []string{"token"}
 	exposures      = []string{"private", "public"}
-	tenantName     = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
-	versionPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+	// ExternalAccountChoices are identity.ProvisionAccounts and identity.ExistingAccounts; a test holds them equal.
+	ExternalAccountChoices = []string{"provision", "existing"}
+	tenantName             = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+	versionPattern         = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
 	// A host and path only: a tag, digest or port would not fit the manifest's repository pattern.
 	registryPattern   = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$`)
 	repositoryPattern = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*\.[a-z]{2,}(/[A-Za-z0-9._-]+)+$`)
@@ -122,6 +127,9 @@ func (c Config) validate() error {
 		errs = append(errs, errors.New("service_auth mtls needs the home-VM manifest kind, which this kit version does not generate"))
 	case !slices.Contains(serviceAuths, c.ServiceAuth):
 		errs = append(errs, fmt.Errorf("unknown service_auth %q; use one of %v", c.ServiceAuth, serviceAuths))
+	}
+	if c.ExternalAccounts != "" && !slices.Contains(ExternalAccountChoices, c.ExternalAccounts) {
+		errs = append(errs, fmt.Errorf("unknown external_accounts %q; use one of %v", c.ExternalAccounts, ExternalAccountChoices))
 	}
 	if !slices.Contains(exposures, c.Exposure) {
 		errs = append(errs, fmt.Errorf("unknown exposure %q; use one of %v", c.Exposure, exposures))
