@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -25,6 +26,7 @@ import (
 const usage = `usage: admin <verb>
   create <username> --role <role>        password on stdin
   list
+  roles                                  each role and its permissions, from roles.yaml
   disable <username>
   enable <username>
   reset-password <username>              password on stdin
@@ -109,6 +111,16 @@ func run(ctx context.Context, env Env, args []string) error {
 			return err
 		}
 		return list(ctx, env)
+	case "roles":
+		if _, err := parse(env, rest, 0, nil); err != nil {
+			return err
+		}
+		fmt.Fprintln(env.Stdout, "ROLE PERMISSIONS")
+		roles := env.Roles.Roles()
+		for _, name := range slices.Sorted(maps.Keys(roles)) {
+			fmt.Fprintf(env.Stdout, "%s %s\n", name, strings.Join(roles[name], ","))
+		}
+		return nil
 	case "disable", "enable":
 		pos, err := parse(env, rest, 1, nil)
 		if err != nil {

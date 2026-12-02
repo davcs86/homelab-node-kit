@@ -274,9 +274,8 @@ func TestExternalUserAndLink(t *testing.T) {
 	}
 }
 
-// TestWithoutLocalSignInTheCLICreatesNoPassword: in a tenant where nobody signs in with a password, create and
-// reset-password are refused saying why; create-external, link, disable, enable and list still work, and the last
-// directory administrator cannot be disabled while only a local one remains.
+// TestWithoutLocalSignInTheCLICreatesNoPassword: without password sign-in, create and reset-password are refused
+// saying why; the other verbs work, and the last directory administrator stays enabled beside a local one.
 func TestWithoutLocalSignInTheCLICreatesNoPassword(t *testing.T) {
 	const iss = "https://sso.example.test"
 	for name, env := range map[string]struct {
@@ -317,5 +316,31 @@ func TestWithoutLocalSignInTheCLICreatesNoPassword(t *testing.T) {
 				t.Fatalf("list:\n%s", out)
 			}
 		})
+	}
+}
+
+// TestRolesListsEachRoleWithItsPermissions: one line per role, sorted, its permissions comma-separated.
+func TestRolesListsEachRoleWithItsPermissions(t *testing.T) {
+	c := newCLI(t)
+	out := c.must(t, "", "roles")
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if lines[0] != "ROLE PERMISSIONS" {
+		t.Fatalf("header %q", lines[0])
+	}
+	got := map[string]string{}
+	for _, l := range lines[1:] {
+		name, perms, _ := strings.Cut(l, " ")
+		got[name] = perms
+	}
+	for name, perms := range c.rs.Roles() {
+		if got[name] != strings.Join(perms, ",") {
+			t.Errorf("%s: %q, want %q", name, got[name], strings.Join(perms, ","))
+		}
+	}
+	if len(got) != len(c.rs.Roles()) {
+		t.Fatalf("roles %v", got)
+	}
+	if !slices.IsSortedFunc(lines[1:], strings.Compare) {
+		t.Fatalf("not sorted:\n%s", out)
 	}
 }
