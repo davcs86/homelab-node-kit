@@ -1,0 +1,64 @@
+<script lang="ts">
+	import { applyAction, deserialize } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
+	import { AccessTokensScreen } from '@hom3lab/node-kit-ui';
+	import { appName } from '../../../../lib/app.js';
+
+	type Action = 'create' | 'revoke';
+	type Created = { name: string; token: string };
+
+	let { data } = $props();
+	let busy = $state(false);
+	let revoked = $state(false);
+	// Held in this component only, until Done or the next page load: never stored.
+	let created = $state<Created>();
+	let errors = $state<Partial<Record<Action, string>>>({});
+
+	async function send(action: Action, fields: Record<string, string | string[]>) {
+		busy = true;
+		errors = {};
+		if (action === 'revoke') revoked = false;
+		try {
+			const body = new FormData();
+			for (const [name, value] of Object.entries(fields)) {
+				for (const v of [value].flat()) body.append(name, v);
+			}
+			const res = await fetch(`?/${action}`, {
+				method: 'POST',
+				body,
+				headers: { 'x-sveltekit-action': 'true' }
+			});
+			const result = deserialize<{ created?: Created; revoked?: boolean }, { message?: string }>(
+				await res.text()
+			);
+			if (result.type === 'success') {
+				await invalidateAll();
+				if (result.data?.created) created = result.data.created;
+				if (action === 'revoke') revoked = true;
+			} else if (result.type === 'failure') {
+				errors = { [action]: result.data?.message ?? 'The change failed' };
+			} else if (result.type === 'error') {
+				errors = { [action]: 'Something went wrong, try again' };
+			} else await applyAction(result);
+		} catch {
+			errors = { [action]: 'The app cannot be reached, try again' };
+		} finally {
+			busy = false;
+		}
+	}
+</script>
+
+<svelte:head><title>Access tokens · {appName}</title></svelte:head>
+
+<AccessTokensScreen
+	tokens={data.tokens}
+	scopes={data.scopes}
+	{busy}
+	{revoked}
+	{created}
+	createError={errors.create}
+	revokeError={errors.revoke}
+	onCreate={({ name, scopes, ttl }) => send('create', { name, scopes, ttl: String(ttl) })}
+	onRevoke={(id) => send('revoke', { id })}
+	onDismissCreated={() => (created = undefined)}
+/>

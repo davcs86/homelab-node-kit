@@ -19,7 +19,7 @@
 [[- if .HasUI]]
 | `ui/` | SvelteKit UI on `@hom3lab/node-kit-server` and `@hom3lab/node-kit-ui`; kit-owned files carry the header | mixed |
 | `ui/package.json`, `ui/pnpm-lock.yaml` | Dependencies; the two kit packages stay at the kit version | you |
-| `ui/src/routes/(app)/` | Pages for signed-in people, inside the app shell; `+page.svelte` (home) is yours, the layout and `account/` the kit's | mixed |
+| `ui/src/routes/(app)/` | Pages for signed-in people, inside the app shell; `+page.svelte` (home) is yours; the layout, `account/` (with `account/tokens/`) and `admin/` (users, roles) the kit's | mixed |
 | `ui/src/lib/nav.ts` | Your entries in the main navigation | you |
 | `ui/src/routes/layout.css`, `ui/src/app.html` | Token overrides; the page shell (keep `data-theme="%theme%"`) | you |
 | `ui/src/lib/gen/` | TypeScript for your contracts, from `nodekit gen` | generated |
@@ -38,6 +38,12 @@
   server calls the API: `SignIn` and `SignOut` with the internal token alone, every other call with the internal
   token and the session as `X-Session-Token`; `WhoAmI` and `ChangePassword` need a session but no permission. Never
   add a sign-in RPC of your own; in tests, sign in through it.
+- The kit also serves `nodekit.identity.v1.AdminService` (users and roles: `nodekit_users:read` to list, `nodekit_users:manage`
+  to change) and `AccessTokenService` (a signed-in person's own tokens); only a session may change anything, never
+  a service or an access token. The two permissions are the kit's: grant them in `api/acl/roles.yaml`. A role set that
+  grants neither is valid, and then nobody can use user administration[[if .HasUI]] (`/admin/users`, `/admin/roles`)[[end]].
+  A disable or role revocation that would leave no enabled user holding `nodekit_users:manage` is refused; recover
+  from the host with `admin create` and `admin assign`.
 - No person in code: no username, email or password literal outside tests, and no migration inserts a user. The first
   administrator is created on the running service with `[[.Name]]-api admin create <username> --role admin`, the
   password on stdin.

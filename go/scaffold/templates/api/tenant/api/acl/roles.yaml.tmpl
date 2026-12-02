@@ -1,3 +1,7 @@
-# Roles and the permissions each holds; permissions are the ones the contracts name.
+# Roles and the permissions each holds; permissions are the ones the contracts name, and the kit's
+# nodekit_users:read and nodekit_users:manage, which open user administration.
 roles:
-  admin: [item:read, item:write]
+  admin: [item:read, item:write, nodekit_users:read, nodekit_users:manage]
+# Scopes a personal access token can carry, each a set of permissions.
+scopes:
+  items.read: [item:read]

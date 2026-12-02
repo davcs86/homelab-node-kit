@@ -7,7 +7,17 @@
 	let { data, children } = $props();
 	let signOutForm = $state<HTMLFormElement>();
 
-	const entries = [{ href: '/account', label: 'Account' }, ...nav];
+	const entries = $derived([
+		{ href: '/account', label: 'Account' },
+		{ href: '/account/tokens', label: 'Access tokens' },
+		...(data.canReadUsers
+			? [
+					{ href: '/admin/users', label: 'Users' },
+					{ href: '/admin/roles', label: 'Roles' }
+				]
+			: []),
+		...nav
+	]);
 </script>
 
 <form method="POST" action="/logout" bind:this={signOutForm} hidden></form>

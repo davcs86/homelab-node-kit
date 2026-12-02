@@ -109,6 +109,16 @@ func TestSignInGivesASessionForTheAPI(t *testing.T) {
 	if _, err := apiv1connect.New[[.Service]]Client(srv.Client(), srv.URL).ListItems(ctx, list); err != nil {
 		t.Fatalf("a guarded method refused the session: %v", err)
 	}
+	users := connect.NewRequest(&identityv1.ListUsersRequest{Limit: 10})
+	users.Header().Set("Authorization", "Bearer "+testInternalToken)
+	users.Header().Set(rpc.SessionHeader, res.Msg.GetSessionToken())
+	got, err := identityv1connect.NewAdminServiceClient(srv.Client(), srv.URL).ListUsers(ctx, users)
+	if err != nil {
+		t.Fatalf("the admin role cannot list users: %v", err)
+	}
+	if u := got.Msg.GetUsers(); len(u) != 1 || u[0].GetUsername() != "tester" {
+		t.Fatalf("ListUsers = %v", u)
+	}
 }
 
 func TestMigrateCreatesNoUser(t *testing.T) {

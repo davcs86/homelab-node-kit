@@ -24,7 +24,8 @@ export const actions: Actions = {
 		// Only a successful sign-in replaces the browser's session; ending the old one is best effort.
 		if (previous !== undefined) {
 			await server()
-				.api.session.signOut({ sessionToken: previous })
+				.api.forService(event)
+				.session.signOut({ sessionToken: previous })
 				.catch(() => {});
 		}
 		redirect(303, '/');

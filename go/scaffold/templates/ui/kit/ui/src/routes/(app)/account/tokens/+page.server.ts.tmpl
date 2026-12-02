@@ -1,0 +1,59 @@
+import { fail } from '@sveltejs/kit';
+import { timestampDate } from '@bufbuild/protobuf/wkt';
+import { toHttpError } from '@hom3lab/node-kit-server';
+import { server } from '../../../../lib/server/api.js';
+import type { Actions, PageServerLoad } from './$types';
+
+export const load: PageServerLoad = async (event) => {
+	try {
+		const res = await server().api.forRequest(event).accessTokens.listTokens({});
+		return {
+			tokens: res.tokens.map(({ id, name, scopes, expiresAt }) => ({
+				id,
+				name,
+				scopes,
+				expiresAt: expiresAt ? timestampDate(expiresAt).toISOString() : ''
+			})),
+			scopes: res.grantableScopes
+		};
+	} catch (err) {
+		throw toHttpError(err);
+	}
+};
+
+const failure = (err: unknown) => {
+	const e = toHttpError(err);
+	return fail(e.status, { message: e.body.message });
+};
+
+export const actions: Actions = {
+	// The token goes back once, in this answer; it is never stored here.
+	create: async (event) => {
+		const form = await event.request.formData();
+		const name = form.get('name');
+		const ttl = Number(form.get('ttl'));
+		const scopes = form.getAll('scopes').filter((s) => typeof s === 'string');
+		if (typeof name !== 'string' || !name || !Number.isSafeInteger(ttl) || ttl <= 0) {
+			return fail(400, { message: 'Enter a name and choose a lifetime' });
+		}
+		if (scopes.length === 0) return fail(400, { message: 'Choose at least one scope' });
+		try {
+			const res = await server()
+				.api.forRequest(event)
+				.accessTokens.createToken({ name, scopes, ttl: { seconds: BigInt(ttl) } });
+			return { created: { name, token: res.token } };
+		} catch (err) {
+			return failure(err);
+		}
+	},
+	revoke: async (event) => {
+		const id = (await event.request.formData()).get('id');
+		if (typeof id !== 'string' || !id) return fail(400, { message: 'No token was chosen' });
+		try {
+			await server().api.forRequest(event).accessTokens.revokeToken({ id });
+		} catch (err) {
+			return failure(err);
+		}
+		return { revoked: true };
+	}
+};

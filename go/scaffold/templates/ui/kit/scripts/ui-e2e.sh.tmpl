@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the API with two fresh accounts and the built UI, runs the UI's end-to-end tests, then stops the API for
+# Starts the API with three fresh accounts and the built UI, runs the UI's end-to-end tests, then stops the API for
 # the api-down project. `visual [args]` runs the visual tests instead. Needs Go, pnpm and ui/ installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -40,9 +40,15 @@ E2E_USERNAME="e2e-$(random 4)"
 E2E_PASSWORD="$(random 16)"
 E2E_CHANGER_USERNAME="e2e-$(random 4)"
 E2E_CHANGER_PASSWORD="$(random 16)"
-export E2E_USERNAME E2E_PASSWORD E2E_CHANGER_USERNAME E2E_CHANGER_PASSWORD
+E2E_MEMBER_USERNAME="e2e-$(random 4)"
+E2E_MEMBER_PASSWORD="$(random 16)"
+export E2E_USERNAME E2E_PASSWORD E2E_CHANGER_USERNAME E2E_CHANGER_PASSWORD E2E_MEMBER_USERNAME E2E_MEMBER_PASSWORD
 printf '%s\n' "$E2E_PASSWORD" | "$WORK/api" admin create "$E2E_USERNAME" --role admin >/dev/null
-printf '%s\n' "$E2E_CHANGER_PASSWORD" | "$WORK/api" admin create "$E2E_CHANGER_USERNAME" --role admin >/dev/null
+# create needs a role; the lock-out test needs E2E_USERNAME to be the only administrator.
+for who in "$E2E_CHANGER_USERNAME:$E2E_CHANGER_PASSWORD" "$E2E_MEMBER_USERNAME:$E2E_MEMBER_PASSWORD"; do
+  printf '%s\n' "${who#*:}" | "$WORK/api" admin create "${who%%:*}" --role admin >/dev/null
+  "$WORK/api" admin revoke "${who%%:*}" admin >/dev/null
+done
 
 TOKEN="$(random 24)"
 INTERNAL_API_TOKEN="$TOKEN" "$WORK/api" serve >"$WORK/api.log" 2>&1 &

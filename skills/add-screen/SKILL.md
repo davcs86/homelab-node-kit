@@ -22,7 +22,8 @@ change only the files this skill names.
 | Visual tests | `ui/e2e/visual/<screen>.visual.spec.ts` | you |
 
 Every path except `/login`, `/logout` and the health routes already redirects an anonymous visitor to `/login`,
-and the `(app)` layout gives each page `data.user` (`username`, `roles`).
+and the `(app)` layout gives each page `data.user` (`username`, `roles`) and `data.canReadUsers`. The kit owns
+`(app)/account/` (with `account/tokens/`) and `(app)/admin/` (users, roles): put your screens elsewhere.
 
 ## Steps
 

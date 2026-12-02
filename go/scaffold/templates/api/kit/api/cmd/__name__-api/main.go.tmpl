@@ -20,6 +20,7 @@ import (
 	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"
 	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
 	"[[.KitModule]]/health"
+	"[[.KitModule]]/identity/adminsvc"
 	"[[.KitModule]]/identity/local"
 	"[[.KitModule]]/identity/sessionsvc"
 	"[[.KitModule]]/rpc"
@@ -110,7 +111,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	})
 }
 
-// newHandler serves the tenant's RPCs and the kit's session service behind one interceptor chain, and /healthz.
+// newHandler serves the tenant's RPCs and the kit's session, admin and access-token services behind one
+// interceptor chain, and /healthz.
 func newHandler(db *store.DB, roles acl.RoleSet, internalToken, authMode string, log *slog.Logger) (http.Handler, error) {
 	internal, err := rpc.InternalTokenAuthenticator(internalToken)
 	if err != nil {
@@ -121,6 +123,10 @@ func newHandler(db *store.DB, roles acl.RoleSet, internalToken, authMode string,
 		return nil, err
 	}
 	signIn, err := sessionsvc.New(db, local.NewSource(db), sessions, roles, authMode, log)
+	if err != nil {
+		return nil, err
+	}
+	admin, err := adminsvc.New(db, roles, authMode, log)
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +141,8 @@ func newHandler(db *store.DB, roles acl.RoleSet, internalToken, authMode string,
 	mux := http.NewServeMux()
 	mux.Handle(apiv1connect.New[[.Service]]Handler(service.New(db, log), chain))
 	mux.Handle(identityv1connect.NewSessionServiceHandler(signIn, chain))
+	mux.Handle(identityv1connect.NewAdminServiceHandler(admin, chain))
+	mux.Handle(identityv1connect.NewAccessTokenServiceHandler(admin, chain))
 	mux.Handle("GET /healthz", health.Handler(db.Check()))
 	return mux, nil
 }

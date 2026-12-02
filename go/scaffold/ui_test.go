@@ -27,6 +27,14 @@ var uiPaths = []string{
 	"ui/src/lib/gen/reports/v1/reports_pb.ts", "ui/README.md", "scripts/ui-e2e.sh", "scripts/ui-smoke.sh",
 }
 
+// adminPages are the kit-owned pages over AdminService and AccessTokenService, with their end-to-end tests.
+var adminPages = []string{
+	"ui/src/routes/(app)/admin/users/+page.server.ts", "ui/src/routes/(app)/admin/users/+page.svelte",
+	"ui/src/routes/(app)/admin/roles/+page.server.ts", "ui/src/routes/(app)/admin/roles/+page.svelte",
+	"ui/src/routes/(app)/account/tokens/+page.server.ts", "ui/src/routes/(app)/account/tokens/+page.svelte",
+	"ui/e2e/admin.spec.ts", "ui/e2e/access-tokens.spec.ts",
+}
+
 func manifestOf(t *testing.T, dir string) map[string]any {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, ManifestFile))
@@ -43,7 +51,7 @@ func manifestOf(t *testing.T, dir string) map[string]any {
 func TestUIPartGeneratesTheUI(t *testing.T) {
 	dir := newRepo(t, uiConfig)
 	tree := snapshot(t, dir)
-	for _, p := range uiPaths {
+	for _, p := range slices.Concat(uiPaths, adminPages) {
 		if _, ok := tree[filepath.FromSlash(p)]; !ok {
 			t.Errorf("parts [api, ui] did not generate %s", p)
 		}
@@ -92,7 +100,14 @@ func TestUIPartGeneratesTheUI(t *testing.T) {
 
 func TestAPIOnlyGeneratesNoUI(t *testing.T) {
 	dir := newRepo(t, baseConfig)
-	for p := range snapshot(t, dir) {
+	tree := snapshot(t, dir)
+	main := tree[filepath.Join("api", "cmd", "reports-api", "main.go")].data
+	for _, mount := range []string{"NewSessionServiceHandler", "NewAdminServiceHandler", "NewAccessTokenServiceHandler"} {
+		if !strings.Contains(main, mount) {
+			t.Errorf("an API-only main.go does not serve %s", strings.TrimSuffix(strings.TrimPrefix(mount, "New"), "Handler"))
+		}
+	}
+	for p := range tree {
 		if strings.HasPrefix(p, "ui"+string(filepath.Separator)) || strings.HasPrefix(p, filepath.Join("scripts", "ui-")) {
 			t.Errorf("parts [api] generated %s", p)
 		}
@@ -163,6 +178,8 @@ func TestCheckCoversUIFiles(t *testing.T) {
 		filepath.Join("ui", "src", "hooks.server.ts"),
 		filepath.Join("ui", "src", "routes", "login", "+page.svelte"),
 		filepath.Join("ui", "Dockerfile"),
+		filepath.FromSlash("ui/src/routes/(app)/admin/users/+page.server.ts"),
+		filepath.FromSlash("ui/src/routes/(app)/account/tokens/+page.svelte"),
 	} {
 		full := filepath.Join(dir, kitFile)
 		before, err := os.ReadFile(full)
@@ -356,5 +373,50 @@ func TestUISnippetMatchesNew(t *testing.T) {
 	}
 	if len(snippet) != 3 {
 		t.Errorf("the snippet has sections %v, want images, routes and services", slices.Collect(maps.Keys(snippet)))
+	}
+}
+
+// A tenant generated before the admin pages existed gets them from upgrade, and check then passes.
+func TestUpgradeAddsTheAdminPages(t *testing.T) {
+	dir := newRepo(t, uiConfig)
+	sum := filepath.Join(dir, SumFile)
+	b, err := os.ReadFile(sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if !slices.ContainsFunc(adminPages, func(p string) bool { return strings.HasSuffix(line, "  "+p) }) {
+			kept = append(kept, line)
+		}
+	}
+	if err := os.WriteFile(sum, []byte(strings.Join(kept, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range adminPages {
+		if err := os.Remove(filepath.Join(dir, filepath.FromSlash(p))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	problems, err := Check(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range adminPages {
+		if !slices.Contains(problems, filepath.FromSlash(p)+": missing") {
+			t.Errorf("check does not report %s missing: %v", p, problems)
+		}
+	}
+	if err := Upgrade(context.Background(), dir, "v0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if problems, err := Check(dir); err != nil || len(problems) > 0 {
+		t.Fatalf("after upgrade: problems %v, err %v", problems, err)
+	}
+	for _, p := range adminPages {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
+		if err != nil || !bytes.Contains(b, []byte(Header)) {
+			t.Errorf("upgrade did not write %s as a kit file: %v", p, err)
+		}
 	}
 }

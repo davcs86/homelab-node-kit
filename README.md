@@ -64,12 +64,13 @@ unless `module` is given) and `image.registry` (for example `ghcr.io/<owner>`; t
 run when one was edited. Every other file, including `edge-tenant.yml` and `AGENTS.md`, is written once and never touched again; the kit's
 rules for agents live in the kit-owned `.agents/nodekit.md`. `add` prints the manifest entries a new part needs, and
 `check` fails until `edge-tenant.yml` holds the entries of every configured part. A generated API serves
-the kit's `SessionService` beside its own service, through the same chain; `AUTH_MODE` decides whether password
+the kit's `SessionService`, `AdminService` and `AccessTokenService` beside its own service, through the same chain; `AUTH_MODE` decides whether password
 sign-in is open.
 
 With `ui` in `parts` (`nodekit new`, or `nodekit add ui` later), the tenant gets a SvelteKit app in `ui/` on
 `@hom3lab/node-kit-server` and `@hom3lab/node-kit-ui`, pinned in `ui/package.json` at the kit version (`check`
-holds them there, `upgrade` moves them): sign-in, sign-out, account and home pages, `/healthz` and `/healthz/api`,
+holds them there, `upgrade` moves them): sign-in, sign-out, account and home pages, user administration (`/admin/users`, `/admin/roles`, shown to holders
+of `nodekit_users:read`) and the person's access tokens (`/account/tokens`), `/healthz` and `/healthz/api`,
 its end-to-end and visual-test setup (`scripts/ui-e2e.sh`), an image (`ui/Dockerfile`, `scripts/ui-smoke.sh`),
 TypeScript for the tenant's contracts in `ui/src/lib/gen/`, and the manifest's `ui` image, route and service. The
 UI is the only routed service; the API stays unpublished. `ui/pnpm-lock.yaml` is the tenant's, written by its first
