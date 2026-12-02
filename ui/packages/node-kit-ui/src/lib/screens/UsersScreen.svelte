@@ -15,6 +15,8 @@
 		busy?: boolean;
 		/** Set false when a create starts and true when it succeeds; true closes and clears the form. */
 		created?: boolean;
+		/** False when every user signs in through single sign-on: no creating, password reset or role editing. */
+		localAccounts?: boolean;
 		/** Set false when a reset starts and true when it succeeds; true closes and clears the form. */
 		passwordReset?: boolean;
 		onCreate: (user: { username: string; password: string; roles: string[] }) => void;
@@ -51,6 +53,7 @@
 		lockedOut = false,
 		busy = false,
 		created = false,
+		localAccounts = true,
 		passwordReset = false,
 		onCreate,
 		onDisable,
@@ -151,7 +154,7 @@
 	<PageHeader title="Users">
 		{#snippet actions()}
 			{#if busy}<Spinner label="Working" />{/if}
-			<Button disabled={busy} onclick={openCreate}>Add user</Button>
+			{#if localAccounts}<Button disabled={busy} onclick={openCreate}>Add user</Button>{/if}
 		{/snippet}
 	</PageHeader>
 	{@render errorAlert([
@@ -190,24 +193,26 @@
 						</Table.Cell>
 						<Table.Cell>
 							<div class="flex flex-wrap justify-end gap-1">
-								<Button
-									variant="ghost"
-									size="sm"
-									disabled={busy}
-									aria-label="Edit roles for {user.username}"
-									onclick={() => (rolesForId = user.id)}
-								>
-									Roles
-								</Button>
-								<Button
-									variant="ghost"
-									size="sm"
-									disabled={busy}
-									aria-label="Reset password for {user.username}"
-									onclick={() => openReset(user)}
-								>
-									Reset password
-								</Button>
+								{#if localAccounts}
+									<Button
+										variant="ghost"
+										size="sm"
+										disabled={busy}
+										aria-label="Edit roles for {user.username}"
+										onclick={() => (rolesForId = user.id)}
+									>
+										Roles
+									</Button>
+									<Button
+										variant="ghost"
+										size="sm"
+										disabled={busy}
+										aria-label="Reset password for {user.username}"
+										onclick={() => openReset(user)}
+									>
+										Reset password
+									</Button>
+								{/if}
 								{#if user.disabled}
 									<Button
 										variant="outline"

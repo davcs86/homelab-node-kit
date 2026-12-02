@@ -42,6 +42,21 @@ describe('UsersScreen', () => {
 		await expectNoAxeViolations();
 	});
 
+	it('without local accounts offers only enabling and disabling', async () => {
+		const cb = callbacks();
+		const screen = await renderInMain(UsersScreen, {
+			users,
+			roles,
+			localAccounts: false,
+			...cb
+		});
+		await expect.element(screen.getByRole('button', { name: 'Disable test-admin' })).toBeVisible();
+		for (const name of ['Add user', 'Edit roles for test-admin', 'Reset password for test-admin']) {
+			expect(screen.getByRole('button', { name }).elements()).toHaveLength(0);
+		}
+		await expectNoAxeViolations();
+	});
+
 	it('disables an active user and enables a disabled one', async () => {
 		const cb = callbacks();
 		const screen = await renderInMain(UsersScreen, { users, roles, ...cb });
