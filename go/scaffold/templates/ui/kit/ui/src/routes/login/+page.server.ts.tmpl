@@ -11,6 +11,8 @@ import type { [[if .HasLocal]]Actions[[end]][[if and .HasLocal .HasSSO]], [[end]
 const SSO_MESSAGES: Record<string, string> = {
 	no_access: 'This account may not sign in here: it holds no role here, or it is disabled.',
 	unavailable: 'Single sign-on is not available right now, try again later',
+	no_groups:
+		'Single sign-on did not say which groups you are in, so you cannot be signed in. Ask an administrator.',
 	session_ended: 'Your session ended, sign in again',
 	retry: 'That sign-in was interrupted or replaced by another one. Sign in again.',
 	failed: 'Single sign-on failed, try again'

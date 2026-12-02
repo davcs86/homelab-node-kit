@@ -50,6 +50,16 @@ test('a person in none of this tenant\'s role groups is refused, with no session
 	expect(await session(page)).toBeUndefined();
 });
 
+test('a provider that says nothing of the groups signs nobody in, asking for an administrator', async ({
+	page
+}) => {
+	await atProvider({ ...ssoPerson(), groups: null });
+	await startAtLogin(page);
+	await expect(page).toHaveURL('/login?sso=no_groups');
+	await expect(page.getByText('did not say which groups you are in')).toBeVisible();
+	expect(await session(page)).toBeUndefined();
+});
+
 test('a callback is spent at its first use: replaying it signs nobody in', async ({ page }) => {
 	let captured: Promise<{ url: string; cookie: string }> | undefined;
 	page.on('request', (r) => {

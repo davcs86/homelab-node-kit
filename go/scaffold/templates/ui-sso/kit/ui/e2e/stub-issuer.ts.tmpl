@@ -3,7 +3,7 @@
 import { createHash, generateKeyPairSync, randomBytes, sign, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
-type Person = { subject: string; username: string; groups: string[] };
+type Person = { subject: string; username: string; groups: string[] | null };
 type Grant = { redirectUri: string; challenge: string; nonce: string; person: Person; authTime: number };
 
 function required(name: string): string {
