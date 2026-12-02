@@ -6,9 +6,24 @@ import (
 	rpc "github.com/davcs86/homelab-node-kit/go/rpc"
 )
 
+const (
+	PermNodekitUsersManage = "nodekit_users:manage"
+	PermNodekitUsersRead   = "nodekit_users:read"
+)
+
 var Methods = map[string]rpc.MethodAccess{
-	"/nodekit.identity.v1.SessionService/SignIn":         {Service: true},
-	"/nodekit.identity.v1.SessionService/SignOut":        {Service: true},
-	"/nodekit.identity.v1.SessionService/WhoAmI":         {Authenticated: true},
-	"/nodekit.identity.v1.SessionService/ChangePassword": {Authenticated: true},
+	"/nodekit.identity.v1.AdminService/ListUsers":         {Permission: PermNodekitUsersRead, ResourceType: "nodekit_user"},
+	"/nodekit.identity.v1.AdminService/CreateUser":        {Permission: PermNodekitUsersManage},
+	"/nodekit.identity.v1.AdminService/SetUserDisabled":   {Permission: PermNodekitUsersManage},
+	"/nodekit.identity.v1.AdminService/ResetPassword":     {Permission: PermNodekitUsersManage},
+	"/nodekit.identity.v1.AdminService/AssignRole":        {Permission: PermNodekitUsersManage},
+	"/nodekit.identity.v1.AdminService/RevokeRole":        {Permission: PermNodekitUsersManage},
+	"/nodekit.identity.v1.AdminService/ListRoles":         {Permission: PermNodekitUsersRead},
+	"/nodekit.identity.v1.AccessTokenService/ListTokens":  {Authenticated: true},
+	"/nodekit.identity.v1.AccessTokenService/CreateToken": {Authenticated: true},
+	"/nodekit.identity.v1.AccessTokenService/RevokeToken": {Authenticated: true},
+	"/nodekit.identity.v1.SessionService/SignIn":          {Service: true},
+	"/nodekit.identity.v1.SessionService/SignOut":         {Service: true},
+	"/nodekit.identity.v1.SessionService/WhoAmI":          {Authenticated: true},
+	"/nodekit.identity.v1.SessionService/ChangePassword":  {Authenticated: true},
 }
