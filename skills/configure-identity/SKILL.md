@@ -42,7 +42,9 @@ setting, when one breaks the transport rule:
 The service account can read every person and every group in the directory, not only this tenant's (it changes
 nothing); treat `LDAP_BIND_PASSWORD` accordingly; its own entry is never taken for a person. Membership in the
 tenant's group is read before the person is bound as: someone outside it gets the wrong-password answer, right
-password or not, and an account linked to them loses its roles. Wrong password, unknown username, a username held by
+password or not, and an account linked to them loses its roles (with nothing linked, nothing is written). An entry
+without `memberOf` reads as outside the group: right for the platform's directory, whose service account sees
+`memberOf`; on a directory that hides it, every sign-in is refused and linked accounts lose their roles. Wrong password, unknown username, a username held by
 several entries and a person outside the tenant all get the same answer, never sooner than 500 ms after the attempt
 began: the floor hides how long the directory took (an unknown name costs one bind fewer), not a directory slower than
 that. A directory that cannot answer (down, a TLS failure, the service account refused, a failed read) is not "no

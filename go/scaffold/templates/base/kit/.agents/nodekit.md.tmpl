@@ -147,7 +147,8 @@
   it can change nothing, and its own entry is never taken for a person. Its password is as sensitive as that.
 - Roles come from the directory's groups `[[.Name]]-<role>` (each person's `memberOf`), read by the service account at
   every sign-in, before the person is bound as. Someone outside the group `[[.Name]]` gets the wrong-password answer,
-  right password or not, and an account linked to them loses its roles; someone in it without a role group is refused
+  right password or not, and an account linked to them loses its roles (an entry without `memberOf` counts as outside,
+  which suits the platform's directory only); someone in it without a role group is refused
   and the roles recorded before are cleared. Sessions are never refreshed from the directory: a group change, or the
   person's removal, reaches their sessions and access tokens at their next sign-in attempt, or when disabled here. Every role in
   `api/acl/roles.yaml` must be a valid group name (`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, at most 32 characters).

@@ -96,13 +96,17 @@ named after the tenant, and the person is admitted through the same decision (`u
 `external_accounts`, the lock-out guard, disabled users and auditing behave alike; the identity is (`ldap`, the
 person's `entryUUID`). Membership in the tenant's group is read before any bind: a person outside it is never bound
 as, gets the wrong-password answer whether the password is right or not, and an account linked to them loses its
-roles (audit outcome `not_in_tenant`). The service account's own entry is never taken for a person. A wrong password,
+roles (audit outcome `not_in_tenant`); with nothing linked, that path only reads. An entry without `memberOf` reads as
+outside the group: right for the platform's directory, whose service account sees `memberOf`, but on a directory that
+hides it every sign-in is refused and linked accounts lose their roles. The service account's own entry is never taken
+for a person, however `LDAP_BIND_DN` spells it (its `entryUUID`, read through the service bind at first use, or else
+its `uid` against the bind DN's first value). A wrong password,
 an unknown username, a username several entries hold and a person outside the tenant get one answer, never sooner than
-500 ms after the attempt began. The floor hides how long the directory took to decide (an unknown name is answered
+500 ms after the attempt began, the store's work for an outsider included. The floor hides how long the decision took (an unknown name is answered
 without a second bind); it does not hide a directory slower than 500 ms, nor the answer itself, which other limits
 bound: 5 failures per minute per address and per username. A directory that cannot answer gets a distinct "sign-in is
-unavailable" (Connect `unavailable`), changes nothing, and is logged with the kit's reason and the kind of failure,
-never the directory's own text. The attempt leaves the failure count only when no password was checked for it.
+unavailable" (Connect `unavailable`), changes nothing, and is logged (WARN) with the kit's reason and the kind of
+failure, never the directory's own text; a sign-in the client cancels is only audited and logged at INFO. The attempt leaves the failure count only when no password was checked for it.
 Every refused sign-in is audited with the attempted username (its first 64 bytes, escaped), so a password typed into
 the username field is recorded; a throttled username or address is audited once per minute. Each directory operation has a 5 s limit (dial, bind, search), each sign-in holds at most one
 connection at a time, and at most 8 sign-ins use the directory at once (others wait up to 5 s, then get the
