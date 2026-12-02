@@ -22,7 +22,8 @@ import (
 	"[[.KitModule]]/health"
 	"[[.KitModule]]/identity/adminsvc"
 	"[[.KitModule]]/identity/local"
-	"[[.KitModule]]/identity/sessionsvc"
+	"[[.KitModule]]/identity/sessionsvc"[[if .HasMCP]]
+	"[[.KitModule]]/mcp"[[end]]
 	"[[.KitModule]]/rpc"
 	"[[.KitModule]]/session"
 	"[[.KitModule]]/store"
@@ -39,6 +40,12 @@ const (
 	readHeaderTimeout = 10 * time.Second
 	sessionTTL        = 12 * time.Hour
 )
+
+[[- if .HasMCP]]
+
+// mcpListenAddr serves MCP only and is the listener the manifest routes to; listenAddr never is.
+const mcpListenAddr = ":[[.MCPPort]]"
+[[- end]]
 
 // identitySources are the sources compiled in, from nodekit.yaml; AUTH_MODE selects one.
 var identitySources = []string{[[range $i, $s := .Identity]][[if $i]], [[end]]"[[$s]]"[[end]]}
@@ -95,11 +102,22 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 			if err := open(ctx); err != nil {
 				return nil, err
 			}
-			h, err := newHandler(db, roles, s.InternalAPIToken, cfg.AuthMode, log)
+			svc := service.New(db, log)
+			h, err := newHandler(db, roles, svc, s.InternalAPIToken, cfg.AuthMode, log)
 			if err != nil {
 				return nil, err
 			}
-			return []*http.Server{{Addr: listenAddr, Handler: h, ReadHeaderTimeout: readHeaderTimeout}}, nil
+			servers := []*http.Server{{Addr: listenAddr, Handler: h, ReadHeaderTimeout: readHeaderTimeout}}[[if .HasMCP]]
+			var ms mcp.Settings
+			if err := config.Load(getenv, &ms); err != nil {
+				return nil, err
+			}
+			m, err := newMCPHandler(db, roles, svc, ms, log)
+			if err != nil {
+				return nil, err
+			}
+			servers = append(servers, &http.Server{Addr: mcpListenAddr, Handler: m, ReadHeaderTimeout: readHeaderTimeout})[[end]]
+			return servers, nil
 		},
 		Admin: func(ctx context.Context, args []string) error {
 			if err := open(ctx); err != nil {
@@ -113,7 +131,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 
 // newHandler serves the tenant's RPCs and the kit's session, admin and access-token services behind one
 // interceptor chain, and /healthz.
-func newHandler(db *store.DB, roles acl.RoleSet, internalToken, authMode string, log *slog.Logger) (http.Handler, error) {
+func newHandler(db *store.DB, roles acl.RoleSet, svc *service.Service, internalToken, authMode string, log *slog.Logger) (http.Handler, error) {
 	internal, err := rpc.InternalTokenAuthenticator(internalToken)
 	if err != nil {
 		return nil, fmt.Errorf("config: INTERNAL_API_TOKEN: %w", err)
@@ -139,10 +157,34 @@ func newHandler(db *store.DB, roles acl.RoleSet, internalToken, authMode string,
 	}
 	chain := rpc.NewHandler(methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles), rpc.WithLogger(log))
 	mux := http.NewServeMux()
-	mux.Handle(apiv1connect.New[[.Service]]Handler(service.New(db, log), chain))
+	mux.Handle(apiv1connect.New[[.Service]]Handler(svc, chain))
 	mux.Handle(identityv1connect.NewSessionServiceHandler(signIn, chain))
 	mux.Handle(identityv1connect.NewAdminServiceHandler(admin, chain))
 	mux.Handle(identityv1connect.NewAccessTokenServiceHandler(admin, chain))
 	mux.Handle("GET /healthz", health.Handler(db.Check()))
 	return mux, nil
 }
+[[- if .HasMCP]]
+
+// newMCPHandler serves the RPCs marked as MCP tools on /mcp. A tool call goes to svc through a chain
+// whose rules hold the tool methods only and whose authenticators are the MCP listener's: the internal
+// token is no credential here, and the kit's admin and token services are unreachable.
+func newMCPHandler(db *store.DB, roles acl.RoleSet, svc *service.Service, s mcp.Settings, log *slog.Logger) (http.Handler, error) {
+	tools, err := mcp.LoadTools(apiv1.MCPTools)
+	if err != nil {
+		return nil, err
+	}
+	methods, err := mcp.Methods(apiv1.Methods, tools)
+	if err != nil {
+		return nil, err
+	}
+	guard, err := mcp.NewGuard(identitySources, s, db, roles, "[[.Name]]", log)
+	if err != nil {
+		return nil, err
+	}
+	chain := rpc.NewHandler(methods, guard.Authenticators, acl.NewAuthorizer(db, roles), rpc.WithLogger(log))
+	mux := http.NewServeMux()
+	mux.Handle(apiv1connect.New[[.Service]]Handler(svc, chain))
+	return guard.Handler(mcp.NewServer(tools, mcp.ConnectDispatcher(mux))), nil
+}
+[[- end]]

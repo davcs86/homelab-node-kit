@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Runs the API image hardened as the edge runs it and checks health, the admin CLI, signing in and restarts.
+# Runs the API image hardened as the edge runs it and checks health, the admin CLI, signing in[[if .HasMCP]], the MCP
+# listener[[end]] and restarts.
 # Needs Linux, bash, curl and a Docker daemon.
 set -euo pipefail
 
 IMAGE="${1:?usage: smoke.sh <api-image>}"
-PORT="${SMOKE_PORT:-18080}"
+PORT="${SMOKE_PORT:-18080}"[[if .HasMCP]]
+MCP_PORT="${SMOKE_MCP_PORT:-18081}"
+MCP_OUT="$(mktemp)"[[end]]
 
 SUFFIX="$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 NAME="[[.Name]]-smoke-${SUFFIX}"
@@ -16,7 +19,8 @@ HARDENED=(--read-only --cap-drop ALL --security-opt no-new-privileges --memory 9
 
 cleanup() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
-  docker volume rm "$VOLUME" >/dev/null 2>&1 || true
+  docker volume rm "$VOLUME" >/dev/null 2>&1 || true[[if .HasMCP]]
+  rm -f "$MCP_OUT"[[end]]
 }
 trap cleanup EXIT
 
@@ -49,7 +53,8 @@ user="$(docker inspect --format '{{.Config.User}}' "$IMAGE")"
 pass "image runs as 10001:10001"
 
 docker volume create "$VOLUME" >/dev/null
-docker run -d --name "$NAME" "${HARDENED[@]}" -v "$VOLUME":/data -p "127.0.0.1:${PORT}:8080" \
+docker run -d --name "$NAME" "${HARDENED[@]}" -v "$VOLUME":/data -p "127.0.0.1:${PORT}:8080" \[[if .HasMCP]]
+  -p "127.0.0.1:${MCP_PORT}:[[.MCPPort]]" \[[end]]
   -e INTERNAL_API_TOKEN="$TOKEN" "$IMAGE" >/dev/null
 wait_healthy "serve answers /healthz on a read-only root"
 
@@ -88,6 +93,35 @@ pass "the administrator signs in"
 
 echo '{}' | call "[[.Pkg]].v1.[[.Service]]/ListItems" "$session" >/dev/null || fail "guarded method" "exit $?"
 pass "a guarded method accepts the session"
+[[- if .HasMCP]]
+
+# mcp POSTs the JSON-RPC request $2 to the MCP listener with bearer $1 (none when empty) and prints the status.
+mcp() {
+  local headers=(-H "Content-Type: application/json" -H "Accept: application/json, text/event-stream")
+  [ -z "$1" ] || headers+=(-H "Authorization: Bearer $1")
+  curl -sS -o "$MCP_OUT" -w '%{http_code}' -X POST "${headers[@]}" --data-binary "$2" "http://127.0.0.1:${MCP_PORT}/mcp"
+}
+
+list_tools='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+[ "$(mcp "" "$list_tools")" = 401 ] || fail "mcp" "a request without a token was not refused with 401"
+pass "the MCP listener refuses a request without a token"
+[ "$(mcp "$TOKEN" "$list_tools")" = 401 ] || fail "mcp" "the internal token was not refused with 401"
+pass "the MCP listener refuses the internal token"
+status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:${PORT}/mcp")"
+[ "$status" = 404 ] || fail "mcp" "the internal listener answered /mcp with ${status}"
+pass "the internal listener does not serve /mcp"
+
+answer="$(echo '{"name":"smoke","scopes":["items.read"],"ttl":"3600s"}' |
+  call nodekit.identity.v1.AccessTokenService/CreateToken "$session")" || fail "create token" "exit $?"
+access="$(sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' <<<"$answer")"
+[ -n "$access" ] || fail "create token" "no token in the answer"
+call_tool='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_items","arguments":{}}}'
+[ "$(mcp "$access" "$call_tool")" = 200 ] || fail "mcp" "tools/call list_items was not answered with 200"
+if ! grep -q '"result"' "$MCP_OUT" || grep -q '"isError": *true' "$MCP_OUT"; then
+  fail "mcp" "list_items failed: $(cat "$MCP_OUT")"
+fi
+pass "an access token calls the list_items tool"
+[[- end]]
 
 docker restart "$NAME" >/dev/null
 wait_healthy "serve comes back after a restart"

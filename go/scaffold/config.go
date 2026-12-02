@@ -53,7 +53,7 @@ var (
 	AvailableStores          = []string{"sqlite"}
 	AvailableIdentitySources = []string{"local"}
 
-	plannedParts   = []string{"mcp"}
+	plannedParts   []string
 	plannedStores  = []string{"postgres"}
 	plannedSources = []string{"ldap", "sso"}
 	serviceAuths   = []string{"token"}

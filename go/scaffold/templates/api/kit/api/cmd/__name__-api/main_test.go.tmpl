@@ -1,8 +1,10 @@
 
 package main
 
-import (
-	"context"
+import ([[if .HasMCP]]
+	"bytes"[[end]]
+	"context"[[if .HasMCP]]
+	"encoding/json"[[end]]
 	"io"
 	"log/slog"
 	"maps"
@@ -10,18 +12,22 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"testing"
+	"testing"[[if .HasMCP]]
+	"time"[[end]]
 
 	"connectrpc.com/connect"
 	"[[.KitModule]]/acl"
 	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"
 	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
-	"[[.KitModule]]/identity/local"
-	"[[.KitModule]]/rpc"
+	"[[.KitModule]]/identity/local"[[if .HasMCP]]
+	"[[.KitModule]]/mcp"[[end]]
+	"[[.KitModule]]/rpc"[[if .HasMCP]]
+	"[[.KitModule]]/session"[[end]]
 	"[[.KitModule]]/store"
 	"go.yaml.in/yaml/v3"
 
 	aclfiles "[[.ModulePath]]/api/acl"
+	"[[.ModulePath]]/api/internal/service"
 	"[[.ModulePath]]/api/internal/store/migrations"
 	apiv1 "[[.ModulePath]]/gen/[[.Pkg]]/v1"
 	apiv1connect "[[.ModulePath]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
@@ -50,7 +56,8 @@ func openDB(t *testing.T) (*store.DB, acl.RoleSet) {
 func newServer(t *testing.T) (*httptest.Server, *store.DB) {
 	t.Helper()
 	db, roles := openDB(t)
-	h, err := newHandler(db, roles, testInternalToken, "[[.DefaultAuthMode]]", slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	h, err := newHandler(db, roles, service.New(db, log), testInternalToken, "[[.DefaultAuthMode]]", log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,3 +194,112 @@ func TestUnknownAuthModeIsRefused(t *testing.T) {
 		t.Fatalf("err %v, want one naming AUTH_MODE", err)
 	}
 }
+[[- if .HasMCP]]
+
+func newMCPServer(t *testing.T, db *store.DB, roles acl.RoleSet) *httptest.Server {
+	t.Helper()
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	h, err := newMCPHandler(db, roles, service.New(db, log), mcp.Settings{}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// mcpCall posts one JSON-RPC request to /mcp with bearer and returns the HTTP status and the result.
+func mcpCall(t *testing.T, srv *httptest.Server, bearer, method string, params any) (int, json.RawMessage) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/mcp", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var msg struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if res.StatusCode == http.StatusOK {
+		if err := json.NewDecoder(res.Body).Decode(&msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return res.StatusCode, msg.Result
+}
+
+// accessToken creates a user holding a role that has permission and a token with a scope that covers it.
+func accessToken(t *testing.T, db *store.DB, roles acl.RoleSet, permission string) string {
+	t.Helper()
+	pick := func(sets map[string][]string) string {
+		for name, perms := range sets {
+			if slices.Contains(perms, permission) {
+				return name
+			}
+		}
+		t.Skipf("roles.yaml has no role and scope holding %s", permission)
+		return ""
+	}
+	role, scope := pick(roles.Roles()), pick(roles.Scopes())
+	ctx := context.Background()
+	id, err := local.Create(ctx, db, "mcp-tester", "an mcp test password, long enough", role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := session.NewTokens(db).Create(ctx, id, "mcp-test", []string{scope}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func TestMCPToolCallWithAnAccessToken(t *testing.T) {
+	db, roles := openDB(t)
+	srv := newMCPServer(t, db, roles)
+	tools, err := mcp.LoadTools(apiv1.MCPTools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(tools, func(tl mcp.Tool) bool { return tl.Name == "list_items" })
+	if i < 0 {
+		t.Skip("the sample tool list_items is gone; test your own tools as the add-mcp-tool skill shows")
+	}
+	token := accessToken(t, db, roles, apiv1.Methods[tools[i].Method].Permission)
+	status, result := mcpCall(t, srv, token, "tools/call", map[string]any{"name": "list_items", "arguments": map[string]any{}})
+	var r struct {
+		IsError bool `json:"isError"`
+	}
+	if status != http.StatusOK || json.Unmarshal(result, &r) != nil || r.IsError {
+		t.Fatalf("list_items: status %d, result %s", status, result)
+	}
+}
+
+func TestMCPRefusesMissingAndInternalCredentials(t *testing.T) {
+	db, roles := openDB(t)
+	srv := newMCPServer(t, db, roles)
+	for _, bearer := range []string{"", testInternalToken} {
+		if status, _ := mcpCall(t, srv, bearer, "tools/list", map[string]any{}); status != http.StatusUnauthorized {
+			t.Errorf("bearer %t: status %d, want 401", bearer != "", status)
+		}
+	}
+}
+
+func TestMCPIsNotOnTheInternalListener(t *testing.T) {
+	srv, _ := newServer(t)
+	if status, _ := mcpCall(t, srv, testInternalToken, "tools/list", map[string]any{}); status != http.StatusNotFound {
+		t.Fatalf("POST /mcp on the internal listener: status %d, want 404", status)
+	}
+}
+[[- end]]

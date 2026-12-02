@@ -1,0 +1,10 @@
+kit: v0.0.0
+name: reports
+repository: github.com/example/reports
+image: {registry: ghcr.io/example}
+parts: [api, ui, mcp]
+store: sqlite
+identity: [local]
+acl: {resource_grants: false}
+service_auth: token
+exposure: private

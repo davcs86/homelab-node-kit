@@ -8,9 +8,22 @@ images:
 [[- end]]
 secrets:
   internal_api_token: {source: generated, kind: token, length: 48, min_length: 32}
-[[- if .HasUI]]
+[[- if or .HasUI .HasMCP]]
 routes:
+[[- end]]
+[[- if .HasUI]]
   ui: {service: ui, port: [[.UIPort]]}
+[[- end]]
+[[- if .HasMCP]]
+  # MCP clients reach the API's MCP listener only; its other listener is never routed.
+  mcp:
+    service: api
+    port: [[.MCPPort]]
+    kind: mcp
+    path: /mcp
+    body_limit: [[.MCPBodyLimit]]
+    rate_limits:
+      - {name: mcp}
 [[- end]]
 services:
   api:

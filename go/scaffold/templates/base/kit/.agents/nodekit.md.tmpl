@@ -24,6 +24,9 @@
 | `ui/src/routes/layout.css`, `ui/src/app.html` | Token overrides; the page shell (keep `data-theme="%theme%"`) | you |
 | `ui/src/lib/gen/` | TypeScript for your contracts, from `nodekit gen` | generated |
 [[- end]]
+[[- if .HasMCP]]
+| `gen/[[.Pkg]]/v1/mcp_tools.gen.json` | The MCP tools: every RPC marked `mcp_tool`, with its input schema | generated |
+[[- end]]
 
 ## Rules
 
@@ -58,6 +61,16 @@
 - `ui/pnpm-lock.yaml` is yours: run `pnpm install` in `ui/` once and commit it; CI and the image install from it
   with `--frozen-lockfile`. `nodekit upgrade` moves the two kit packages in `ui/package.json` to the kit version.
 - `pnpm test:visual:update` in `ui/` writes the visual baselines to `ui/e2e/visual/__screenshots__/`; commit them.
+[[- end]]
+[[- if .HasMCP]]
+- RPCs marked `option (nodekit.auth.v1.mcp_tool)` are MCP tools, served on `/mcp` by the API's second listener
+  (`:[[.MCPPort]]`, routed by `routes.mcp`; `:8080` is never routed). A tool call runs the same service method through
+  the same interceptor chain as a Connect call: never write a tool handler. Only a method whose access is a permission
+  can be a tool. The kit's `add-mcp-tool` skill shows how to add one.
+- MCP clients send a personal access token as `Authorization: Bearer <token>`. A person creates one[[if .HasUI]] on
+  `/account/tokens`[[end]] or an operator with `[[.Name]]-api admin token create`; it acts as that person, with their
+  current roles narrowed to the token's scopes (`scopes:` in `api/acl/roles.yaml`). The internal token is refused on
+  the MCP listener, an access token on the internal one, and no MCP caller can reach user administration or tokens.
 [[- end]]
 - Before pushing, run `gofmt -l .`, `go vet ./...`, `go test -race ./...`, `go tool nodekit check` and
   `scripts/edge-manifest-test.sh`[[if .HasUI]]; in `ui/`, `pnpm check` and `pnpm test:e2e`[[end]].

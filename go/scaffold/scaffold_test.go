@@ -415,9 +415,9 @@ func TestAddNeverTouchesTenantFiles(t *testing.T) {
 func TestAddRefusesUnavailablePart(t *testing.T) {
 	dir := newRepo(t, baseConfig)
 	before := snapshot(t, dir)
-	for _, part := range []string{"mcp"} {
+	for _, part := range []string{"web"} {
 		err := Add(context.Background(), dir, part, io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "not available in this kit version") {
+		if err == nil || !strings.Contains(err.Error(), `unknown part "web"`) {
 			t.Errorf("add %s: err %v", part, err)
 		}
 	}
@@ -673,7 +673,6 @@ func TestNewRefusesExistingFiles(t *testing.T) {
 func TestRefusesUnknownChoice(t *testing.T) {
 	cases := []struct{ from, to, want string }{
 		{"parts: [api]", "parts: [api, web]", `unknown part "web"`},
-		{"parts: [api]", "parts: [api, mcp]", `part "mcp" is not available in this kit version`},
 		{"parts: [api]", "parts: []", "parts must contain api"},
 		{"store: sqlite", "store: mysql", `unknown store "mysql"`},
 		{"store: sqlite", "store: postgres", `store "postgres" is not available in this kit version`},

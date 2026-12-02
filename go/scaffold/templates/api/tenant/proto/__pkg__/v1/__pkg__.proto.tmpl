@@ -19,12 +19,13 @@ service [[.Service]] {
     option (nodekit.auth.v1.access) = {permission: "item:write"};
   }
 
-  // Lists the items the caller may see.
+  // Lists the items the caller may see. Also an MCP tool, served when nodekit.yaml's parts hold mcp.
   rpc ListItems(ListItemsRequest) returns (ListItemsResponse) {
     option (nodekit.auth.v1.access) = {
       permission: "item:read"[[if .ACL.ResourceGrants]]
       resource_type: "item"[[end]]
     };
+    option (nodekit.auth.v1.mcp_tool) = {description: "List the items the caller may see."};
   }
 }
 

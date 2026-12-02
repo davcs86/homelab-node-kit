@@ -15,6 +15,8 @@ import (
 	"sync"
 	"text/template"
 	"unicode"
+
+	"github.com/davcs86/homelab-node-kit/go/mcp"
 )
 
 // Header marks a kit-owned file; it is the first line, or the second after a shebang.
@@ -37,6 +39,9 @@ const (
 
 // uiPort is the UI's port, in its image and in the manifest.
 const uiPort = 3000
+
+// mcpPort is the API's MCP listener, the one the manifest routes to; 8080 is never routed.
+const mcpPort = 8081
 
 // SumFile records the hash of every kit-owned file as nodekit last wrote it.
 const SumFile = "nodekit.sum"
@@ -75,6 +80,7 @@ var (
 	parts   = map[string]Part{
 		"api": {Files: templateFiles("api"), Manifest: templateManifest("api")},
 		"ui":  {Files: templateFiles("ui"), Manifest: templateManifest("ui")},
+		"mcp": {Files: templateFiles("mcp"), Manifest: templateManifest("mcp")},
 	}
 )
 
@@ -105,6 +111,9 @@ type data struct {
 	UIImageRepo, KitPackageVersion  string
 	APIRuntimeImage, UIRuntimeImage string
 	UIPort                          int
+	// HasMCP is set when parts holds mcp; MCPPort is the MCP listener and MCPBodyLimit its body cap.
+	HasMCP                bool
+	MCPPort, MCPBodyLimit int
 }
 
 func newData(cfg Config) data {
@@ -130,6 +139,10 @@ func newData(cfg Config) data {
 		APIRuntimeImage:   apiRuntimeImage,
 		UIRuntimeImage:    uiRuntimeImage,
 		UIPort:            uiPort,
+
+		HasMCP:       slices.Contains(cfg.Parts, "mcp"),
+		MCPPort:      mcpPort,
+		MCPBodyLimit: mcp.MaxBodyBytes,
 	}
 }
 

@@ -1,0 +1,9 @@
+routes:
+  mcp:
+    service: api
+    port: [[.MCPPort]]
+    kind: mcp
+    path: /mcp
+    body_limit: [[.MCPBodyLimit]]
+    rate_limits:
+      - {name: mcp}
