@@ -9,6 +9,7 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `go/cmd/protoc-gen-edgekit/` | Protobuf plugin that writes `permissions.gen.go`, `permissions.gen.ts` and `mcp_tools.gen.json` per package |
 | `go/rpc/` | The Connect interceptor chain: every call is authenticated, validated and authorized against the generated access table, and logged as one JSON line |
 | `go/principal/`, `go/acl/` | The caller type, and the `Authorizer` interface the chain asks |
+| `go/store/`, `go/migrate/` | The database as one writer and a read-only pool (SQLite under `store/sqlite/`), and the runner that applies numbered SQL files from independent streams, each with its own version row |
 | `go/app/`, `go/config/`, `go/health/` | Entry point (`serve`, `admin`, `migrate`), environment loading, `/healthz` |
 | `go/internal/refsvc/` | Reference service the kit's own tests run against, served in memory; its generated code is committed under `gen/` |
 | `codegen/Dockerfile` | The codegen image: buf and every plugin, pinned once |

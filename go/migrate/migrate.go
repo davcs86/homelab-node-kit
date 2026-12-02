@@ -1,0 +1,156 @@
+// Package migrate applies numbered SQL files from independent streams, each with its own version row.
+package migrate
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"path"
+	"regexp"
+	"sort"
+	"strconv"
+
+	"github.com/davcs86/homelab-node-kit/go/store"
+)
+
+// Stream is one numbered sequence of migrations, for example the kit's or the tenant's.
+type Stream struct {
+	// Name keys the stream's version row.
+	Name string
+	// FS holds NNNN_name.sql files at its root, numbered from 0001; other files are ignored.
+	FS fs.FS
+	// Dialect is the dialect the files are written in; it must be the open database's.
+	Dialect string
+}
+
+var fileName = regexp.MustCompile(`^([0-9]{4})_.+\.sql$`)
+
+const versionTable = `CREATE TABLE IF NOT EXISTS edgekit_schema_version (
+	stream  TEXT PRIMARY KEY,
+	version INTEGER NOT NULL
+) STRICT`
+
+const versionQuery = `SELECT coalesce(max(version), 0) FROM edgekit_schema_version WHERE stream = ?`
+
+// Run checks every stream, then applies each file above its stream's stored version, one transaction
+// per file. A gap, a duplicate, a dialect mismatch or a stored version newer than the files is refused.
+func Run(ctx context.Context, db *store.DB, streams ...Stream) error {
+	plans := make([][]string, len(streams))
+	seen := map[string]bool{}
+	for i, s := range streams {
+		if s.Name == "" || seen[s.Name] {
+			return fmt.Errorf("migrate: stream %q is unnamed or given twice", s.Name)
+		}
+		seen[s.Name] = true
+		if s.Dialect != db.Dialect() {
+			return fmt.Errorf("migrate: stream %q is written for %q, the database is %q", s.Name, s.Dialect, db.Dialect())
+		}
+		files, err := list(s.FS)
+		if err != nil {
+			return fmt.Errorf("migrate: stream %q: %w", s.Name, err)
+		}
+		plans[i] = files
+	}
+
+	w := db.Writer()
+	if _, err := w.ExecContext(ctx, versionTable); err != nil {
+		return fmt.Errorf("migrate: create version table: %w", err)
+	}
+	for i, s := range streams {
+		v, err := stored(ctx, db, s.Name)
+		if err != nil {
+			return err
+		}
+		if v > len(plans[i]) {
+			return fmt.Errorf("migrate: stream %q is at version %d, newer than this binary's %d", s.Name, v, len(plans[i]))
+		}
+	}
+	for i, s := range streams {
+		for n, name := range plans[i] {
+			if err := apply(ctx, db, s, n+1, name); err != nil {
+				return fmt.Errorf("migrate: stream %q: %s: %w", s.Name, name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// list returns the stream's file names in order, where file n is at index n-1.
+func list(fsys fs.FS) ([]string, error) {
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return nil, err
+	}
+	byNumber := map[int]string{}
+	for _, e := range entries {
+		if e.IsDir() || path.Ext(e.Name()) != ".sql" {
+			continue
+		}
+		m := fileName.FindStringSubmatch(e.Name())
+		if m == nil {
+			return nil, fmt.Errorf("%s is not named NNNN_name.sql", e.Name())
+		}
+		n, _ := strconv.Atoi(m[1])
+		if prev, ok := byNumber[n]; ok {
+			return nil, fmt.Errorf("%s and %s are both number %04d", prev, e.Name(), n)
+		}
+		byNumber[n] = e.Name()
+	}
+	numbers := make([]int, 0, len(byNumber))
+	for n := range byNumber {
+		numbers = append(numbers, n)
+	}
+	sort.Ints(numbers)
+	files := make([]string, len(numbers))
+	for i, n := range numbers {
+		if n != i+1 {
+			return nil, fmt.Errorf("migration %04d is missing", i+1)
+		}
+		files[i] = byNumber[n]
+	}
+	return files, nil
+}
+
+func stored(ctx context.Context, db *store.DB, stream string) (int, error) {
+	var v int
+	err := db.Writer().QueryRowContext(ctx, versionQuery, stream).Scan(&v)
+	if err != nil {
+		return 0, fmt.Errorf("migrate: read version of stream %q: %w", stream, err)
+	}
+	return v, nil
+}
+
+// apply re-reads the version inside the transaction: another process may have applied n already.
+func apply(ctx context.Context, db *store.DB, s Stream, n int, name string) (err error) {
+	body, err := fs.ReadFile(s.FS, name)
+	if err != nil {
+		return err
+	}
+	tx, err := db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	var v int
+	if err = tx.QueryRowContext(ctx, versionQuery, s.Name).Scan(&v); err != nil {
+		return err
+	}
+	if v >= n {
+		return tx.Rollback()
+	}
+	if v != n-1 {
+		return fmt.Errorf("stored version %d, want %d", v, n-1)
+	}
+	if _, err = tx.ExecContext(ctx, string(body)); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO edgekit_schema_version (stream, version) VALUES (?, ?)
+		ON CONFLICT (stream) DO UPDATE SET version = excluded.version`, s.Name, n); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
