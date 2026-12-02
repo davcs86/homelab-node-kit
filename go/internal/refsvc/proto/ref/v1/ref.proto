@@ -30,6 +30,11 @@ service ReportService {
   rpc PurgeReports(PurgeReportsRequest) returns (PurgeReportsResponse) {
     option (nodekit.auth.v1.access) = {service: true};
   }
+
+  // Any signed-in user, no permission.
+  rpc GetCaller(GetCallerRequest) returns (GetCallerResponse) {
+    option (nodekit.auth.v1.access) = {authenticated: true};
+  }
 }
 
 message Report {
@@ -77,4 +82,10 @@ message PurgeReportsRequest {
 
 message PurgeReportsResponse {
   int32 purged = 1;
+}
+
+message GetCallerRequest {}
+
+message GetCallerResponse {
+  string username = 1;
 }

@@ -446,6 +446,86 @@ func (x *PurgeReportsResponse) GetPurged() int32 {
 	return 0
 }
 
+type GetCallerRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetCallerRequest) Reset() {
+	*x = GetCallerRequest{}
+	mi := &file_ref_v1_ref_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCallerRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCallerRequest) ProtoMessage() {}
+
+func (x *GetCallerRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ref_v1_ref_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCallerRequest.ProtoReflect.Descriptor instead.
+func (*GetCallerRequest) Descriptor() ([]byte, []int) {
+	return file_ref_v1_ref_proto_rawDescGZIP(), []int{9}
+}
+
+type GetCallerResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetCallerResponse) Reset() {
+	*x = GetCallerResponse{}
+	mi := &file_ref_v1_ref_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCallerResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCallerResponse) ProtoMessage() {}
+
+func (x *GetCallerResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ref_v1_ref_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCallerResponse.ProtoReflect.Descriptor instead.
+func (*GetCallerResponse) Descriptor() ([]byte, []int) {
+	return file_ref_v1_ref_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *GetCallerResponse) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
 var File_ref_v1_ref_proto protoreflect.FileDescriptor
 
 const file_ref_v1_ref_proto_rawDesc = "" +
@@ -472,7 +552,10 @@ const file_ref_v1_ref_proto_rawDesc = "" +
 	"\x13PurgeReportsRequest\x12.\n" +
 	"\x0folder_than_days\x18\x01 \x01(\x05B\x06\xbaH\x03\xc8\x01\x01R\rolderThanDays\".\n" +
 	"\x14PurgeReportsResponse\x12\x16\n" +
-	"\x06purged\x18\x01 \x01(\x05R\x06purged2\xa7\x03\n" +
+	"\x06purged\x18\x01 \x01(\x05R\x06purged\"\x12\n" +
+	"\x10GetCallerRequest\"/\n" +
+	"\x11GetCallerResponse\x12\x1a\n" +
+	"\busername\x18\x01 \x01(\tR\busername2\xf1\x03\n" +
 	"\rReportService\x12\x99\x01\n" +
 	"\vListReports\x12\x1a.ref.v1.ListReportsRequest\x1a\x1b.ref.v1.ListReportsResponse\"Q\x8a\xb5\x18\x15\"\x06report\n" +
 	"\vreport:read\x92\xb5\x184\n" +
@@ -480,7 +563,8 @@ const file_ref_v1_ref_proto_rawDesc = "" +
 	"\fUpdateReport\x12\x1b.ref.v1.UpdateReportRequest\x1a\x1c.ref.v1.UpdateReportResponse\"\x12\x8a\xb5\x18\x0e\n" +
 	"\freport:write\x12H\n" +
 	"\tGetStatus\x12\x18.ref.v1.GetStatusRequest\x1a\x19.ref.v1.GetStatusResponse\"\x06\x8a\xb5\x18\x02\x10\x01\x12Q\n" +
-	"\fPurgeReports\x12\x1b.ref.v1.PurgeReportsRequest\x1a\x1c.ref.v1.PurgeReportsResponse\"\x06\x8a\xb5\x18\x02\x18\x01BIZGgithub.com/davcs86/homelab-node-kit/go/internal/refsvc/gen/ref/v1;refv1b\x06proto3"
+	"\fPurgeReports\x12\x1b.ref.v1.PurgeReportsRequest\x1a\x1c.ref.v1.PurgeReportsResponse\"\x06\x8a\xb5\x18\x02\x18\x01\x12H\n" +
+	"\tGetCaller\x12\x18.ref.v1.GetCallerRequest\x1a\x19.ref.v1.GetCallerResponse\"\x06\x8a\xb5\x18\x02(\x01BIZGgithub.com/davcs86/homelab-node-kit/go/internal/refsvc/gen/ref/v1;refv1b\x06proto3"
 
 var (
 	file_ref_v1_ref_proto_rawDescOnce sync.Once
@@ -494,7 +578,7 @@ func file_ref_v1_ref_proto_rawDescGZIP() []byte {
 	return file_ref_v1_ref_proto_rawDescData
 }
 
-var file_ref_v1_ref_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_ref_v1_ref_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_ref_v1_ref_proto_goTypes = []any{
 	(*Report)(nil),               // 0: ref.v1.Report
 	(*ListReportsRequest)(nil),   // 1: ref.v1.ListReportsRequest
@@ -505,23 +589,27 @@ var file_ref_v1_ref_proto_goTypes = []any{
 	(*GetStatusResponse)(nil),    // 6: ref.v1.GetStatusResponse
 	(*PurgeReportsRequest)(nil),  // 7: ref.v1.PurgeReportsRequest
 	(*PurgeReportsResponse)(nil), // 8: ref.v1.PurgeReportsResponse
+	(*GetCallerRequest)(nil),     // 9: ref.v1.GetCallerRequest
+	(*GetCallerResponse)(nil),    // 10: ref.v1.GetCallerResponse
 }
 var file_ref_v1_ref_proto_depIdxs = []int32{
-	0, // 0: ref.v1.ListReportsResponse.reports:type_name -> ref.v1.Report
-	0, // 1: ref.v1.UpdateReportResponse.report:type_name -> ref.v1.Report
-	1, // 2: ref.v1.ReportService.ListReports:input_type -> ref.v1.ListReportsRequest
-	3, // 3: ref.v1.ReportService.UpdateReport:input_type -> ref.v1.UpdateReportRequest
-	5, // 4: ref.v1.ReportService.GetStatus:input_type -> ref.v1.GetStatusRequest
-	7, // 5: ref.v1.ReportService.PurgeReports:input_type -> ref.v1.PurgeReportsRequest
-	2, // 6: ref.v1.ReportService.ListReports:output_type -> ref.v1.ListReportsResponse
-	4, // 7: ref.v1.ReportService.UpdateReport:output_type -> ref.v1.UpdateReportResponse
-	6, // 8: ref.v1.ReportService.GetStatus:output_type -> ref.v1.GetStatusResponse
-	8, // 9: ref.v1.ReportService.PurgeReports:output_type -> ref.v1.PurgeReportsResponse
-	6, // [6:10] is the sub-list for method output_type
-	2, // [2:6] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	0,  // 0: ref.v1.ListReportsResponse.reports:type_name -> ref.v1.Report
+	0,  // 1: ref.v1.UpdateReportResponse.report:type_name -> ref.v1.Report
+	1,  // 2: ref.v1.ReportService.ListReports:input_type -> ref.v1.ListReportsRequest
+	3,  // 3: ref.v1.ReportService.UpdateReport:input_type -> ref.v1.UpdateReportRequest
+	5,  // 4: ref.v1.ReportService.GetStatus:input_type -> ref.v1.GetStatusRequest
+	7,  // 5: ref.v1.ReportService.PurgeReports:input_type -> ref.v1.PurgeReportsRequest
+	9,  // 6: ref.v1.ReportService.GetCaller:input_type -> ref.v1.GetCallerRequest
+	2,  // 7: ref.v1.ReportService.ListReports:output_type -> ref.v1.ListReportsResponse
+	4,  // 8: ref.v1.ReportService.UpdateReport:output_type -> ref.v1.UpdateReportResponse
+	6,  // 9: ref.v1.ReportService.GetStatus:output_type -> ref.v1.GetStatusResponse
+	8,  // 10: ref.v1.ReportService.PurgeReports:output_type -> ref.v1.PurgeReportsResponse
+	10, // 11: ref.v1.ReportService.GetCaller:output_type -> ref.v1.GetCallerResponse
+	7,  // [7:12] is the sub-list for method output_type
+	2,  // [2:7] is the sub-list for method input_type
+	2,  // [2:2] is the sub-list for extension type_name
+	2,  // [2:2] is the sub-list for extension extendee
+	0,  // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_ref_v1_ref_proto_init() }
@@ -535,7 +623,7 @@ func file_ref_v1_ref_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ref_v1_ref_proto_rawDesc), len(file_ref_v1_ref_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

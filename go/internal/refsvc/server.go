@@ -13,6 +13,7 @@ import (
 
 	refv1 "github.com/davcs86/homelab-node-kit/go/internal/refsvc/gen/ref/v1"
 	"github.com/davcs86/homelab-node-kit/go/internal/refsvc/gen/ref/v1/refv1connect"
+	"github.com/davcs86/homelab-node-kit/go/principal"
 	"github.com/davcs86/homelab-node-kit/go/rpc"
 )
 
@@ -93,4 +94,10 @@ func (s *Server) GetStatus(context.Context, *connect.Request[refv1.GetStatusRequ
 func (s *Server) PurgeReports(context.Context, *connect.Request[refv1.PurgeReportsRequest]) (*connect.Response[refv1.PurgeReportsResponse], error) {
 	defer s.enter(refv1connect.ReportServicePurgeReportsProcedure)()
 	return connect.NewResponse(&refv1.PurgeReportsResponse{}), nil
+}
+
+// GetCaller returns the username of the principal the chain admitted.
+func (s *Server) GetCaller(ctx context.Context, _ *connect.Request[refv1.GetCallerRequest]) (*connect.Response[refv1.GetCallerResponse], error) {
+	defer s.enter(refv1connect.ReportServiceGetCallerProcedure)()
+	return connect.NewResponse(&refv1.GetCallerResponse{Username: principal.FromContext(ctx).Username}), nil
 }

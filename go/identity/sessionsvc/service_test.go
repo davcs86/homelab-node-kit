@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -21,6 +22,9 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/identity"
 	"github.com/davcs86/homelab-node-kit/go/identity/local"
 	"github.com/davcs86/homelab-node-kit/go/internal/kittest"
+	"github.com/davcs86/homelab-node-kit/go/internal/refsvc"
+	refv1 "github.com/davcs86/homelab-node-kit/go/internal/refsvc/gen/ref/v1"
+	"github.com/davcs86/homelab-node-kit/go/internal/refsvc/gen/ref/v1/refv1connect"
 	"github.com/davcs86/homelab-node-kit/go/rpc"
 	"github.com/davcs86/homelab-node-kit/go/session"
 	"github.com/davcs86/homelab-node-kit/go/store"
@@ -69,14 +73,16 @@ func (c *clock) advance(d time.Duration) {
 }
 
 type env struct {
-	db     *store.DB
-	client identityv1connect.SessionServiceClient
-	clock  *clock
-	logs   *syncBuffer
-	ana    string // user id; roles editor and reader
+	db      *store.DB
+	client  identityv1connect.SessionServiceClient
+	reports refv1connect.ReportServiceClient
+	clock   *clock
+	logs    *syncBuffer
+	ana     string // user id; roles editor and reader
 }
 
-// newEnv serves the session service behind the kit's real chain, as a generated API mounts it.
+// newEnv serves the session service and the reference service behind the kit's real chain, as a generated
+// API mounts the session service beside its own.
 func newEnv(t *testing.T, authMode string) *env {
 	t.Helper()
 	ctx := context.Background()
@@ -96,12 +102,16 @@ func newEnv(t *testing.T, authMode string) *env {
 		t.Fatal(err)
 	}
 	svc.now = e.clock.now
-	chain := rpc.NewHandler(identityv1.Methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles), rpc.WithLogger(log))
+	methods := maps.Clone(refv1.Methods)
+	maps.Copy(methods, identityv1.Methods)
+	chain := rpc.NewHandler(methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles), rpc.WithLogger(log))
 	mux := http.NewServeMux()
 	mux.Handle(identityv1connect.NewSessionServiceHandler(svc, chain))
+	mux.Handle(refv1connect.NewReportServiceHandler(refsvc.NewServer(), chain))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	e.client = identityv1connect.NewSessionServiceClient(srv.Client(), srv.URL)
+	e.reports = refv1connect.NewReportServiceClient(srv.Client(), srv.URL)
 
 	if e.ana, err = local.Create(ctx, db, "ana", anaPassword, "reader", "editor"); err != nil {
 		t.Fatal(err)
@@ -275,6 +285,18 @@ func TestSignInClosedUntilAUserExists(t *testing.T) {
 	wantCode(t, err, connect.CodeFailedPrecondition)
 }
 
+func TestFailedSignInLeavesNoSession(t *testing.T) {
+	e := newEnv(t, AuthModeLocal)
+	if _, err := e.db.Writer().Exec(`DROP TABLE assignments`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.signIn("ana", anaPassword, "192.0.2.1")
+	wantCode(t, err, connect.CodeInternal)
+	if n := e.count(t, "sessions"); n != 0 {
+		t.Fatalf("%d sessions stored for a sign-in that returned no token", n)
+	}
+}
+
 func TestSixthFailureIsRateLimited(t *testing.T) {
 	e := newEnv(t, AuthModeLocal)
 	for i := range maxFailures {
@@ -371,6 +393,38 @@ func TestWhoAmIListsRolesAndPermissions(t *testing.T) {
 	if !slices.Equal(u.GetRoles(), []string{"reader"}) || !slices.Equal(u.GetPermissions(), []string{"report:read"}) {
 		t.Fatalf("after unassigning editor: %v", u)
 	}
+}
+
+// Review focus: a valid session for a user who lost access is denied on the next call.
+func TestSessionLosesAccessOnTheNextCall(t *testing.T) {
+	e := newEnv(t, AuthModeLocal)
+	ctx := context.Background()
+	token := e.mustSignIn(t, "ana", anaPassword, "192.0.2.1")
+	if _, err := e.whoAmI(token); err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.SetDisabled(ctx, e.db, "ana", true); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.whoAmI(token)
+	wantCode(t, err, connect.CodeUnauthenticated)
+
+	cara, err := local.Create(ctx, e.db, "cara", benPassword, "editor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token = e.mustSignIn(t, "cara", benPassword, "192.0.2.2")
+	update := func() error {
+		_, err := e.reports.UpdateReport(ctx, userReq(token, &refv1.UpdateReportRequest{ReportId: "r1", Title: "x"}))
+		return err
+	}
+	if err := update(); err != nil {
+		t.Fatalf("editor refused: %v", err)
+	}
+	if err := acl.Unassign(ctx, e.db, cara, "editor"); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, update(), connect.CodePermissionDenied)
 }
 
 func TestWhoAmIRefusesAnonymousAndService(t *testing.T) {

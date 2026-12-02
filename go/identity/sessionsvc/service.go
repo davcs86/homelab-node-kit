@@ -100,15 +100,16 @@ func (s *Service) SignIn(ctx context.Context, req *connect.Request[identityv1.Si
 	case err != nil:
 		return nil, s.internal(ctx, "find user", err)
 	}
+	// Roles are read first: a session created before a later failure would be stored with its token lost.
+	roles, err := acl.UserRoles(ctx, s.db, userID)
+	if err != nil {
+		return nil, s.internal(ctx, "read roles", err)
+	}
 	token, expires, err := s.sessions.Create(ctx, userID, res.Issuer)
 	if err != nil {
 		return nil, s.internal(ctx, "create session", err)
 	}
 	s.limit.release(at, keys...)
-	roles, err := acl.UserRoles(ctx, s.db, userID)
-	if err != nil {
-		return nil, s.internal(ctx, "read roles", err)
-	}
 	return connect.NewResponse(&identityv1.SignInResponse{
 		SessionToken: token,
 		ExpiresAt:    timestamppb.New(expires),

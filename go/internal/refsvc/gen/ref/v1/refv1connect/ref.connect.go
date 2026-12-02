@@ -44,6 +44,8 @@ const (
 	// ReportServicePurgeReportsProcedure is the fully-qualified name of the ReportService's
 	// PurgeReports RPC.
 	ReportServicePurgeReportsProcedure = "/ref.v1.ReportService/PurgeReports"
+	// ReportServiceGetCallerProcedure is the fully-qualified name of the ReportService's GetCaller RPC.
+	ReportServiceGetCallerProcedure = "/ref.v1.ReportService/GetCaller"
 )
 
 // ReportServiceClient is a client for the ref.v1.ReportService service.
@@ -54,6 +56,8 @@ type ReportServiceClient interface {
 	UpdateReport(context.Context, *connect.Request[v1.UpdateReportRequest]) (*connect.Response[v1.UpdateReportResponse], error)
 	GetStatus(context.Context, *connect.Request[v1.GetStatusRequest]) (*connect.Response[v1.GetStatusResponse], error)
 	PurgeReports(context.Context, *connect.Request[v1.PurgeReportsRequest]) (*connect.Response[v1.PurgeReportsResponse], error)
+	// Any signed-in user, no permission.
+	GetCaller(context.Context, *connect.Request[v1.GetCallerRequest]) (*connect.Response[v1.GetCallerResponse], error)
 }
 
 // NewReportServiceClient constructs a client for the ref.v1.ReportService service. By default, it
@@ -91,6 +95,12 @@ func NewReportServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(reportServiceMethods.ByName("PurgeReports")),
 			connect.WithClientOptions(opts...),
 		),
+		getCaller: connect.NewClient[v1.GetCallerRequest, v1.GetCallerResponse](
+			httpClient,
+			baseURL+ReportServiceGetCallerProcedure,
+			connect.WithSchema(reportServiceMethods.ByName("GetCaller")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -100,6 +110,7 @@ type reportServiceClient struct {
 	updateReport *connect.Client[v1.UpdateReportRequest, v1.UpdateReportResponse]
 	getStatus    *connect.Client[v1.GetStatusRequest, v1.GetStatusResponse]
 	purgeReports *connect.Client[v1.PurgeReportsRequest, v1.PurgeReportsResponse]
+	getCaller    *connect.Client[v1.GetCallerRequest, v1.GetCallerResponse]
 }
 
 // ListReports calls ref.v1.ReportService.ListReports.
@@ -122,6 +133,11 @@ func (c *reportServiceClient) PurgeReports(ctx context.Context, req *connect.Req
 	return c.purgeReports.CallUnary(ctx, req)
 }
 
+// GetCaller calls ref.v1.ReportService.GetCaller.
+func (c *reportServiceClient) GetCaller(ctx context.Context, req *connect.Request[v1.GetCallerRequest]) (*connect.Response[v1.GetCallerResponse], error) {
+	return c.getCaller.CallUnary(ctx, req)
+}
+
 // ReportServiceHandler is an implementation of the ref.v1.ReportService service.
 type ReportServiceHandler interface {
 	// List method (permission and resource type) and MCP tool.
@@ -130,6 +146,8 @@ type ReportServiceHandler interface {
 	UpdateReport(context.Context, *connect.Request[v1.UpdateReportRequest]) (*connect.Response[v1.UpdateReportResponse], error)
 	GetStatus(context.Context, *connect.Request[v1.GetStatusRequest]) (*connect.Response[v1.GetStatusResponse], error)
 	PurgeReports(context.Context, *connect.Request[v1.PurgeReportsRequest]) (*connect.Response[v1.PurgeReportsResponse], error)
+	// Any signed-in user, no permission.
+	GetCaller(context.Context, *connect.Request[v1.GetCallerRequest]) (*connect.Response[v1.GetCallerResponse], error)
 }
 
 // NewReportServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -163,6 +181,12 @@ func NewReportServiceHandler(svc ReportServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(reportServiceMethods.ByName("PurgeReports")),
 		connect.WithHandlerOptions(opts...),
 	)
+	reportServiceGetCallerHandler := connect.NewUnaryHandler(
+		ReportServiceGetCallerProcedure,
+		svc.GetCaller,
+		connect.WithSchema(reportServiceMethods.ByName("GetCaller")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/ref.v1.ReportService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ReportServiceListReportsProcedure:
@@ -173,6 +197,8 @@ func NewReportServiceHandler(svc ReportServiceHandler, opts ...connect.HandlerOp
 			reportServiceGetStatusHandler.ServeHTTP(w, r)
 		case ReportServicePurgeReportsProcedure:
 			reportServicePurgeReportsHandler.ServeHTTP(w, r)
+		case ReportServiceGetCallerProcedure:
+			reportServiceGetCallerHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -196,4 +222,8 @@ func (UnimplementedReportServiceHandler) GetStatus(context.Context, *connect.Req
 
 func (UnimplementedReportServiceHandler) PurgeReports(context.Context, *connect.Request[v1.PurgeReportsRequest]) (*connect.Response[v1.PurgeReportsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("ref.v1.ReportService.PurgeReports is not implemented"))
+}
+
+func (UnimplementedReportServiceHandler) GetCaller(context.Context, *connect.Request[v1.GetCallerRequest]) (*connect.Response[v1.GetCallerResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("ref.v1.ReportService.GetCaller is not implemented"))
 }

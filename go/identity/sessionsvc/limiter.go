@@ -10,7 +10,8 @@ import (
 const (
 	maxFailures   = 5
 	failureWindow = time.Minute
-	// maxTrackedKeys bounds the limiter's memory; past it, the key whose last attempt is oldest is forgotten.
+	// maxTrackedKeys bounds memory. Past it the least recently used key is evicted, even while its attempts
+	// are within the window, and that key starts again from zero.
 	maxTrackedKeys = 10_000
 )
 
