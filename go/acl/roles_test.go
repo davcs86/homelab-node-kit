@@ -152,4 +152,8 @@ func TestGroupRoles(t *testing.T) {
 	if got := rs.GroupRoles("ref-", nil); len(got) != 0 {
 		t.Fatalf("GroupRoles(no groups) = %v", got)
 	}
+	// Alone, another tenant's groups, a group named like a bare role and the tenant's access group grant nothing.
+	if got := rs.GroupRoles("ref-", []string{"other-editor", "other-ref-reader", "reader", "ref", "xref-reader"}); len(got) != 0 {
+		t.Fatalf("GroupRoles(other groups only) = %v", got)
+	}
 }
