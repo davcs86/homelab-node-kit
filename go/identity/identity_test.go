@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/davcs86/homelab-node-kit/go/acl"
@@ -64,5 +65,99 @@ func TestFindUserByIssuerAndSubjectOnly(t *testing.T) {
 	}
 	if _, err := identity.FindUser(ctx, db, res); !errors.Is(err, identity.ErrDisabled) {
 		t.Fatalf("disabled user: err = %v", err)
+	}
+}
+
+const extIssuer = "https://sso.example.test"
+
+func TestParseExternalAccounts(t *testing.T) {
+	for in, want := range map[string]identity.ExternalAccounts{"": identity.ProvisionAccounts, "provision": identity.ProvisionAccounts, "existing": identity.ExistingAccounts} {
+		if got, err := identity.ParseExternalAccounts(in); err != nil || got != want {
+			t.Errorf("%q: %q, %v", in, got, err)
+		}
+	}
+	if _, err := identity.ParseExternalAccounts("secret-ish"); err == nil || strings.Contains(err.Error(), "secret-ish") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// TestProvisionCreatesOneUserUnderConcurrentFirstUse: first uses race; one user and one identity result.
+func TestProvisionCreatesOneUserUnderConcurrentFirstUse(t *testing.T) {
+	db, _ := kittest.Open(t)
+	res := identity.Result{Issuer: extIssuer, Subject: "sub-1", Username: "ana"}
+	ids := make([]string, 16)
+	errs := make([]error, 16)
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Go(func() { ids[i], errs[i] = identity.Provision(context.Background(), db, res) })
+	}
+	wg.Wait()
+	for i := range ids {
+		if errs[i] != nil || ids[i] != ids[0] || ids[0] == "" {
+			t.Fatalf("call %d: id %q (first %q), err %v", i, ids[i], ids[0], errs[i])
+		}
+	}
+	if u, i := count(t, db, "users"), count(t, db, "identities"); u != 1 || i != 1 {
+		t.Fatalf("%d users, %d identities", u, i)
+	}
+}
+
+func TestProvisionRefusals(t *testing.T) {
+	db, _ := kittest.Open(t)
+	ctx := context.Background()
+	if _, err := local.Create(ctx, db, "ana", strings.Repeat("p", 16)); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		res  identity.Result
+		want error
+	}{
+		"username of a local user": {identity.Result{Issuer: extIssuer, Subject: "s1", Username: "ANA"}, identity.ErrLinkRequired},
+		"no username":              {identity.Result{Issuer: extIssuer, Subject: "s2"}, identity.ErrNoUsername},
+	} {
+		if _, err := identity.Provision(ctx, db, c.res); !errors.Is(err, c.want) {
+			t.Errorf("%s: err %v, want %v", name, err, c.want)
+		}
+	}
+	if _, err := identity.Provision(ctx, db, identity.Result{Issuer: identity.LocalIssuer, Subject: "s3", Username: "bo"}); err == nil {
+		t.Error("the local issuer provisioned a user")
+	}
+	if u, i := count(t, db, "users"), count(t, db, "identities"); u != 1 || i != 1 {
+		t.Fatalf("refusals wrote rows: %d users, %d identities", u, i)
+	}
+	res := identity.Result{Issuer: extIssuer, Subject: "s4", Username: "bo"}
+	id, err := identity.Provision(ctx, db, res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Writer().Exec(`UPDATE users SET disabled = 1 WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identity.Provision(ctx, db, res); !errors.Is(err, identity.ErrDisabled) {
+		t.Fatalf("disabled user: err %v", err)
+	}
+	if u, err := identity.Lookup(ctx, db, id); err != nil || !u.Disabled || count(t, db, "users") != 2 {
+		t.Fatalf("the disabled user was changed or duplicated: %+v, %v", u, err)
+	}
+}
+
+func TestCreateExternalAndLink(t *testing.T) {
+	db, _ := kittest.Open(t)
+	ctx := context.Background()
+	id, err := identity.CreateExternal(ctx, db, "cy", extIssuer, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, err := identity.Lookup(ctx, db, id); err != nil || u.Source != extIssuer {
+		t.Fatalf("%+v, %v", u, err)
+	}
+	if _, err := identity.CreateExternal(ctx, db, "cy2", extIssuer, "s1"); !errors.Is(err, identity.ErrIdentityTaken) {
+		t.Fatalf("second holder: %v", err)
+	}
+	if _, err := identity.CreateExternal(ctx, db, "cy3", identity.LocalIssuer, "x"); !errors.Is(err, identity.ErrLocalIssuer) {
+		t.Fatalf("local issuer: %v", err)
+	}
+	if got, err := identity.FindUser(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s1"}); err != nil || got != id {
+		t.Fatalf("FindUser %q, %v", got, err)
 	}
 }

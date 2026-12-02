@@ -54,6 +54,8 @@ func (e *EmptyScopeError) Error() string {
 const (
 	ActorUser = "user"
 	ActorHost = "host"
+	// ActorIssuer is an external identity source creating a user on first use.
+	ActorIssuer = "issuer"
 )
 
 // Actor is who makes a change. The host operator, at the admin CLI, has no id.
@@ -144,12 +146,15 @@ func Outcome(err error) string {
 		return "not_local"
 	case errors.Is(err, identity.ErrNoUser), errors.Is(err, session.ErrNoToken):
 		return "not_found"
-	case errors.Is(err, local.ErrUsernameTaken), errors.Is(err, session.ErrTokenNameTaken):
+	case errors.Is(err, local.ErrUsernameTaken), errors.Is(err, session.ErrTokenNameTaken),
+		errors.Is(err, identity.ErrIdentityTaken), errors.Is(err, identity.ErrLinkRequired):
 		return "exists"
+	case errors.Is(err, identity.ErrDisabled):
+		return "disabled"
 	case errors.Is(err, acl.ErrDirectoryUser):
 		return "directory_user"
 	case errors.As(err, &undeclared), errors.As(err, &empty), errors.Is(err, acl.ErrUnknownRole), errors.Is(err, local.ErrPasswordLength),
-		errors.Is(err, local.ErrUsernameFormat):
+		errors.Is(err, local.ErrUsernameFormat), errors.Is(err, identity.ErrNoUsername), errors.Is(err, identity.ErrLocalIssuer):
 		return "invalid"
 	}
 	return "error"
@@ -159,6 +164,26 @@ func Outcome(err error) string {
 func (a *Admin) CreateUser(ctx context.Context, actor Actor, username, password string, roles ...string) (id string, err error) {
 	defer func() { a.Audit(ctx, actor, "CreateUser", id, err) }()
 	return local.Create(ctx, a.db, username, password, roles...)
+}
+
+// CreateExternalUser adds a user whose only identity is (issuer, subject); their roles come from that
+// source's groups. It returns the new user's id.
+func (a *Admin) CreateExternalUser(ctx context.Context, actor Actor, username, issuer, subject string) (id string, err error) {
+	defer func() { a.Audit(ctx, actor, "CreateExternalUser", id, err) }()
+	return identity.CreateExternal(ctx, a.db, username, issuer, subject)
+}
+
+// LinkIdentity gives an existing user the identity (issuer, subject); from then on the user's roles come
+// from that source's groups. It returns ErrLastManager, changing nothing, when that would leave no manager.
+func (a *Admin) LinkIdentity(ctx context.Context, actor Actor, userID, issuer, subject string) (err error) {
+	defer func() { a.Audit(ctx, actor, "LinkIdentity", userID, err) }()
+	return a.guarded(ctx, func(tx *sql.Tx) error { return identity.Link(ctx, tx, userID, issuer, subject) })
+}
+
+// Provision returns the user holding res's identity, creating it on first use (identity.Provision).
+func (a *Admin) Provision(ctx context.Context, res identity.Result) (id string, err error) {
+	defer func() { a.Audit(ctx, Actor{Kind: ActorIssuer}, "ProvisionUser", id, err) }()
+	return identity.Provision(ctx, a.db, res)
 }
 
 // SetDisabled disables or enables a user; disabling also deletes the user's sessions and access tokens.

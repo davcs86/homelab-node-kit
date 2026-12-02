@@ -30,7 +30,9 @@ const usage = `usage: admin <verb>
   revoke <username> <role>
   grant <username> <resource-type> <resource-id> <role>
   ungrant <username> <resource-type> <resource-id> <role>
-  token create <username> --name <name> --scope <scope> [--scope <scope> ...] --ttl <duration>`
+  token create <username> --name <name> --scope <scope> [--scope <scope> ...] --ttl <duration>
+  create-external <username> --issuer <url> --subject <subject>   roles from the issuer's groups
+  link <username> --issuer <url> --subject <subject>              roles from then on from the issuer's groups`
 
 // Env is what the verbs act on. Passwords are read from Stdin only; nothing secret is written
 // except a new access token, once, to Stdout. Each change writes one audit line to Stderr.
@@ -156,6 +158,8 @@ func run(ctx context.Context, env Env, args []string) error {
 		}
 		fmt.Fprintf(env.Stdout, "%s %s: %s on %s %s\n", verb, pos[0], pos[3], pos[1], pos[2])
 		return nil
+	case "create-external", "link":
+		return external(ctx, env, verb, rest)
 	case "token":
 		if len(rest) == 0 || rest[0] != "create" {
 			return errUsage
@@ -206,6 +210,37 @@ func create(ctx context.Context, env Env, args []string) error {
 		return err
 	}
 	fmt.Fprintf(env.Stdout, "created %s with role %s\n", pos[0], role)
+	return nil
+}
+
+// external creates a user with only an external identity, or links one to an existing user.
+func external(ctx context.Context, env Env, verb string, args []string) error {
+	var issuer, subject string
+	pos, err := parse(env, args, 1, func(fs *flag.FlagSet) {
+		fs.StringVar(&issuer, "issuer", "", "the issuer URL, as the service is configured with it")
+		fs.StringVar(&subject, "subject", "", "the person's subject at the issuer")
+	})
+	if err != nil {
+		return err
+	}
+	if issuer == "" || subject == "" {
+		return errUsage
+	}
+	if verb == "create-external" {
+		if _, err := ops(env).CreateExternalUser(ctx, useradmin.HostOperator, pos[0], issuer, subject); err != nil {
+			return err
+		}
+		fmt.Fprintf(env.Stdout, "created %s; roles come from the issuer's groups\n", pos[0])
+		return nil
+	}
+	id, err := userID(ctx, env, "LinkIdentity", pos[0])
+	if err != nil {
+		return err
+	}
+	if err := ops(env).LinkIdentity(ctx, useradmin.HostOperator, id, issuer, subject); err != nil {
+		return err
+	}
+	fmt.Fprintf(env.Stdout, "linked %s; roles come from the issuer's groups from now on\n", pos[0])
 	return nil
 }
 

@@ -219,3 +219,36 @@ func TestUnknownVerbAndUsage(t *testing.T) {
 		t.Fatal("unknown verb accepted")
 	}
 }
+
+func TestExternalUserAndLink(t *testing.T) {
+	c := newCLI(t)
+	const iss = "https://sso.example.test"
+	out := c.must(t, "", "create-external", "cy", "--issuer", iss, "--subject", "s-cy")
+	if !strings.Contains(out, "created cy") {
+		t.Fatalf("stdout %q", out)
+	}
+	c.must(t, pw+"\n", "create", "ana", "--role", "reader")
+	c.must(t, "", "link", "ana", "--issuer", iss, "--subject", "s-ana")
+	for _, sub := range []string{"s-cy", "s-ana"} {
+		if _, err := identity.FindUser(context.Background(), c.db, identity.Result{Issuer: iss, Subject: sub}); err != nil {
+			t.Errorf("%s: %v", sub, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"link", "ana", "--issuer", iss},
+		{"create-external", "dee", "--subject", "s"},
+		{"link", "ana", "--issuer", "local", "--subject", "x"},
+		{"link", "nobody", "--issuer", iss, "--subject", "s-x"},
+		{"create-external", "ana", "--issuer", iss, "--subject", "s-new"},
+	} {
+		if err := c.run("", args...); err == nil {
+			t.Errorf("%v succeeded", args)
+		}
+	}
+	if !strings.Contains(c.stderr.String(), `"action":"CreateExternalUser"`) {
+		t.Errorf("no audit line on stderr: %q", c.stderr.String())
+	}
+	if n := c.users(t); n != 2 {
+		t.Fatalf("%d users, want 2", n)
+	}
+}

@@ -262,3 +262,61 @@ func TestCreateTokenNeedsDeclaredScopes(t *testing.T) {
 		t.Fatalf("CreateToken = %q, %q, %v", tok, id, err)
 	}
 }
+
+// TestExternalIdentityOperations: creating an external-only user, linking one and provisioning are
+// audited; linking the last manager to a directory is refused as the other lock-outs are.
+func TestExternalIdentityOperations(t *testing.T) {
+	db, rs := kittest.OpenWith(t, kittest.AdminRolesYAML)
+	ctx := context.Background()
+	var logs bytes.Buffer
+	admin := useradmin.New(db, rs, slog.New(slog.NewJSONHandler(&logs, nil)))
+	host := useradmin.HostOperator
+	const iss = "https://sso.example.test"
+	ana := create(t, db, "ana", "admin")
+	cy, err := admin.CreateExternalUser(ctx, host, "cy", iss, "s-cy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.LinkIdentity(ctx, host, ana, iss, "s-ana"); !errors.Is(err, useradmin.ErrLastManager) {
+		t.Fatalf("linking the last manager: %v", err)
+	}
+	bo := create(t, db, "bo", "admin")
+	if err := admin.LinkIdentity(ctx, host, ana, iss, "s-ana"); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.LinkIdentity(ctx, host, bo, iss, "s-ana"); !errors.Is(err, identity.ErrIdentityTaken) {
+		t.Fatalf("a second holder: %v", err)
+	}
+	if _, err := admin.CreateExternalUser(ctx, host, "bo", iss, "s-new"); !errors.Is(err, identity.ErrLinkRequired) {
+		t.Fatalf("a taken username: %v", err)
+	}
+	got, err := admin.Provision(ctx, identity.Result{Issuer: iss, Subject: "s-cy", Username: "cy"})
+	if err != nil || got != cy {
+		t.Fatalf("provision of an existing identity: %q, %v", got, err)
+	}
+	if roles, err := acl.UserRoles(ctx, db, ana); err != nil || len(roles) != 0 {
+		t.Fatalf("a linked user keeps assigned roles: %v, %v", roles, err)
+	}
+	line := func(kind, action, target, outcome string) auditLine {
+		return auditLine{"audit", kind, "", action, target, outcome}
+	}
+	want := []auditLine{
+		line("host", "CreateExternalUser", cy, "ok"),
+		line("host", "LinkIdentity", ana, "last_manager"),
+		line("host", "LinkIdentity", ana, "ok"),
+		line("host", "LinkIdentity", bo, "exists"),
+		line("host", "CreateExternalUser", "", "exists"),
+		line("issuer", "ProvisionUser", cy, "ok"),
+	}
+	var lines []auditLine
+	for _, l := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var a auditLine
+		if err := json.Unmarshal([]byte(l), &a); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, a)
+	}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("audit lines\n got %+v\nwant %+v", lines, want)
+	}
+}
