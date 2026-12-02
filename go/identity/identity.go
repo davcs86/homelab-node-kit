@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/davcs86/homelab-node-kit/go/acl"
 	"github.com/davcs86/homelab-node-kit/go/store"
 )
 
@@ -189,6 +190,8 @@ var (
 	ErrNoUsername = errors.New("identity: the identity names no username")
 	// ErrIdentityTaken refuses to link an (issuer, subject) that a user already holds.
 	ErrIdentityTaken = errors.New("identity: a user already holds this identity")
+	// ErrAlreadyLinked refuses to link a user who already holds an identity from that issuer.
+	ErrAlreadyLinked = errors.New("identity: the user already holds an identity from this issuer")
 	// ErrLocalIssuer refuses an external operation on the local issuer.
 	ErrLocalIssuer = errors.New("identity: the local issuer holds passwords, not external identities")
 )
@@ -199,39 +202,89 @@ var UsernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 // ErrUsernameFormat refuses an external username that, lowercased, does not match UsernamePattern.
 var ErrUsernameFormat = fmt.Errorf("identity: an external username, lowercased, must match %s", UsernamePattern)
 
-// Provision returns the enabled holder of res's identity, else creates one with no password or role in one
-// write transaction. A disabled holder is ErrDisabled; another user's username is ErrLinkRequired.
-func Provision(ctx context.Context, db *store.DB, res Result) (string, error) {
+var (
+	// ErrNoRole refuses to create a user for a person who holds none of this tenant's role groups.
+	ErrNoRole = errors.New("identity: the person holds none of this tenant's role groups")
+	// ErrNotLinked refuses a person no user holds when accounts are not provisioned.
+	ErrNotLinked = errors.New("identity: no user holds this identity; an operator must link it first")
+)
+
+// Admission is what Admit decides from: a proven external identity and the roles of this tenant its groups map to.
+type Admission struct {
+	Result
+	Roles    []string
+	Accounts ExternalAccounts
+	// Record makes Roles the user's directory roles: set on a sign-in through the provider only.
+	Record bool
+}
+
+// Admitted is the user an Admission let in.
+type Admitted struct {
+	ID, Username string
+	// Created is set when this call created the user.
+	Created bool
+}
+
+// Admit returns the enabled holder of the admission's identity, else, under ProvisionAccounts and with at least one
+// role, creates one with no password in one write transaction. Otherwise it writes nothing: a disabled holder is
+// ErrDisabled, no role ErrNoRole, ExistingAccounts ErrNotLinked, another user's username ErrLinkRequired.
+func Admit(ctx context.Context, db *store.DB, a Admission) (Admitted, error) {
+	res := a.Result
 	if res.Issuer == "" || res.Subject == "" || res.Issuer == LocalIssuer {
-		return "", errors.New("identity: provisioning needs an external issuer and a subject")
+		return Admitted{}, errors.New("identity: admission needs an external issuer and a subject")
 	}
-	// Outside the transaction only a found identity is final: the reads are not one snapshot.
-	if id, err := FindUser(ctx, db, res); err == nil || errors.Is(err, ErrDisabled) {
-		return id, err
+	accounts, err := ParseExternalAccounts(string(a.Accounts))
+	if err != nil {
+		return Admitted{}, err
 	}
-	var id string
-	err := writeTx(ctx, db, func(tx *sql.Tx) error {
-		var disabled bool
-		err := tx.QueryRowContext(ctx, `SELECT u.id, u.disabled FROM identities i JOIN users u ON u.id = i.user_id
-			WHERE i.issuer = $1 AND i.subject = $2`, res.Issuer, res.Subject).Scan(&id, &disabled)
+	var out Admitted
+	var disabled bool
+	// Outside the transaction only a found holder is final: the reads are not one snapshot.
+	err = db.Reader().QueryRowContext(ctx, `SELECT u.id, u.username, u.disabled FROM identities i JOIN users u ON u.id = i.user_id
+		WHERE i.issuer = $1 AND i.subject = $2`, res.Issuer, res.Subject).Scan(&out.ID, &out.Username, &disabled)
+	switch {
+	case err == nil && disabled:
+		return Admitted{}, ErrDisabled
+	case err == nil && !a.Record:
+		return out, nil
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return Admitted{}, fmt.Errorf("identity: read identities: %w", err)
+	}
+	err = writeTx(ctx, db, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, `SELECT u.id, u.username, u.disabled FROM identities i JOIN users u ON u.id = i.user_id
+			WHERE i.issuer = $1 AND i.subject = $2`, res.Issuer, res.Subject).Scan(&out.ID, &out.Username, &disabled)
 		switch {
 		case err == nil && disabled:
 			return ErrDisabled
 		case err == nil:
-			return nil
 		case !errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("identity: read identities: %w", err)
+		case accounts != ProvisionAccounts:
+			return ErrNotLinked
+		case len(a.Roles) == 0:
+			return ErrNoRole
+		default:
+			if out.ID, err = createExternal(ctx, tx, res.Username, res.Issuer, res.Subject); err != nil {
+				return err
+			}
+			out.Username, out.Created = FoldUsername(res.Username), true
 		}
-		id, err = createExternal(ctx, tx, res.Username, res.Issuer, res.Subject)
-		return err
+		if !a.Record && !out.Created {
+			return nil
+		}
+		return acl.SetDirectoryRoles(ctx, tx, out.ID, a.Roles)
 	})
 	// Losing a race to a concurrent first use: the winner's committed user is the answer.
 	if errors.Is(err, ErrLinkRequired) || errors.Is(err, ErrIdentityTaken) {
-		if found, ferr := FindUser(ctx, db, res); ferr == nil || errors.Is(ferr, ErrDisabled) {
-			return found, ferr
+		if again, aerr := Admit(ctx, db, Admission{Result: res, Roles: a.Roles, Accounts: ExistingAccounts, Record: a.Record}); aerr == nil ||
+			errors.Is(aerr, ErrDisabled) {
+			return again, aerr
 		}
 	}
-	return id, err
+	if err != nil {
+		return Admitted{}, err
+	}
+	return out, nil
 }
 
 // CreateExternal adds a user whose only identity is (issuer, subject); it holds no password or role.
@@ -270,6 +323,13 @@ func Link(ctx context.Context, tx *sql.Tx, userID, issuer, subject string) error
 	}
 	if err := identityFree(ctx, tx, issuer, subject); err != nil {
 		return err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM identities WHERE user_id = $1 AND issuer = $2)`,
+		userID, issuer).Scan(&ok); err != nil {
+		return fmt.Errorf("identity: read identities: %w", err)
+	}
+	if ok {
+		return ErrAlreadyLinked
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES ($1, $2, $3)`, userID, issuer, subject); err != nil {
 		if store.IsUniqueViolation(err) {

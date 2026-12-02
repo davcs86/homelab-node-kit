@@ -85,7 +85,7 @@ func New(db *store.DB, roles acl.RoleSet, log *slog.Logger) *Admin {
 	return &Admin{db: db, roles: roles, log: log}
 }
 
-// User is a user with their assigned roles; Roles is empty for a directory user.
+// User is a user with their roles (acl.UserRoles).
 type User struct {
 	identity.User
 	Roles []string
@@ -147,8 +147,12 @@ func Outcome(err error) string {
 	case errors.Is(err, identity.ErrNoUser), errors.Is(err, session.ErrNoToken):
 		return "not_found"
 	case errors.Is(err, local.ErrUsernameTaken), errors.Is(err, session.ErrTokenNameTaken),
-		errors.Is(err, identity.ErrIdentityTaken), errors.Is(err, identity.ErrLinkRequired):
+		errors.Is(err, identity.ErrIdentityTaken), errors.Is(err, identity.ErrLinkRequired), errors.Is(err, identity.ErrAlreadyLinked):
 		return "exists"
+	case errors.Is(err, identity.ErrNoRole):
+		return "no_role"
+	case errors.Is(err, identity.ErrNotLinked):
+		return "not_linked"
 	case errors.Is(err, identity.ErrDisabled):
 		return "disabled"
 	case errors.Is(err, acl.ErrDirectoryUser):
@@ -181,10 +185,34 @@ func (a *Admin) LinkIdentity(ctx context.Context, actor Actor, userID, issuer, s
 	return a.guarded(ctx, func(tx *sql.Tx) error { return identity.Link(ctx, tx, userID, issuer, subject) })
 }
 
-// Provision returns the user holding res's identity, creating it on first use (identity.Provision).
-func (a *Admin) Provision(ctx context.Context, res identity.Result) (id string, err error) {
-	defer func() { a.Audit(ctx, Actor{Kind: ActorIssuer}, "ProvisionUser", id, err) }()
-	return identity.Provision(ctx, a.db, res)
+// Admit lets in the person res proves, mapping res.Groups named <groupPrefix><role> to roles and creating the user
+// on first use under identity.Admit's rule. It is the one decision for every external identity source; record is
+// set by a sign-in through the provider. A creation and a refusal are audited.
+func (a *Admin) Admit(ctx context.Context, res identity.Result, groupPrefix string, accounts identity.ExternalAccounts, record bool) (adm identity.Admitted, err error) {
+	defer func() {
+		if adm.Created || err != nil {
+			a.Audit(ctx, Actor{Kind: ActorIssuer}, "ProvisionUser", adm.ID, err)
+		}
+	}()
+	return identity.Admit(ctx, a.db, identity.Admission{Result: res, Roles: a.roles.GroupRoles(groupPrefix, res.Groups),
+		Accounts: accounts, Record: record})
+}
+
+// LinkSignedIn gives the signed-in user userID the identity res, which they have just proved at the provider, and
+// records the roles res.Groups map to. A person holding none of the tenant's role groups is identity.ErrNoRole; a
+// link that would leave no manager is ErrLastManager. Either changes nothing.
+func (a *Admin) LinkSignedIn(ctx context.Context, userID string, res identity.Result, groupPrefix string) (err error) {
+	defer func() { a.Audit(ctx, UserActor(userID), "LinkIdentity", userID, err) }()
+	roles := a.roles.GroupRoles(groupPrefix, res.Groups)
+	if len(roles) == 0 {
+		return identity.ErrNoRole
+	}
+	return a.guarded(ctx, func(tx *sql.Tx) error {
+		if err := identity.Link(ctx, tx, userID, res.Issuer, res.Subject); err != nil {
+			return err
+		}
+		return acl.SetDirectoryRoles(ctx, tx, userID, roles)
+	})
 }
 
 // SetDisabled disables or enables a user; disabling also deletes the user's sessions and access tokens.
@@ -327,15 +355,20 @@ func (a *Admin) guarded(ctx context.Context, change func(*sql.Tx) error) (err er
 	return nil
 }
 
-// managers counts enabled users whose assigned roles hold the users-manage permission.
+// managers counts enabled users holding the users-manage permission: a local user through assigned roles, a
+// directory user through the roles their groups gave at their last sign-in (acl.UserRoles).
 func managers(ctx context.Context, tx *sql.Tx) (int, error) {
 	var n int
-	// A directory user holds no assigned roles (theirs come from directory groups), so is not counted.
-	err := tx.QueryRowContext(ctx, `SELECT count(DISTINCT a.user_id) FROM assignments a
-		JOIN role_permissions rp ON rp.role = a.role
-		JOIN users u ON u.id = a.user_id
-		WHERE rp.permission = $1 AND u.disabled = FALSE AND NOT EXISTS (
-			SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.issuer <> 'local')`,
+	err := tx.QueryRowContext(ctx, `SELECT count(DISTINCT r.user_id) FROM (
+			SELECT a.user_id, a.role FROM assignments a WHERE NOT EXISTS (
+				SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.issuer <> 'local')
+			UNION ALL
+			SELECT d.user_id, d.role FROM directory_roles d WHERE EXISTS (
+				SELECT 1 FROM identities i WHERE i.user_id = d.user_id AND i.issuer <> 'local')
+		) r
+		JOIN role_permissions rp ON rp.role = r.role
+		JOIN users u ON u.id = r.user_id
+		WHERE rp.permission = $1 AND u.disabled = FALSE`,
 		identityv1.PermNodekitUsersManage).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("useradmin: count managers: %w", err)

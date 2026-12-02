@@ -290,9 +290,16 @@ func TestExternalIdentityOperations(t *testing.T) {
 	if _, err := admin.CreateExternalUser(ctx, host, "bo", iss, "s-new"); !errors.Is(err, identity.ErrLinkRequired) {
 		t.Fatalf("a taken username: %v", err)
 	}
-	got, err := admin.Provision(ctx, identity.Result{Issuer: iss, Subject: "s-cy", Username: "cy"})
-	if err != nil || got != cy {
-		t.Fatalf("provision of an existing identity: %q, %v", got, err)
+	got, err := admin.Admit(ctx, identity.Result{Issuer: iss, Subject: "s-cy", Username: "cy"}, "t-", identity.ProvisionAccounts, false)
+	if err != nil || got.ID != cy {
+		t.Fatalf("admission of an existing identity: %+v, %v", got, err)
+	}
+	dee, err := admin.Admit(ctx, identity.Result{Issuer: iss, Subject: "s-dee", Username: "dee", Groups: []string{"t-reader"}}, "t-", "", false)
+	if err != nil || !dee.Created {
+		t.Fatalf("first use with a role group: %+v, %v", dee, err)
+	}
+	if _, err := admin.Admit(ctx, identity.Result{Issuer: iss, Subject: "s-eve", Username: "eve", Groups: []string{"u-reader"}}, "t-", "", false); !errors.Is(err, identity.ErrNoRole) {
+		t.Fatalf("first use with another tenant's group: %v", err)
 	}
 	if roles, err := acl.UserRoles(ctx, db, ana); err != nil || len(roles) != 0 {
 		t.Fatalf("a linked user keeps assigned roles: %v, %v", roles, err)
@@ -306,7 +313,8 @@ func TestExternalIdentityOperations(t *testing.T) {
 		line("host", "LinkIdentity", ana, "ok"),
 		line("host", "LinkIdentity", bo, "exists"),
 		line("host", "CreateExternalUser", "", "exists"),
-		line("issuer", "ProvisionUser", cy, "ok"),
+		line("issuer", "ProvisionUser", dee.ID, "ok"),
+		line("issuer", "ProvisionUser", "", "no_role"),
 	}
 	var lines []auditLine
 	for _, l := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
@@ -318,5 +326,82 @@ func TestExternalIdentityOperations(t *testing.T) {
 	}
 	if !slices.Equal(lines, want) {
 		t.Fatalf("audit lines\n got %+v\nwant %+v", lines, want)
+	}
+}
+
+// signIn admits a directory user as a sign-in through the provider holding groups does.
+func signIn(t *testing.T, admin *useradmin.Admin, sub string, groups ...string) string {
+	t.Helper()
+	a, err := admin.Admit(context.Background(), identity.Result{Issuer: "https://sso.example.test", Subject: sub, Username: sub,
+		Groups: groups}, "t-", identity.ProvisionAccounts, true)
+	if err != nil {
+		t.Fatalf("sign-in of %s: %v", sub, err)
+	}
+	return a.ID
+}
+
+// TestDirectoryManagersCountForTheGuard: a directory user whose groups gave a managing role at their last sign-in
+// is a manager to the lock-out guard, so the count is never zero only because the managers are directory users.
+func TestDirectoryManagersCountForTheGuard(t *testing.T) {
+	db, rs := kittest.OpenWith(t, kittest.AdminRolesYAML)
+	ctx := context.Background()
+	admin := useradmin.New(db, rs, nil)
+	host := useradmin.HostOperator
+	dm := signIn(t, admin, "dm", "t-admin")
+	ana := create(t, db, "ana", "admin")
+	if err := admin.SetDisabled(ctx, host, ana, true); err != nil {
+		t.Fatalf("disabling a local manager beside a directory one: %v", err)
+	}
+	if err := admin.SetDisabled(ctx, host, dm, true); !errors.Is(err, useradmin.ErrLastManager) {
+		t.Fatalf("disabling the last manager, a directory user: %v", err)
+	}
+	dn := signIn(t, admin, "dn", "t-admin", "t-reader")
+	if err := admin.SetDisabled(ctx, host, dm, true); err != nil {
+		t.Fatalf("disabling one of two directory managers: %v", err)
+	}
+	// The directory decides: a sign-in without the group is never refused, even when it leaves no manager.
+	signIn(t, admin, "dn", "t-reader")
+	if roles, err := acl.UserRoles(ctx, db, dn); err != nil || !slices.Equal(roles, []string{"reader"}) {
+		t.Fatalf("roles after the group was removed: %v, %v", roles, err)
+	}
+	// A disabled user stays refused whatever the directory says.
+	if _, err := admin.Admit(ctx, identity.Result{Issuer: "https://sso.example.test", Subject: "dm", Username: "dm",
+		Groups: []string{"t-admin"}}, "t-", identity.ProvisionAccounts, true); !errors.Is(err, identity.ErrDisabled) {
+		t.Fatalf("a disabled directory manager signed in: %v", err)
+	}
+}
+
+// TestLinkSignedIn: the signed-in user takes the identity they just proved, with the roles its groups map to;
+// the guard counts those roles, and a person holding no role group is refused, changing nothing.
+func TestLinkSignedIn(t *testing.T) {
+	db, rs := kittest.OpenWith(t, kittest.AdminRolesYAML)
+	ctx := context.Background()
+	admin := useradmin.New(db, rs, nil)
+	const iss = "https://sso.example.test"
+	ana := create(t, db, "ana", "admin")
+	res := func(sub string, groups ...string) identity.Result {
+		return identity.Result{Issuer: iss, Subject: sub, Username: "whatever", Groups: groups}
+	}
+	if err := admin.LinkSignedIn(ctx, ana, res("s-ana", "u-admin"), "t-"); !errors.Is(err, identity.ErrNoRole) {
+		t.Fatalf("no role group: %v", err)
+	}
+	if err := admin.LinkSignedIn(ctx, ana, res("s-ana", "t-reader"), "t-"); !errors.Is(err, useradmin.ErrLastManager) {
+		t.Fatalf("the last manager linking without the managing group: %v", err)
+	}
+	if n := count(t, db, `SELECT count(*) FROM identities WHERE issuer = $1`, iss); n != 0 {
+		t.Fatalf("a refused link wrote %d identities", n)
+	}
+	if err := admin.LinkSignedIn(ctx, ana, res("s-ana", "t-admin", "t-reader"), "t-"); err != nil {
+		t.Fatalf("the last manager linking with the managing group: %v", err)
+	}
+	if roles, err := acl.UserRoles(ctx, db, ana); err != nil || !slices.Equal(roles, []string{"admin", "reader"}) {
+		t.Fatalf("roles after linking: %v, %v", roles, err)
+	}
+	bo := create(t, db, "bo", "reader")
+	if err := admin.LinkSignedIn(ctx, bo, res("s-ana", "t-reader"), "t-"); !errors.Is(err, identity.ErrIdentityTaken) {
+		t.Fatalf("another user's identity: %v", err)
+	}
+	if err := admin.LinkSignedIn(ctx, ana, res("s-other", "t-admin"), "t-"); !errors.Is(err, identity.ErrAlreadyLinked) {
+		t.Fatalf("a second identity from the same issuer: %v", err)
 	}
 }

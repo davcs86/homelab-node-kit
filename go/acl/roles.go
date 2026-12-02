@@ -96,6 +96,20 @@ func sortedCopy(m map[string][]string) map[string][]string {
 	return out
 }
 
+// GroupRoles returns, sorted and once each, the roles of the set that groups name as <prefix><role>; a group
+// of another tenant, or naming no role of the set, is ignored.
+func (rs RoleSet) GroupRoles(prefix string, groups []string) []string {
+	var roles []string
+	for _, g := range groups {
+		r, ok := strings.CutPrefix(g, prefix)
+		if _, known := rs.roles[r]; ok && known && !slices.Contains(roles, r) {
+			roles = append(roles, r)
+		}
+	}
+	slices.Sort(roles)
+	return roles
+}
+
 // Permissions returns, sorted, the permissions roles hold, narrowed to scopes when any are given.
 func (rs RoleSet) Permissions(roles, scopes []string) []string {
 	set := map[string]bool{}

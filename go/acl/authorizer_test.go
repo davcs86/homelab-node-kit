@@ -326,3 +326,24 @@ func TestServicePermissionsComeFromRolesFile(t *testing.T) {
 		t.Fatal("anonymous allowed")
 	}
 }
+
+// TestDirectoryRolesServeADirectoryUserOnly: a directory user's roles are those recorded at their last sign-in
+// through the provider; a local user's never are.
+func TestDirectoryRolesServeADirectoryUserOnly(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	id := s.user(t, "ana", "reader")
+	if _, err := s.db.Writer().ExecContext(ctx, "INSERT INTO directory_roles (user_id, role) VALUES ($1, 'editor')", id); err != nil {
+		t.Fatal(err)
+	}
+	if roles, err := acl.UserRoles(ctx, s.db, id); err != nil || !slices.Equal(roles, []string{"reader"}) {
+		t.Fatalf("roles of a local user = %v, %v; want [reader]", roles, err)
+	}
+	if _, err := s.db.Writer().ExecContext(ctx,
+		"INSERT INTO identities (user_id, issuer, subject) VALUES ($1, 'https://sso.example.test', 'sub-1')", id); err != nil {
+		t.Fatal(err)
+	}
+	if roles, err := acl.UserRoles(ctx, s.db, id); err != nil || !slices.Equal(roles, []string{"editor"}) {
+		t.Fatalf("roles of a directory user = %v, %v; want [editor]", roles, err)
+	}
+}

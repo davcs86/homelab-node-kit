@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -589,4 +590,38 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// TestProvisionNeedsARoleGroup: a verified subject holding none of this tenant's role groups gets no account and
+// nothing is written, whether its groups are another tenant's, unknown roles or none; the issuer is told nothing more.
+func TestProvisionNeedsARoleGroup(t *testing.T) {
+	e := newEnv(t, envOptions{oauth: true})
+	for name, groups := range map[string]any{
+		"another tenant's group": []string{"other-reader", "reader"},
+		"an unknown role":        []string{tenant + "-nobody"},
+		"no group":               []string{},
+	} {
+		r := e.listReports(t, e.issuer.token("sub-"+strings.ReplaceAll(name, " ", "-"), func(_, c map[string]any) {
+			c["groups"], c["preferred_username"] = groups, "p"+strconv.Itoa(len(name))
+		}))
+		if r.status != http.StatusForbidden {
+			t.Errorf("%s: status %d, want 403", name, r.status)
+		}
+	}
+	// Groups from userinfo are held to the same rule.
+	e.issuer.setGroups("sub-info", "other-admin")
+	if r := e.listReports(t, e.issuer.token("sub-info", func(_, c map[string]any) { c["groups"], c["preferred_username"] = nil, "info" })); r.status != http.StatusForbidden {
+		t.Errorf("userinfo groups: status %d, want 403", r.status)
+	}
+	var identities, roles int
+	if err := e.db.Reader().QueryRow(`SELECT (SELECT count(*) FROM identities), (SELECT count(*) FROM directory_roles)`).Scan(&identities, &roles); err != nil {
+		t.Fatal(err)
+	}
+	if n := userCount(t, e); n != 0 || identities != 0 || roles != 0 {
+		t.Fatalf("refusals wrote %d users, %d identities, %d directory roles", n, identities, roles)
+	}
+	reportIDs(t, e.listReports(t, e.issuer.token("sub-ok", named("member"))))
+	if n := userCount(t, e); n != 1 {
+		t.Fatalf("%d users after a member's first use, want 1", n)
+	}
 }

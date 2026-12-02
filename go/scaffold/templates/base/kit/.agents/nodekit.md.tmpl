@@ -73,9 +73,10 @@
   the MCP listener, an access token on the internal one, and no MCP caller can reach user administration or tokens.
 [[- end]]
 - `external_accounts` in `nodekit.yaml` (default `provision`) governs people an external identity source vouches
-  for: under `provision`, any client of the configured issuer that obtains a token for this service with the
-  required scope creates an account on first use, with no cap or rate limit; set `existing` to refuse that, and
-  create or link accounts with `admin create-external` and `admin link` (a linked user's assigned roles stop applying).
+  for: under `provision`, a person the configured issuer puts in a group `[[.Name]]-<role>` (a role in
+  `api/acl/roles.yaml`) gets an account on first use, with no cap or rate limit; a person in no such group is refused
+  and nothing is written. Set `existing` to refuse first use, and create or link accounts with
+  `admin create-external` and `admin link`. A linked user's roles come from those groups only, never from assignments.
 [[- if .Postgres]]
 - The store is PostgreSQL. The API connects through `DATABASE_URL`, the connection string: a secret, declared in
   `edge-tenant.yml` as the owner-supplied `database_url` and never written anywhere else. Its shape:

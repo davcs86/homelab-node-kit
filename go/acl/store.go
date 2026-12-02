@@ -110,21 +110,39 @@ func (a *dbAuthorizer) global(ctx context.Context, p principal.Principal, permis
 	return ok, nil
 }
 
-// UserRoles returns the roles assigned to a user in this database. It returns none for a user with a
-// directory identity, whose roles come from directory groups only and never combine with assignments.
+// UserRoles returns a user's roles: a local user's assigned roles, or, for a user with a directory identity, the
+// roles their groups mapped to at their last sign-in through the provider. The two never combine.
 func UserRoles(ctx context.Context, db *store.DB, userID string) ([]string, error) {
 	rows, err := db.Reader().QueryContext(ctx, `SELECT a.role FROM assignments a
-		WHERE a.user_id = $1 AND NOT EXISTS (
-			SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.issuer <> 'local')
-		ORDER BY a.role`, userID)
+		WHERE a.user_id = $1 AND NOT EXISTS (`+directoryIdentity+`)
+		UNION
+		SELECT a.role FROM directory_roles a
+		WHERE a.user_id = $1 AND EXISTS (`+directoryIdentity+`)
+		ORDER BY 1`, userID)
 	if err != nil {
-		return nil, fmt.Errorf("acl: read assignments: %w", err)
+		return nil, fmt.Errorf("acl: read roles: %w", err)
 	}
 	roles, err := column(rows)
 	if err != nil {
-		return nil, fmt.Errorf("acl: read assignments: %w", err)
+		return nil, fmt.Errorf("acl: read roles: %w", err)
 	}
 	return roles, nil
+}
+
+// directoryIdentity is the subquery that finds a directory identity of the user a.user_id.
+const directoryIdentity = `SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.issuer <> 'local'`
+
+// SetDirectoryRoles records, inside tx, the roles a directory user's groups map to now, replacing earlier ones.
+func SetDirectoryRoles(ctx context.Context, tx *sql.Tx, userID string, roles []string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM directory_roles WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("acl: record directory roles: %w", err)
+	}
+	for _, r := range roles {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO directory_roles (user_id, role) VALUES ($1, $2)`, userID, r); err != nil {
+			return fmt.Errorf("acl: record directory roles: %w", err)
+		}
+	}
+	return nil
 }
 
 // Assign gives a local user a role; assigning a role the user holds is not an error.

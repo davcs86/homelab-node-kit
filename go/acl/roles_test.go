@@ -141,3 +141,15 @@ func TestAssignRefusesUnknownRole(t *testing.T) {
 		t.Fatal("unknown role granted")
 	}
 }
+
+// TestGroupRoles: only groups named <prefix><role> for a role in the set map; others are ignored.
+func TestGroupRoles(t *testing.T) {
+	rs := kittest.Roles(t, kittest.RolesYAML)
+	got := rs.GroupRoles("ref-", []string{"ref-reader", "other-editor", "ref-", "ref-nope", "editor", "ref-editor", "ref-reader", "REF-editor"})
+	if !slices.Equal(got, []string{"editor", "reader"}) {
+		t.Fatalf("GroupRoles = %v, want [editor reader]", got)
+	}
+	if got := rs.GroupRoles("ref-", nil); len(got) != 0 {
+		t.Fatalf("GroupRoles(no groups) = %v", got)
+	}
+}

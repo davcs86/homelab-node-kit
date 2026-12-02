@@ -24,6 +24,12 @@ func count(t *testing.T, db *store.DB, table string) int {
 	return n
 }
 
+// admit provisions res as a sign-in holding the role reader would, under the default setting.
+func admit(ctx context.Context, db *store.DB, res identity.Result) (string, error) {
+	a, err := identity.Admit(ctx, db, identity.Admission{Result: res, Roles: []string{"reader"}})
+	return a.ID, err
+}
+
 func TestDirectoryLoginCollidingWithLocalUsernameIsRefused(t *testing.T) {
 	db, _ := kittest.Open(t)
 	ctx := context.Background()
@@ -81,15 +87,15 @@ func TestParseExternalAccounts(t *testing.T) {
 	}
 }
 
-// TestProvisionCreatesOneUserUnderConcurrentFirstUse: first uses race; one user and one identity result.
-func TestProvisionCreatesOneUserUnderConcurrentFirstUse(t *testing.T) {
+// TestAdmitCreatesOneUserUnderConcurrentFirstUse: first uses race; one user and one identity result.
+func TestAdmitCreatesOneUserUnderConcurrentFirstUse(t *testing.T) {
 	db, _ := kittest.Open(t)
 	res := identity.Result{Issuer: extIssuer, Subject: "sub-1", Username: "ana"}
 	ids := make([]string, 16)
 	errs := make([]error, 16)
 	var wg sync.WaitGroup
 	for i := range ids {
-		wg.Go(func() { ids[i], errs[i] = identity.Provision(context.Background(), db, res) })
+		wg.Go(func() { ids[i], errs[i] = admit(context.Background(), db, res) })
 	}
 	wg.Wait()
 	for i := range ids {
@@ -102,7 +108,7 @@ func TestProvisionCreatesOneUserUnderConcurrentFirstUse(t *testing.T) {
 	}
 }
 
-func TestProvisionRefusals(t *testing.T) {
+func TestAdmitRefusals(t *testing.T) {
 	db, _ := kittest.Open(t)
 	ctx := context.Background()
 	if _, err := local.Create(ctx, db, "ana", strings.Repeat("p", 16)); err != nil {
@@ -115,25 +121,25 @@ func TestProvisionRefusals(t *testing.T) {
 		"username of a local user": {identity.Result{Issuer: extIssuer, Subject: "s1", Username: "ANA"}, identity.ErrLinkRequired},
 		"no username":              {identity.Result{Issuer: extIssuer, Subject: "s2"}, identity.ErrNoUsername},
 	} {
-		if _, err := identity.Provision(ctx, db, c.res); !errors.Is(err, c.want) {
+		if _, err := admit(ctx, db, c.res); !errors.Is(err, c.want) {
 			t.Errorf("%s: err %v, want %v", name, err, c.want)
 		}
 	}
-	if _, err := identity.Provision(ctx, db, identity.Result{Issuer: identity.LocalIssuer, Subject: "s3", Username: "bo"}); err == nil {
+	if _, err := admit(ctx, db, identity.Result{Issuer: identity.LocalIssuer, Subject: "s3", Username: "bo"}); err == nil {
 		t.Error("the local issuer provisioned a user")
 	}
 	if u, i := count(t, db, "users"), count(t, db, "identities"); u != 1 || i != 1 {
 		t.Fatalf("refusals wrote rows: %d users, %d identities", u, i)
 	}
 	res := identity.Result{Issuer: extIssuer, Subject: "s4", Username: "bo"}
-	id, err := identity.Provision(ctx, db, res)
+	id, err := admit(ctx, db, res)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Writer().Exec(`UPDATE users SET disabled = TRUE WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := identity.Provision(ctx, db, res); !errors.Is(err, identity.ErrDisabled) {
+	if _, err := admit(ctx, db, res); !errors.Is(err, identity.ErrDisabled) {
 		t.Fatalf("disabled user: err %v", err)
 	}
 	if u, err := identity.Lookup(ctx, db, id); err != nil || !u.Disabled || count(t, db, "users") != 2 {
@@ -171,7 +177,7 @@ func TestExternalUsernamesFollowTheLocalPattern(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{" ana", "ana ", "a na", "a/na", strings.Repeat("b", 65), "anä", "", "\u212Aay", "\u0130ana"} {
-		_, err := identity.Provision(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s-" + name, Username: name})
+		_, err := admit(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s-" + name, Username: name})
 		if !errors.Is(err, identity.ErrUsernameFormat) && !(name == "" && errors.Is(err, identity.ErrNoUsername)) {
 			t.Errorf("provision %q: err %v", name, err)
 		}
@@ -179,13 +185,13 @@ func TestExternalUsernamesFollowTheLocalPattern(t *testing.T) {
 			t.Errorf("create-external %q succeeded", name)
 		}
 	}
-	if _, err := identity.Provision(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s-upper", Username: "ANA"}); !errors.Is(err, identity.ErrLinkRequired) {
+	if _, err := admit(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s-upper", Username: "ANA"}); !errors.Is(err, identity.ErrLinkRequired) {
 		t.Errorf("ANA beside local ana: %v", err)
 	}
 	if u, i := count(t, db, "users"), count(t, db, "identities"); u != 1 || i != 1 {
 		t.Fatalf("refusals wrote rows: %d users, %d identities", u, i)
 	}
-	id, err := identity.Provision(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s-bo", Username: "Bo.Smith"})
+	id, err := admit(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s-bo", Username: "Bo.Smith"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,5 +272,65 @@ func TestConcurrentCreatesOfOneUsernameMakeOneUser(t *testing.T) {
 	}
 	if created != 1 || count(t, db, "users") != 1 {
 		t.Fatalf("%d creates succeeded, %d users; want 1", created, count(t, db, "users"))
+	}
+}
+
+// TestAdmitNeedsARoleToCreate: with provision, a person holding none of the tenant's role groups gets no
+// account and nothing is written; with existing, nobody unlinked does. A holder is admitted with no role.
+func TestAdmitNeedsARoleToCreate(t *testing.T) {
+	db, _ := kittest.Open(t)
+	ctx := context.Background()
+	res := identity.Result{Issuer: extIssuer, Subject: "s1", Username: "ana"}
+	if _, err := identity.Admit(ctx, db, identity.Admission{Result: res}); !errors.Is(err, identity.ErrNoRole) {
+		t.Fatalf("no role: err %v, want ErrNoRole", err)
+	}
+	if _, err := identity.Admit(ctx, db, identity.Admission{Result: res, Roles: []string{"reader"}, Accounts: identity.ExistingAccounts}); !errors.Is(err, identity.ErrNotLinked) {
+		t.Fatalf("existing: err %v, want ErrNotLinked", err)
+	}
+	if u, i, r := count(t, db, "users"), count(t, db, "identities"), count(t, db, "directory_roles"); u != 0 || i != 0 || r != 0 {
+		t.Fatalf("refusals wrote rows: %d users, %d identities, %d directory roles", u, i, r)
+	}
+	a, err := identity.Admit(ctx, db, identity.Admission{Result: res, Roles: []string{"reader"}})
+	if err != nil || !a.Created || a.Username != "ana" {
+		t.Fatalf("first sign-in: %+v, %v", a, err)
+	}
+	again, err := identity.Admit(ctx, db, identity.Admission{Result: res, Accounts: identity.ExistingAccounts})
+	if err != nil || again.ID != a.ID || again.Created {
+		t.Fatalf("holder with no role: %+v, %v", again, err)
+	}
+}
+
+// TestAdmitRecordsDirectoryRolesOnlyWhenAsked: a sign-in records the roles the groups map to now, replacing the
+// earlier ones; a call that does not record leaves them.
+func TestAdmitRecordsDirectoryRolesOnlyWhenAsked(t *testing.T) {
+	db, _ := kittest.Open(t)
+	ctx := context.Background()
+	res := identity.Result{Issuer: extIssuer, Subject: "s1", Username: "ana"}
+	a, err := identity.Admit(ctx, db, identity.Admission{Result: res, Roles: []string{"editor", "reader"}, Record: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := func() []string {
+		t.Helper()
+		r, err := acl.UserRoles(ctx, db, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if got := roles(); strings.Join(got, ",") != "editor,reader" {
+		t.Fatalf("after first sign-in: %v", got)
+	}
+	if _, err := identity.Admit(ctx, db, identity.Admission{Result: res, Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := roles(); strings.Join(got, ",") != "editor,reader" {
+		t.Fatalf("a call that does not record changed them: %v", got)
+	}
+	if _, err := identity.Admit(ctx, db, identity.Admission{Result: res, Roles: []string{"reader"}, Record: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := roles(); strings.Join(got, ",") != "reader" {
+		t.Fatalf("after a sign-in without the editor group: %v", got)
 	}
 }

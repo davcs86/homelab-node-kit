@@ -5,7 +5,6 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -222,19 +221,21 @@ func (v *OAuthVerifier) Authenticate(ctx context.Context, h http.Header) (princi
 	if len(scopes) == 0 {
 		return principal.Principal{}, false, ErrInsufficientScope
 	}
-	userID, username, err := v.account(ctx, c, token)
-	if err != nil {
-		return principal.Principal{}, false, err
-	}
 	groups := c.groups
+	var info *cachedInfo
 	if !c.hasGroups {
-		info, err := v.userInfo(ctx, c.sub, token)
+		got, err := v.userInfo(ctx, c.sub, token)
 		if err != nil {
 			return principal.Principal{}, false, err
 		}
-		groups = info.groups
+		info, groups = &got, got.groups
 	}
-	return principal.Principal{Kind: principal.User, UserID: userID, Username: username, Roles: v.rolesOf(groups), Scopes: scopes}, true, nil
+	userID, username, err := v.account(ctx, c, groups, info, token)
+	if err != nil {
+		return principal.Principal{}, false, err
+	}
+	return principal.Principal{Kind: principal.User, UserID: userID, Username: username,
+		Roles: v.cfg.Roles.GroupRoles(v.cfg.GroupPrefix, groups), Scopes: scopes}, true, nil
 }
 
 // bearer returns the token of the one Authorization header; ok is false without one or for another scheme.
@@ -257,53 +258,32 @@ func bearer(h http.Header) (string, bool, error) {
 	return token, true, nil
 }
 
-func (v *OAuthVerifier) rolesOf(groups []string) []string {
-	defined := v.cfg.Roles.Roles()
-	var roles []string
-	for _, g := range groups {
-		r, ok := strings.CutPrefix(g, v.cfg.GroupPrefix)
-		if _, known := defined[r]; ok && known && !slices.Contains(roles, r) {
-			roles = append(roles, r)
+// account returns the enabled user holding (issuer, sub) and its username, through the admission every external
+// source shares (useradmin.Admin.Admit): without one, a user is provisioned only for a person holding a role group,
+// named by preferred_username (the token's, else userinfo's). The token's groups never become recorded roles.
+func (v *OAuthVerifier) account(ctx context.Context, c claims, groups []string, info *cachedInfo, token string) (string, string, error) {
+	res := identity.Result{Issuer: v.cfg.Issuer, Subject: c.sub, Username: c.username, Groups: groups}
+	if res.Username == "" && info != nil {
+		res.Username = info.username
+	}
+	adm, err := v.admin.Admit(ctx, res, v.cfg.GroupPrefix, v.cfg.Accounts, false)
+	// The name matters only to a creation, which wrote nothing: userinfo is asked only then.
+	if errors.Is(err, identity.ErrNoUsername) && info == nil {
+		got, ierr := v.userInfo(ctx, c.sub, token)
+		if ierr != nil {
+			return "", "", ierr
 		}
+		res.Username = got.username
+		adm, err = v.admin.Admit(ctx, res, v.cfg.GroupPrefix, v.cfg.Accounts, false)
 	}
-	slices.Sort(roles)
-	return roles
-}
-
-// account returns the enabled user whose identity is (issuer, sub) and its username. Without one, it
-// provisions a user named by preferred_username (the token's, else userinfo's) unless Accounts is existing.
-func (v *OAuthVerifier) account(ctx context.Context, c claims, token string) (string, string, error) {
-	var id, username string
-	var disabled bool
-	err := v.cfg.DB.Reader().QueryRowContext(ctx, `SELECT u.id, u.username, u.disabled FROM identities i
-		JOIN users u ON u.id = i.user_id WHERE i.issuer = $1 AND i.subject = $2`, v.cfg.Issuer, c.sub).Scan(&id, &username, &disabled)
-	switch {
-	case err == nil && disabled:
-		return "", "", ErrNoAccount
-	case err == nil:
-		return id, username, nil
-	case !errors.Is(err, sql.ErrNoRows):
-		return "", "", fmt.Errorf("%w: read identity: %w", ErrUnavailable, err)
-	case v.cfg.Accounts != identity.ProvisionAccounts:
-		return "", "", ErrNoAccount
-	}
-	username = c.username
-	if username == "" {
-		info, err := v.userInfo(ctx, c.sub, token)
-		if err != nil {
-			return "", "", err
-		}
-		username = info.username
-	}
-	id, err = v.admin.Provision(ctx, identity.Result{Issuer: v.cfg.Issuer, Subject: c.sub, Username: username})
 	switch {
 	case errors.Is(err, identity.ErrDisabled), errors.Is(err, identity.ErrLinkRequired), errors.Is(err, identity.ErrNoUsername),
-		errors.Is(err, identity.ErrUsernameFormat):
+		errors.Is(err, identity.ErrUsernameFormat), errors.Is(err, identity.ErrNoRole), errors.Is(err, identity.ErrNotLinked):
 		return "", "", ErrNoAccount
 	case err != nil:
-		return "", "", fmt.Errorf("%w: provision: %w", ErrUnavailable, err)
+		return "", "", fmt.Errorf("%w: admit: %w", ErrUnavailable, err)
 	}
-	return id, username, nil
+	return adm.ID, adm.Username, nil
 }
 
 type claims struct {
