@@ -60,12 +60,14 @@ func newDir(t *testing.T, srv *ldaptest.Server) *dir {
 
 func plainDir(t *testing.T) *dir { return newDir(t, ldaptest.Start(t)) }
 
+// source returns the source over d without the refusal floor, which TestRefusalsTakeTheFloor covers.
 func (d *dir) source(t *testing.T) *Source {
 	t.Helper()
 	s, err := New(d.settings, tenant)
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.floor = 0
 	return s
 }
 
@@ -123,10 +125,9 @@ func TestUnknownUserAndWrongPasswordAreIndistinguishable(t *testing.T) {
 	if wrongBinds != 2 || unknownBinds != 2 {
 		t.Fatalf("binds: wrong password %d, unknown user %d; want 2 each", wrongBinds, unknownBinds)
 	}
-	for _, b := range d.srv.Binds()[wrongBinds:] {
-		if b.DN == dn("ana") {
-			t.Fatalf("the unknown user's bind went to an existing person: %+v", b)
-		}
+	// The stand-in bind goes to the service account, never to a person, and is refused.
+	if b := d.srv.Binds()[wrongBinds+1]; b.DN != d.svcDN || !b.Password {
+		t.Fatalf("the unknown user's second bind %+v, want the service account with a password", b)
 	}
 }
 
@@ -382,5 +383,33 @@ func TestContextEndsTheAttempt(t *testing.T) {
 	cancel()
 	if _, err := d.source(t).Authenticate(ctx, "ana", pw); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("err %v, want unavailable", err)
+	}
+}
+
+// TestRefusalsTakeTheFloor: a wrong password and an unknown username are each answered no sooner than refusalFloor
+// after the attempt began; a success is not held back.
+func TestRefusalsTakeTheFloor(t *testing.T) {
+	d := plainDir(t)
+	pw := d.person("ana", "ref", "ref-editor")
+	s, err := New(d.settings, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.floor != refusalFloor {
+		t.Fatalf("floor %v, want %v", s.floor, refusalFloor)
+	}
+	s.floor = 200 * time.Millisecond
+	for _, c := range []struct{ user, password string }{{"ana", pw + "x"}, {"nobody", pw}} {
+		start := time.Now()
+		if _, err := s.Authenticate(context.Background(), c.user, c.password); !errors.Is(err, identity.ErrInvalidCredentials) {
+			t.Fatalf("%s: %v", c.user, err)
+		}
+		if took := time.Since(start); took < s.floor {
+			t.Fatalf("%s: refused after %v, before the floor", c.user, took)
+		}
+	}
+	start := time.Now()
+	if _, err := s.Authenticate(context.Background(), "ana", pw); err != nil || time.Since(start) >= s.floor {
+		t.Fatalf("a success: %v after %v", err, time.Since(start))
 	}
 }

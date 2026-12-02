@@ -34,6 +34,9 @@ const (
 	queueTimeout  = 5 * time.Second
 	// maxPasswordLen bounds what is sent to the directory, as the local source bounds what it hashes.
 	maxPasswordLen = 1024
+	// refusalFloor is the least time a refusal the directory decided takes, so an unknown username and a wrong
+	// password take the same time; the platform's directory decides either in under 200 ms.
+	refusalFloor = 500 * time.Millisecond
 )
 
 // Settings are the API's LDAP_* variables, which the platform sets for a tenant listing ldap in identity.
@@ -56,7 +59,7 @@ type Source struct {
 	peopleBase                string
 	tenant                    string
 	slots                     chan struct{}
-	queueTimeout              time.Duration
+	queueTimeout, floor       time.Duration
 }
 
 var _ identity.Source = (*Source)(nil)
@@ -72,7 +75,7 @@ var (
 // never a value.
 func New(s Settings, tenant string) (*Source, error) {
 	src := &Source{url: s.URL, bindDN: s.BindDN, bindPassword: s.BindPassword, tenant: tenant,
-		slots: make(chan struct{}, maxConcurrent), queueTimeout: queueTimeout}
+		slots: make(chan struct{}, maxConcurrent), queueTimeout: queueTimeout, floor: refusalFloor}
 	switch {
 	case ldapsURL.MatchString(s.URL):
 		if s.CAFile == "" {
@@ -155,6 +158,21 @@ func (s *Source) Authenticate(ctx context.Context, username, password string) (i
 	if password == "" || len(password) > maxPasswordLen || !identity.UsernamePattern.MatchString(name) {
 		return identity.Result{}, identity.ErrInvalidCredentials
 	}
+	start := time.Now()
+	res, err := s.decide(ctx, name, password)
+	if errors.Is(err, identity.ErrInvalidCredentials) {
+		wait := time.NewTimer(s.floor - time.Since(start))
+		defer wait.Stop()
+		select {
+		case <-wait.C:
+		case <-ctx.Done():
+		}
+	}
+	return res, err
+}
+
+// decide asks the directory, holding one of the slots that bound its load.
+func (s *Source) decide(ctx context.Context, name, password string) (identity.Result, error) {
 	release, err := s.acquire(ctx)
 	if err != nil {
 		return identity.Result{}, err
@@ -164,8 +182,9 @@ func (s *Source) Authenticate(ctx context.Context, username, password string) (i
 	if err != nil {
 		return identity.Result{}, err
 	}
-	// Someone no single entry holds costs the same bind, as a stranger with a password nobody knows.
-	dn, secret := "uid="+rand.Text()+","+s.peopleBase, rand.Text()
+	// Someone no single entry holds costs the same bind: a random password against an entry that exists, so the
+	// directory verifies a password either way.
+	dn, secret := s.bindDN, rand.Text()
 	if entry != nil {
 		dn, secret = entry.DN, password
 	}
