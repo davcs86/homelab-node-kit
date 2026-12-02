@@ -7,9 +7,23 @@ KIT="$(cd "$(dirname "$0")/.." && pwd)"
 TENANT="$(cd "${1:?usage: generated-ui-smoke.sh <tenant-dir>}" && pwd)"
 PACKS="$TENANT/ui/.kit-packages"
 
-# It rewrites ui/package.json and deletes baselines: a throwaway copy only, never a tenant's repository.
-if git -C "$TENANT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  echo "generated-ui-smoke.sh: $TENANT is in a git work tree; it runs only on a throwaway copy (kit CI)." >&2
+# It rewrites ui/package.json and deletes baselines, so it runs only where git positively says "no repository"
+# and no .git entry exists up to /; anything else (git missing, an error) refuses.
+outside_git() {
+  local dir="$1" answer
+  while :; do
+    [ ! -e "$dir/.git" ] || return 1
+    [ "$dir" != / ] || break
+    dir="$(dirname "$dir")"
+  done
+  command -v git >/dev/null 2>&1 || return 1
+  if answer="$(env -u GIT_DIR -u GIT_WORK_TREE git -C "$1" rev-parse --is-inside-work-tree 2>&1)"; then
+    return 1
+  fi
+  grep -q "not a git repository" <<<"$answer"
+}
+if ! outside_git "$TENANT"; then
+  echo "generated-ui-smoke.sh: $TENANT may be in a git work tree; it runs only on a throwaway copy (kit CI)." >&2
   echo "In a tenant repository, run the UI tests with: cd ui && pnpm test:e2e" >&2
   exit 2
 fi

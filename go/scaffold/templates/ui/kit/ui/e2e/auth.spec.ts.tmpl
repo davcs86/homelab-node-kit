@@ -50,6 +50,17 @@ test('signing in again ends the session the browser held', async ({ page }) => {
 	await expect(page).toHaveURL('/login');
 });
 
+test('a failed sign-in leaves the session the browser holds working', async ({ page }) => {
+	await signIn(page, person);
+	await page.goto('/login');
+	await page.getByLabel('Username').fill(person.username);
+	await page.getByLabel('Password').fill(`${person.password}-wrong`);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByText('The username or password is not right')).toBeVisible();
+	await page.goto('/');
+	await expect(page.getByText(`Signed in as ${person.username}`)).toBeVisible();
+});
+
 test('a cross-origin POST to a form action is refused', async ({ request }) => {
 	const foreign: Record<string, string>[] = [
 		{ origin: 'https://elsewhere.example' },

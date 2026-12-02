@@ -12,10 +12,7 @@ export const actions: Actions = {
 		if (typeof username !== 'string' || !username || typeof password !== 'string' || !password) {
 			return fail(400, { message: 'Enter your username and password' });
 		}
-		// A session this browser already holds ends first; failing to end it must not block signing in.
-		if (event.cookies.get(sessionCookie.name(appName)) !== undefined) {
-			await auth.signOut(event, server().api).catch(() => {});
-		}
+		const previous = sessionCookie.read(event.cookies, appName);
 		try {
 			await auth.signIn(event, server().api, { username, password });
 		} catch (err) {
@@ -23,6 +20,12 @@ export const actions: Actions = {
 			const message =
 				err.status === 401 ? 'The username or password is not right' : err.body.message;
 			return fail(err.status, { message });
+		}
+		// Only a successful sign-in replaces the browser's session; ending the old one is best effort.
+		if (previous !== undefined) {
+			await server()
+				.api.session.signOut({ sessionToken: previous })
+				.catch(() => {});
 		}
 		redirect(303, '/');
 	}
