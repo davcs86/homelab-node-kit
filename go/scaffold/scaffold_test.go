@@ -573,12 +573,15 @@ func TestNoOwnerLiteral(t *testing.T) {
 			}
 		}
 		for p, e := range snapshot(t, dir) {
-			if p == "go.mod" || p == "go.sum" || e.mode == fs.ModeSymlink || thirdParty(p) {
+			if p == "go.mod" || p == "go.sum" || e.mode == fs.ModeSymlink {
 				continue
 			}
 			// Only go.mod may point at the kit checkout (--kit-path); the UI installs published packages.
 			if strings.Contains(e.data, kitPath) {
 				t.Errorf("%s: %s names the kit checkout %s", name, p, kitPath)
+			}
+			if thirdParty(p) {
+				continue
 			}
 			text := strings.ReplaceAll(strings.ReplaceAll(e.data, KitModule, ""), codegenRepository, "")
 			if strings.Contains(text, kitOwner) {

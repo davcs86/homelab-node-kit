@@ -3,8 +3,11 @@ package scaffold
 import (
 	"bytes"
 	"context"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +24,7 @@ var uiPaths = []string{
 	"ui/src/routes/(app)/account/+page.svelte", "ui/src/routes/healthz/+server.ts",
 	"ui/src/routes/healthz/api/+server.ts", "ui/playwright.config.ts", "ui/playwright.visual.config.ts",
 	"ui/e2e/auth.spec.ts", "ui/package.json", "ui/src/app.html", "ui/src/routes/(app)/+page.svelte",
-	"ui/src/lib/gen/reports/v1/reports_pb.ts", "scripts/ui-e2e.sh", "scripts/ui-smoke.sh",
+	"ui/src/lib/gen/reports/v1/reports_pb.ts", "ui/README.md", "scripts/ui-e2e.sh", "scripts/ui-smoke.sh",
 }
 
 func manifestOf(t *testing.T, dir string) map[string]any {
@@ -262,4 +265,96 @@ func runtimeBase(dockerfile []byte) string {
 		}
 	}
 	return base
+}
+
+// A package.json a tenant has reshaped: other keys first, two-space indent, and kit packages outside the pins.
+const reshapedPackage = `{
+  "name": "reports-ui",
+  "pnpm": {"overrides": {"@hom3lab/node-kit-ui": "file:vendor/kit-ui.tgz"}},
+  "peerDependencies": { "@hom3lab/node-kit-server" : "^0.0.0" },
+  "dependencies": {"@hom3lab/node-kit-server":   "0.0.0", "zod": "4.0.0"},
+  "devDependencies": {
+    "vite": "8.3.8",
+    "@hom3lab/node-kit-ui": "0.0.0"
+  }
+}
+`
+
+func writeUIPackage(t *testing.T, dir, text string) string {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(UIPackageFile))
+	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestUpgradeChangesOnlyTheKitPins(t *testing.T) {
+	dir := newRepo(t, uiConfig)
+	p := writeUIPackage(t, dir, reshapedPackage)
+	if err := Upgrade(context.Background(), dir, "v0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(reshapedPackage, `"@hom3lab/node-kit-server":   "0.0.0"`, `"@hom3lab/node-kit-server":   "0.0.1"`, 1)
+	want = strings.Replace(want, `"@hom3lab/node-kit-ui": "0.0.0"`, `"@hom3lab/node-kit-ui": "0.0.1"`, 1)
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("after upgrade, %s is\n%s\nwant\n%s", UIPackageFile, got, want)
+	}
+}
+
+func TestBadUIPackageStopsAddAndUpgrade(t *testing.T) {
+	missing := strings.Replace(reshapedPackage, `,
+    "@hom3lab/node-kit-ui": "0.0.0"`, "", 1)
+	for name, text := range map[string]string{
+		"invalid JSON":    `{"devDependencies": {"@hom3lab/node-kit-ui": "0.0.0",}}`,
+		"a pin is absent": missing,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for verb, run := range map[string]func(dir string) error{
+				"upgrade": func(dir string) error { return Upgrade(context.Background(), dir, "v0.0.1") },
+				"add":     func(dir string) error { return Add(context.Background(), dir, "testpart", io.Discard) },
+			} {
+				dir := newRepo(t, uiConfig)
+				writeUIPackage(t, dir, text)
+				before := snapshot(t, dir)
+				err := run(dir)
+				if err == nil || !strings.Contains(err.Error(), UIPackageFile) {
+					t.Errorf("%s: err %v, want one naming %s", verb, err, UIPackageFile)
+				}
+				if d := diffTrees(before, snapshot(t, dir)); len(d) > 0 {
+					t.Errorf("a refused %s changed files:\n%s", verb, strings.Join(d, "\n"))
+				}
+			}
+		})
+	}
+}
+
+// TestUISnippetMatchesNew: the entries `add ui` asks for are the ones `new` writes for the UI.
+func TestUISnippetMatchesNew(t *testing.T) {
+	cfg, err := ParseConfig([]byte(uiConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := partManifest(cfg, "ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snippet map[string]map[string]any
+	if err := yaml.Unmarshal(b, &snippet); err != nil {
+		t.Fatal(err)
+	}
+	fresh := manifestOf(t, newRepo(t, uiConfig))
+	for _, section := range []string{"images", "routes", "services"} {
+		got := fresh[section].(map[string]any)["ui"]
+		if want := snippet[section]["ui"]; !reflect.DeepEqual(want, got) {
+			t.Errorf("%s.ui: add prints %v, new writes %v", section, want, got)
+		}
+	}
+	if len(snippet) != 3 {
+		t.Errorf("the snippet has sections %v, want images, routes and services", slices.Collect(maps.Keys(snippet)))
+	}
 }

@@ -1,5 +1,6 @@
 import { fail, isHttpError, redirect } from '@sveltejs/kit';
-import { auth } from '@hom3lab/node-kit-server';
+import { auth, sessionCookie } from '@hom3lab/node-kit-server';
+import { appName } from '../../lib/app.js';
 import { server } from '../../lib/server/api.js';
 import type { Actions } from './$types';
 
@@ -10,6 +11,10 @@ export const actions: Actions = {
 		const password = form.get('password');
 		if (typeof username !== 'string' || !username || typeof password !== 'string' || !password) {
 			return fail(400, { message: 'Enter your username and password' });
+		}
+		// A session this browser already holds ends first; failing to end it must not block signing in.
+		if (event.cookies.get(sessionCookie.name(appName)) !== undefined) {
+			await auth.signOut(event, server().api).catch(() => {});
 		}
 		try {
 			await auth.signIn(event, server().api, { username, password });

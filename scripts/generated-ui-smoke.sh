@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
-# Usage: generated-ui-smoke.sh <tenant-dir>. Installs that copy's UI from this checkout's packed UI packages.
-# Needs Go, pnpm and Chromium (PW_CHROMIUM, else installed here).
+# Kit CI only: generated-ui-smoke.sh <generated-copy>, never a git work tree. Installs that copy's UI from this
+# checkout's packed UI packages; needs Go, pnpm and Chromium (PW_CHROMIUM, else installed here).
 set -euo pipefail
 
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
 TENANT="$(cd "${1:?usage: generated-ui-smoke.sh <tenant-dir>}" && pwd)"
 PACKS="$TENANT/ui/.kit-packages"
+
+# It rewrites ui/package.json and deletes baselines: a throwaway copy only, never a tenant's repository.
+if git -C "$TENANT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "generated-ui-smoke.sh: $TENANT is in a git work tree; it runs only on a throwaway copy (kit CI)." >&2
+  echo "In a tenant repository, run the UI tests with: cd ui && pnpm test:e2e" >&2
+  exit 2
+fi
 
 (cd "$KIT/ui" && pnpm install --frozen-lockfile && pnpm build)
 mkdir -p "$PACKS"

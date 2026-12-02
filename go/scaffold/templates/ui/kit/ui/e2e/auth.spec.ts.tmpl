@@ -36,6 +36,20 @@ test('signing out returns to /login and removes the session cookie', async ({ pa
 	await expect(page).toHaveURL('/login');
 });
 
+test('signing in again ends the session the browser held', async ({ page }) => {
+	const session = async () =>
+		(await page.context().cookies()).find((c) => c.name === sessionCookie);
+	await signIn(page, person);
+	const old = await session();
+	expect(old).toBeDefined();
+	await signIn(page, person);
+	expect((await session())?.value).not.toBe(old?.value);
+	await page.context().clearCookies();
+	await page.context().addCookies([old!]);
+	await page.goto('/');
+	await expect(page).toHaveURL('/login');
+});
+
 test('a cross-origin POST to a form action is refused', async ({ request }) => {
 	const foreign: Record<string, string>[] = [
 		{ origin: 'https://elsewhere.example' },

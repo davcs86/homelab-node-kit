@@ -10,4 +10,5 @@ services:
       API_BASE_URL: "http://${service.api.host}:8080"
       ORIGIN: "${route.ui.origin}"
     depends_on: [api]
+    mem_limit: 128m
     healthcheck: {http: {port: [[.UIPort]], path: /healthz, runtime: node}}

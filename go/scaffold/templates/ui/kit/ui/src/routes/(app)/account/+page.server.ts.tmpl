@@ -17,7 +17,6 @@ export const actions: Actions = {
 				.session.changePassword({ currentPassword: current, newPassword: next });
 		} catch (e) {
 			const err = toHttpError(e);
-			// The API answers a wrong current password and a refused new one with invalid_argument.
 			const message =
 				err.status === 400
 					? 'The current password is wrong, or the new one is not allowed'

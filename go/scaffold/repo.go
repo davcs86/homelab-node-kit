@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -233,8 +234,6 @@ func requiredKit(dir string) (string, error) {
 // UIPackageFile is the UI's package manifest; it pins the kit's npm packages at the kit version.
 const UIPackageFile = "ui/package.json"
 
-var kitPackagePin = regexp.MustCompile(`("@hom3lab/node-kit-(?:server|ui)"\s*:\s*")([^"]*)(")`)
-
 // uiPinProblems names each kit package ui/package.json does not pin at nodekit.yaml's kit version.
 func uiPinProblems(dir string, cfg Config) []string {
 	if !slices.Contains(cfg.Parts, "ui") {
@@ -251,7 +250,7 @@ func uiPinProblems(dir string, cfg Config) []string {
 		return []string{UIPackageFile + ": " + err.Error()}
 	}
 	var problems []string
-	for _, name := range []string{"@hom3lab/node-kit-server", "@hom3lab/node-kit-ui"} {
+	for _, name := range kitPackages {
 		v, ok := pkg.DevDependencies[name]
 		if !ok {
 			v = pkg.Dependencies[name]
@@ -263,20 +262,112 @@ func uiPinProblems(dir string, cfg Config) []string {
 	return problems
 }
 
-// pinUIPackages sets the kit packages in an existing ui/package.json to the kit version.
-func pinUIPackages(dir string, cfg Config) error {
-	p := filepath.Join(dir, filepath.FromSlash(UIPackageFile))
-	b, err := os.ReadFile(p)
+// kitPins returns ui/package.json with the kit packages in dependencies and devDependencies set to the kit
+// version and every other byte kept, or nil when the file is absent. Invalid JSON or a missing pin is an error.
+func kitPins(dir string, cfg Config) ([]byte, error) {
+	b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(UIPackageFile)))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return nil, nil
 	} else if err != nil {
-		return err
+		return nil, err
 	}
-	pinned := kitPackagePin.ReplaceAll(b, []byte("${1}"+npmVersion(cfg.Kit)+"${3}"))
-	if bytes.Equal(pinned, b) {
-		return nil
+	if !json.Valid(b) {
+		return nil, fmt.Errorf("scaffold: %s is not valid JSON; nothing was changed", UIPackageFile)
 	}
-	return os.WriteFile(p, pinned, 0o644)
+	spans, err := pinSpans(b)
+	if err != nil {
+		return nil, fmt.Errorf("scaffold: %s: %w", UIPackageFile, err)
+	}
+	var out []byte
+	at := 0
+	for _, name := range kitPackages {
+		if _, ok := spans[name]; !ok {
+			return nil, fmt.Errorf("scaffold: %s pins no %s in dependencies or devDependencies; add it at %s", UIPackageFile, name, npmVersion(cfg.Kit))
+		}
+	}
+	version, _ := json.Marshal(npmVersion(cfg.Kit))
+	for _, sp := range slices.SortedFunc(maps.Values(spans), func(a, b [2]int) int { return a[0] - b[0] }) {
+		out = append(append(out, b[at:sp[0]]...), version...)
+		at = sp[1]
+	}
+	return append(out, b[at:]...), nil
+}
+
+// kitPackages are the kit's npm packages a UI pins at the kit version.
+var kitPackages = []string{"@hom3lab/node-kit-server", "@hom3lab/node-kit-ui"}
+
+// pinSpans returns the byte span of each kit package's version string under the top-level dependencies
+// and devDependencies of a valid package.json.
+func pinSpans(b []byte) (map[string][2]int, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	spans := map[string][2]int{}
+	if _, err := dec.Token(); err != nil { // {
+		return nil, err
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if key != "dependencies" && key != "devDependencies" {
+			if err := skipValue(dec); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if t, err := dec.Token(); err != nil {
+			return nil, err
+		} else if t != json.Delim('{') {
+			return nil, fmt.Errorf("%s is not an object", key)
+		}
+		for dec.More() {
+			name, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			from := dec.InputOffset()
+			if !slices.Contains(kitPackages, name.(string)) {
+				if err := skipValue(dec); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if v, err := dec.Token(); err != nil {
+				return nil, err
+			} else if _, ok := v.(string); !ok {
+				return nil, fmt.Errorf("%s: %s is not a version string", key, name)
+			}
+			if _, dup := spans[name.(string)]; dup {
+				return nil, fmt.Errorf("%s is pinned twice", name)
+			}
+			end := int(dec.InputOffset())
+			spans[name.(string)] = [2]int{int(from) + bytes.IndexByte(b[from:end], '"'), end}
+		}
+		if _, err := dec.Token(); err != nil { // }
+			return nil, err
+		}
+	}
+	return spans, nil
+}
+
+// skipValue consumes one JSON value, however deeply nested.
+func skipValue(dec *json.Decoder) error {
+	depth := 0
+	for {
+		t, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch t {
+		case json.Delim('{'), json.Delim('['):
+			depth++
+		case json.Delim('}'), json.Delim(']'):
+			depth--
+		}
+		if depth == 0 {
+			return nil
+		}
+	}
 }
 
 // unedited refuses when a kit-owned file differs from the hash nodekit.sum recorded when it was written.
@@ -419,6 +510,12 @@ func update(ctx context.Context, dir string, edit func(*yaml.Node) error) error 
 	if len(taken) > 0 {
 		return fmt.Errorf("scaffold: nothing was changed; these files are yours, but the kit now writes them: %s", strings.Join(taken, ", "))
 	}
+	var pins []byte
+	if slices.Contains(cfg.Parts, "ui") {
+		if pins, err = kitPins(dir, cfg); err != nil {
+			return err
+		}
+	}
 	if err := os.WriteFile(filepath.Join(dir, ConfigFile), out.Bytes(), 0o644); err != nil {
 		return err
 	}
@@ -428,8 +525,8 @@ func update(ctx context.Context, dir string, edit func(*yaml.Node) error) error 
 	if err := write(dir, files, false); err != nil {
 		return err
 	}
-	if slices.Contains(cfg.Parts, "ui") {
-		if err := pinUIPackages(dir, cfg); err != nil {
+	if pins != nil {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(UIPackageFile)), pins, 0o644); err != nil {
 			return err
 		}
 	}
