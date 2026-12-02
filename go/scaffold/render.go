@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"reflect"
 	"slices"
@@ -16,6 +17,8 @@ import (
 	"sync"
 	"text/template"
 	"unicode"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // Header marks a kit-owned file; it is the first line, or the second after a shebang.
@@ -92,7 +95,7 @@ var (
 	partsMu sync.RWMutex
 	parts   = map[string]Part{
 		"api": {Files: templateFiles("api"), Manifest: templateManifest("api")},
-		"ui":  {Files: templateFiles("ui"), Manifest: templateManifest("ui")},
+		"ui":  {Files: uiFiles, Manifest: templateManifest("ui")},
 		"mcp": {Files: templateFiles("mcp"), Manifest: templateManifest("mcp")},
 	}
 )
@@ -117,8 +120,16 @@ type data struct {
 	Pkg, GoPkg, Service     string
 	ImageRepo, CodegenImage string
 	KitModule               string
-	DefaultAuthMode         string
 	Header                  string
+	// HasLocal and HasSSO are set when identity lists local and sso. AuthModes are the AUTH_MODE values they
+	// allow (local, oidc, both), DefaultAuthMode the one used when AUTH_MODE is unset.
+	HasLocal, HasSSO bool
+	AuthModes        []string
+	DefaultAuthMode  string
+	// RoleGroups is set for an SSO tenant when the vendored platform schema defines top-level roles and groups
+	// on OIDC clients; Roles are the generated role set's names, which the manifest's roles then lists.
+	RoleGroups bool
+	Roles      []string
 	// HasUI is set when parts holds ui; KitPackageVersion is the kit's npm package version.
 	HasUI                           bool
 	UIImageRepo, KitPackageVersion  string
@@ -141,15 +152,21 @@ func newData(cfg Config) data {
 		pascal += string(unicode.ToUpper(r[0])) + string(r[1:])
 	}
 	return data{
-		Config:          cfg,
-		Pkg:             strings.ReplaceAll(cfg.Name, "-", "_"),
-		GoPkg:           strings.ReplaceAll(cfg.Name, "-", "") + "v1",
-		Service:         pascal + "Service",
-		ImageRepo:       cfg.Image.Registry + "/" + cfg.Name + "-api",
-		CodegenImage:    CodegenImage(cfg.Kit),
-		KitModule:       KitModule,
-		DefaultAuthMode: cfg.Identity[0],
-		Header:          Header,
+		Config:       cfg,
+		Pkg:          strings.ReplaceAll(cfg.Name, "-", "_"),
+		GoPkg:        strings.ReplaceAll(cfg.Name, "-", "") + "v1",
+		Service:      pascal + "Service",
+		ImageRepo:    cfg.Image.Registry + "/" + cfg.Name + "-api",
+		CodegenImage: CodegenImage(cfg.Kit),
+		KitModule:    KitModule,
+		Header:       Header,
+
+		HasLocal:        cfg.hasSource("local"),
+		HasSSO:          cfg.hasSource("sso"),
+		AuthModes:       authModes(cfg),
+		DefaultAuthMode: defaultAuthMode(cfg),
+		RoleGroups:      cfg.hasSource("sso") && schemaHasRoleGroups(),
+		Roles:           generatedRoles(),
 
 		HasUI:             slices.Contains(cfg.Parts, "ui"),
 		UIImageRepo:       cfg.Image.Registry + "/" + cfg.Name + "-ui",
@@ -169,6 +186,43 @@ func newData(cfg Config) data {
 		DatabaseCAPath:     databaseCAPath,
 	}
 }
+
+// authModes are the AUTH_MODE values the configured sources allow: local (passwords), oidc (single sign-on) and,
+// with both sources, both.
+func authModes(cfg Config) []string {
+	var modes []string
+	if cfg.hasSource("local") {
+		modes = append(modes, "local")
+	}
+	if cfg.hasSource("sso") {
+		modes = append(modes, "oidc")
+	}
+	if len(modes) == 2 {
+		modes = append(modes, "both")
+	}
+	return modes
+}
+
+// defaultAuthMode offers every configured source: both when there are two.
+func defaultAuthMode(cfg Config) string {
+	modes := authModes(cfg)
+	return modes[len(modes)-1]
+}
+
+// generatedRoles are the role names of the roles.yaml a new tenant gets, sorted.
+var generatedRoles = sync.OnceValue(func() []string {
+	b, err := templates.ReadFile("templates/api/tenant/" + RolesFile + ".tmpl")
+	if err != nil {
+		panic(err)
+	}
+	var f struct {
+		Roles map[string][]string `yaml:"roles"`
+	}
+	if err := yaml.Unmarshal(b, &f); err != nil {
+		panic(err)
+	}
+	return slices.Sorted(maps.Keys(f.Roles))
+})
 
 // npmVersion is the version of the kit's npm packages at kit version v.
 func npmVersion(v string) string { return strings.TrimPrefix(v, "v") }
@@ -236,6 +290,16 @@ func templateFiles(dir string) func(Config) ([]File, error) {
 		}
 		return out, nil
 	}
+}
+
+// uiFiles renders templates/ui and, with sso among identity, templates/ui-sso: the relying party's routes.
+func uiFiles(cfg Config) ([]File, error) {
+	files, err := templateFiles("ui")(cfg)
+	if err != nil || !cfg.hasSource("sso") {
+		return files, err
+	}
+	sso, err := templateFiles("ui-sso")(cfg)
+	return append(files, sso...), err
 }
 
 // Render returns every file cfg generates, kit-owned ones with their header, sorted by path.

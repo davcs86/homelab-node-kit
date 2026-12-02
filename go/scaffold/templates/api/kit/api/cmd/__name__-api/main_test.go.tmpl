@@ -19,8 +19,9 @@ import ([[if .HasMCP]]
 	"[[.KitModule]]/acl"
 	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"
 	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
-	"[[.KitModule]]/identity"
-	"[[.KitModule]]/identity/local"[[if .HasMCP]]
+	"[[.KitModule]]/identity"[[if or .HasLocal .HasMCP]]
+	"[[.KitModule]]/identity/local"[[end]][[if .HasSSO]]
+	"[[.KitModule]]/identity/sessionsvc"[[end]][[if .HasMCP]]
 	"[[.KitModule]]/mcp"[[end]]
 	"[[.KitModule]]/rpc"[[if .HasMCP]]
 	"[[.KitModule]]/session"[[end]]
@@ -32,10 +33,17 @@ import ([[if .HasMCP]]
 	"[[.ModulePath]]/api/internal/service"
 	"[[.ModulePath]]/api/internal/store/migrations"
 	apiv1 "[[.ModulePath]]/gen/[[.Pkg]]/v1"
+[[- if .HasLocal]]
 	apiv1connect "[[.ModulePath]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
+[[- end]]
 )
 
 const testInternalToken = "test-internal-token-0123456789abcdef"
+[[- if .HasSSO]]
+
+// testIssuer stands for the platform's provider; the UI server proves its sign-ins, so nothing fetches it here.
+const testIssuer = "https://sso.example.test"
+[[- end]]
 
 func openDB(t *testing.T) (*store.DB, acl.RoleSet) {
 	t.Helper()
@@ -63,7 +71,8 @@ func newServer(t *testing.T) (*httptest.Server, *store.DB) {
 	t.Helper()
 	db, roles := openDB(t)
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	h, err := newHandler(db, roles, service.New(db, log), testInternalToken, "[[.DefaultAuthMode]]", log)
+	h, err := newHandler(db, roles, service.New(db, log), testInternalToken, "[[.DefaultAuthMode]]", log[[if .HasSSO]],
+		sessionsvc.WithOIDC(sessionsvc.OIDC{Issuer: testIssuer, GroupPrefix: groupPrefix})[[end]])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +112,8 @@ func TestEveryNonPublicMethodRefusesAnonymousCallers(t *testing.T) {
 	}
 }
 
+[[- if .HasLocal]]
+
 func TestSignInGivesASessionForTheAPI(t *testing.T) {
 	srv, db := newServer(t)
 	ctx := context.Background()
@@ -133,6 +144,84 @@ func TestSignInGivesASessionForTheAPI(t *testing.T) {
 		t.Fatalf("ListUsers = %v", u)
 	}
 }
+[[- end]]
+[[- if .HasSSO]]
+
+// ssoSignIn asks CreateOIDCSession, as the UI server does once the provider has proved the person.
+func ssoSignIn(t *testing.T, srv *httptest.Server, subject, username string, groups ...string) (*identityv1.CreateOIDCSessionResponse, error) {
+	t.Helper()
+	req := connect.NewRequest(&identityv1.CreateOIDCSessionRequest{Issuer: testIssuer, Subject: subject, Username: username, Groups: groups})
+	req.Header().Set("Authorization", "Bearer "+testInternalToken)
+	res, err := identityv1connect.NewSessionServiceClient(srv.Client(), srv.URL).CreateOIDCSession(context.Background(), req)
+	if err != nil {
+		return nil, err
+	}
+	return res.Msg, nil
+}
+
+// TestFirstLoginCreatesUserWithRoleFromGroup: a first sign-in through the provider creates the user with the role
+// its group [[.Name]]-<role> names; another tenant's group grants nothing.
+func TestFirstLoginCreatesUserWithRoleFromGroup(t *testing.T) {
+	srv, _ := newServer(t)
+	roles, err := acl.LoadRoles(aclfiles.FS, "roles.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var role string
+	for name, perms := range roles.Roles() {
+		if slices.Contains(perms, identityv1.PermNodekitUsersRead) {
+			role = name
+		}
+	}
+	if role == "" {
+		t.Skip("roles.yaml gives no role nodekit_users:read")
+	}
+	res, err := ssoSignIn(t, srv, "subject-1", "tester", "other-tenant-"+role, groupPrefix+role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.GetUser().GetRoles(); !slices.Equal(got, []string{role}) {
+		t.Fatalf("roles %v, want [%s]", got, role)
+	}
+	users := connect.NewRequest(&identityv1.ListUsersRequest{Limit: 10})
+	users.Header().Set("Authorization", "Bearer "+testInternalToken)
+	users.Header().Set(rpc.SessionHeader, res.GetSessionToken())
+	got, err := identityv1connect.NewAdminServiceClient(srv.Client(), srv.URL).ListUsers(context.Background(), users)
+	if err != nil {
+		t.Fatalf("the %s role cannot list users: %v", role, err)
+	}
+	if u := got.Msg.GetUsers(); len(u) != 1 || u[0].GetUsername() != "tester" {
+		t.Fatalf("ListUsers = %v", u)
+	}
+}
+
+// TestNoRoleGroupIsRefusedAndCreatesNothing: a person in none of this tenant's role groups gets no account.
+func TestNoRoleGroupIsRefusedAndCreatesNothing(t *testing.T) {
+	srv, db := newServer(t)
+	_, err := ssoSignIn(t, srv, "subject-2", "nobody", "other-tenant-admin", "[[.Name]]")
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("err %v, want permission denied", err)
+	}
+	var n int
+	if err := db.Reader().QueryRow(`SELECT count(*) FROM users`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d users, %v; want none", n, err)
+	}
+}
+
+func TestServeNeedsOIDCIssuerUnlessLocal(t *testing.T) {
+[[- if .Postgres]]
+	database := storetest.Config(t, "postgres").DSN
+[[- end]]
+	getenv := func(k string) string {
+		return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]],
+			"INTERNAL_API_TOKEN": testInternalToken, "AUTH_MODE": "oidc"}[k]
+	}
+	err := run(context.Background(), []string{"serve"}, getenv, nil, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "OIDC_ISSUER") {
+		t.Fatalf("err %v, want one naming OIDC_ISSUER", err)
+	}
+}
+[[- end]]
 
 func TestMigrateCreatesNoUser(t *testing.T) {
 	db, _ := openDB(t)
@@ -188,7 +277,8 @@ func TestServeRefusesAShortInternalToken(t *testing.T) {
 	database := storetest.Config(t, "postgres").DSN
 [[- end]]
 	getenv := func(k string) string {
-		return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]], "INTERNAL_API_TOKEN": "short"}[k]
+		return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]], "INTERNAL_API_TOKEN": "short"[[if .HasSSO]],
+			"OIDC_ISSUER": testIssuer[[end]]}[k]
 	}
 	err := run(context.Background(), []string{"serve"}, getenv, nil, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "INTERNAL_API_TOKEN") || strings.Contains(err.Error(), "short") {
@@ -263,10 +353,19 @@ func TestDatabaseURLIsRequiredAndNeverEchoed(t *testing.T) {
 [[- end]]
 [[- if .HasMCP]]
 
+[[- if .HasSSO]]
+
+// mcpSettings accept the provider's tokens and, for these tests, access tokens too; nothing fetches the issuer.
+var mcpSettings = mcp.Settings{OAuthIssuer: testIssuer, OAuthResource: "https://[[.Name]].example.test/mcp", AcceptAccessTokens: true}
+[[- else]]
+
+var mcpSettings = mcp.Settings{}
+[[- end]]
+
 func newMCPServer(t *testing.T, db *store.DB, roles acl.RoleSet) *httptest.Server {
 	t.Helper()
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	h, err := newMCPHandler(db, roles, service.New(db, log), mcp.Settings{}, identity.ProvisionAccounts, log)
+	h, err := newMCPHandler(db, roles, service.New(db, log), mcpSettings, identity.ProvisionAccounts, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,4 +468,27 @@ func TestMCPIsNotOnTheInternalListener(t *testing.T) {
 		t.Fatalf("POST /mcp on the internal listener: status %d, want 404", status)
 	}
 }
+[[- if .HasSSO]]
+
+// TestMCPAsksForTheGroupsScope: an MCP client discovers the scopes to ask for from the protected-resource metadata
+// and the challenge; groups must be among them, since its groups reach the API only in its access token.
+func TestMCPAsksForTheGroupsScope(t *testing.T) {
+	db, roles := openDB(t)
+	srv := newMCPServer(t, db, roles)
+	res, err := http.Get(srv.URL + "/.well-known/oauth-protected-resource/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var meta struct {
+		Scopes []string `json:"scopes_supported"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&meta); err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.Scopes) < 2 || !slices.Equal(meta.Scopes[:2], []string{"[[.Name]]", mcp.GroupsScope}) {
+		t.Fatalf("scopes_supported %v, want [[.Name]] and %s first", meta.Scopes, mcp.GroupsScope)
+	}
+}
+[[- end]]
 [[- end]]

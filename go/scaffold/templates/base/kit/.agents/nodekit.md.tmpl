@@ -38,9 +38,9 @@
 - After changing a contract, run `go tool nodekit gen` (Docker; `NODEKIT_CODEGEN=local` uses `buf` and plugins on
   `PATH`) and commit `gen/`[[if .HasUI]] and `ui/src/lib/gen/`[[end]].
 - People sign in through the kit's `nodekit.identity.v1.SessionService`, served beside your service. Only the UI
-  server calls the API: `SignIn` and `SignOut` with the internal token alone, every other call with the internal
-  token and the session as `X-Session-Token`; `WhoAmI` and `ChangePassword` need a session but no permission. Never
-  add a sign-in RPC of your own; in tests, sign in through it.
+  server calls the API: `SignIn`[[if .HasSSO]], `CreateOIDCSession`[[end]] and `SignOut` with the internal token alone, every
+  other call with the internal token and the session as `X-Session-Token`; `WhoAmI` and `ChangePassword` need a session
+  but no permission. Never add a sign-in RPC of your own; in tests, sign in through it.
 - The kit also serves `nodekit.identity.v1.AdminService` (users and roles: `nodekit_users:read` to list, `nodekit_users:manage`
   to change) and `AccessTokenService` (a signed-in person's own tokens); only a session may change anything, never
   a service or an access token. The two permissions are the kit's: grant them in `api/acl/roles.yaml`. A role set that
@@ -50,10 +50,14 @@
   scope under `scopes:` is grantable to the admin role[[end]]. A scope with
   no permissions grants nothing and is never offered for a token.
   A disable or role revocation that would leave no enabled user holding `nodekit_users:manage` is refused; recover
-  from the host with `admin create` and `admin assign`.
-- No person in code: no username, email or password literal outside tests, and no migration inserts a user. The first
+  from the host with [[if .HasLocal]]`admin create` and `admin assign`[[else]]`admin enable`, or by putting someone in the managing role's group[[end]].
+- No person in code: no username, email or password literal outside tests, and no migration inserts a user.
+[[- if .HasLocal]] The first
   administrator is created on the running service with `[[.Name]]-api admin create <username> --role admin`, the
   password on stdin.
+[[- else]] The first
+  administrator is the first person to sign in holding the group `[[.Name]]-admin`.
+[[- end]]
 [[- if .HasUI]]
 - The UI calls the API only from server code, through `server().api` in `ui/src/lib/server/api.ts`: `forRequest(event)`
   carries the signed-in person's session. Every page but `/login` and the health routes needs a session. Screens come
@@ -67,16 +71,57 @@
   (`:[[.MCPPort]]`, routed by `routes.mcp`; `:8080` is never routed). A tool call runs the same service method through
   the same interceptor chain as a Connect call: never write a tool handler. Only a method whose access is a permission
   can be a tool. The kit's `add-mcp-tool` skill shows how to add one.
+[[- if .HasSSO]]
+- MCP clients send an OAuth access token from `MCP_OAUTH_ISSUER` for `MCP_OAUTH_RESOURCE` (the manifest's `mcp`
+  OIDC client), as `Authorization: Bearer <token>`. It must carry the scopes `[[.Name]]` and `groups`: the
+  protected-resource metadata and the challenge list both, so a client that discovers them asks for them. Its roles
+  are its `groups` claim's `[[.Name]]-<role>` groups, narrowed to its scopes; the provider answers no userinfo for
+  an MCP client. Personal access tokens are accepted too only with `MCP_ACCEPT_ACCESS_TOKENS=true`. The internal
+  token is refused on the MCP listener, and no MCP caller can reach user administration or tokens.
+[[- else]]
 - MCP clients send a personal access token as `Authorization: Bearer <token>`. A person creates one[[if .HasUI]] on
   `/account/tokens`[[end]] or an operator with `[[.Name]]-api admin token create`; it acts as that person, with their
   current roles narrowed to the token's scopes (`scopes:` in `api/acl/roles.yaml`). The internal token is refused on
   the MCP listener, an access token on the internal one, and no MCP caller can reach user administration or tokens.
+[[- end]]
 [[- end]]
 - `external_accounts` in `nodekit.yaml` (default `provision`) governs people an external identity source vouches
   for: under `provision`, a person the configured issuer puts in a group `[[.Name]]-<role>` (a role in
   `api/acl/roles.yaml`) gets an account on first use, with no cap or rate limit; a person in no such group is refused
   and nothing is written. Set `existing` to refuse first use, and create or link accounts with
   `admin create-external` and `admin link`. A linked user's roles come from those groups only, never from assignments.
+[[- if .HasSSO]]
+- Single sign-on: `AUTH_MODE` chooses among [[range $i, $m := .AuthModes]][[if $i]], [[end]]`[[$m]]`[[end]] (default
+  `[[.DefaultAuthMode]]`): `local` is passwords, `oidc` the platform's provider, `both` either. The kit's
+  `configure-identity` skill covers choosing and changing them.
+[[- if .HasUI]] The UI server is the OpenID
+  Connect relying party (`OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `SESSION_SEAL_KEY`; redirect URI
+  `<origin>/auth/callback`) and hands the person it proved to `CreateOIDCSession`; the API trusts its `OIDC_ISSUER` only.
+[[- end]]
+- Roles come from the provider's groups `[[.Name]]-<role>` only, re-read at every sign-in through it: after a group
+  is added or removed, every session of that person keeps the roles of their last sign-in until they sign in again;
+  nothing syncs in the background. Disabling a user here refuses their sign-in whatever their groups. The provider
+  also admits only people in the group `[[.Name]]`; the kit does nothing about that group.
+- Every role in `api/acl/roles.yaml` must be a valid group name: matching `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` and at
+  most 32 characters (no `_` or `.`); `nodekit check` fails otherwise.
+[[- if .HasLocal]]
+- A first sign-in through the provider whose username a local user holds creates nothing and asks the person to
+  link: sign in with the password, then link single sign-on on `/account`, which asks the provider for a fresh
+  sign-in and attaches it to that user. From then on that user's roles come from the groups only.
+[[- end]]
+- The lock-out guard counts a directory user as a manager when the groups of their last sign-in gave a role holding
+  `nodekit_users:manage`; it never refuses a sign-in, so a manager who loses the group stops counting at their next
+  sign-in.
+[[- if .RoleGroups]]
+- `edge-tenant.yml` lists the roles under `roles` and sets `groups: true` on its OIDC clients: the platform then
+  creates each group `[[.Name]]-<role>` and releases the `groups` claim. Keep `roles` equal to `api/acl/roles.yaml`'s
+  roles; `nodekit check` prints a notice when a key is missing.
+[[- else]]
+- The platform schema this kit vendors does not define `roles` or `groups` yet: once the platform supports them, add
+  `roles:` listing every role in `api/acl/roles.yaml` at the top of `edge-tenant.yml` and `groups: true` to each of
+  its `oidc` clients, because without role groups everyone's sign-in through the provider is refused.
+[[- end]]
+[[- end]]
 [[- if .Postgres]]
 - The store is PostgreSQL. The API connects through `DATABASE_URL`, the connection string: a secret, declared in
   `edge-tenant.yml` as the owner-supplied `database_url` and never written anywhere else. Its shape:

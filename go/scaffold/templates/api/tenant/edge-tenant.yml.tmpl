@@ -1,6 +1,10 @@
 # Manifest for the edge platform. Yours to extend; `nodekit check` requires the entries your parts need.
 schema: 1
 name: [[.Name]]
+[[- if .RoleGroups]]
+# One directory group [[.Name]]-<role> per role; a person needs one, and the group [[.Name]], to sign in.
+roles: [ [[- range $i, $r := .Roles]][[if $i]], [[end]][[$r]][[end -]] ]
+[[- end]]
 images:
   api: {repository: [[.ImageRepo]]}
 [[- if .HasUI]]
@@ -8,11 +12,18 @@ images:
 [[- end]]
 secrets:
   internal_api_token: {source: generated, kind: token, length: 48, min_length: 32}
+[[- if and .HasUI .HasSSO]]
+  session_seal_key: {source: generated, kind: token, length: 48, min_length: 32}
+[[- end]]
 [[- if .Postgres]]
   # The connection string of this service's database and role, which the platform owner creates on the server.
   database_url: {source: owner, type: string}
   # The PEM certificate of the CA that signed the server's; a public certificate, carried as a secret file.
   database_ca: {source: owner, type: string}
+[[- end]]
+[[- if gt (len .AuthModes) 1]]
+settings:
+  auth_mode: {type: string, enum: [ [[- range $i, $m := .AuthModes]][[if $i]], [[end]][[$m]][[end -]] ], default: [[.DefaultAuthMode]]}
 [[- end]]
 [[- if or .HasUI .HasMCP]]
 routes:
@@ -31,17 +42,39 @@ routes:
     rate_limits:
       - {name: mcp}
 [[- end]]
+[[- if and .HasSSO (or .HasUI .HasMCP)]]
+oidc:
+[[- if .HasUI]]
+  - {client: web, route: ui, redirect_path: /auth/callback[[if .RoleGroups]], groups: true[[end]]}
+[[- end]]
+[[- if .HasMCP]]
+  - {client: mcp, name: mcp, route: mcp, scopes: [ [[- .Name -]] ][[if .RoleGroups]], groups: true[[end]]}
+[[- end]]
+[[- end]]
 services:
   api:
     image: api
     env:
       INTERNAL_API_TOKEN: "${secret.internal_api_token}"
+[[- if .HasSSO]]
+      OIDC_ISSUER: "${platform.sso_issuer}"
+[[- if gt (len .AuthModes) 1]]
+      AUTH_MODE: "${setting.auth_mode}"
+[[- end]]
+[[- if .HasMCP]]
+      MCP_OAUTH_ISSUER: "${platform.sso_issuer}"
+      MCP_OAUTH_RESOURCE: "${route.mcp.origin}/mcp"
+[[- end]]
+[[- end]]
 [[- if .Postgres]]
       DATABASE_URL: "${secret.database_url}"
     files:
       - {path: [[.DatabaseCAPath]], secret: database_ca, uid: 10001, mode: "0444"}
 [[- else]]
     volumes: {data: /data}
+[[- end]]
+[[- if .HasSSO]]
+    needs_sso_issuer: true
 [[- end]]
     mem_limit: 96m
 [[- if .HasUI]]
@@ -51,7 +84,19 @@ services:
       INTERNAL_API_TOKEN: "${secret.internal_api_token}"
       API_BASE_URL: "http://${service.api.host}:8080"
       ORIGIN: "${route.ui.origin}"
+[[- if .HasSSO]]
+      OIDC_ISSUER: "${platform.sso_issuer}"
+      OIDC_CLIENT_ID: "${oidc.web.id}"
+      OIDC_CLIENT_SECRET: "${oidc.web.secret}"
+      SESSION_SEAL_KEY: "${secret.session_seal_key}"
+[[- if gt (len .AuthModes) 1]]
+      AUTH_MODE: "${setting.auth_mode}"
+[[- end]]
+[[- end]]
     depends_on: [api]
+[[- if .HasSSO]]
+    needs_sso_issuer: true
+[[- end]]
     mem_limit: 128m
     healthcheck: {http: {port: [[.UIPort]], path: /healthz, runtime: node}}
 [[- end]]

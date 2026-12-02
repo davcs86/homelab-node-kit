@@ -19,12 +19,24 @@ import (
 )
 
 //go:embed edgeschema/tenant-manifest.schema.json
-var manifestSchemaJSON []byte
+var vendoredSchemaJSON []byte
 
 const manifestSchemaURL = "tenant-manifest.schema.json"
 
-var manifestSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
-	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(manifestSchemaJSON))
+// edgeSchema is the platform schema generated manifests follow: the vendored copy, which only tests replace.
+var edgeSchema = struct {
+	sync.Mutex
+	json     []byte
+	compiled *jsonschema.Schema
+}{json: vendoredSchemaJSON}
+
+func manifestSchema() (*jsonschema.Schema, error) {
+	edgeSchema.Lock()
+	defer edgeSchema.Unlock()
+	if edgeSchema.compiled != nil {
+		return edgeSchema.compiled, nil
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(edgeSchema.json))
 	if err != nil {
 		return nil, err
 	}
@@ -32,8 +44,36 @@ var manifestSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	if err := c.AddResource(manifestSchemaURL, doc); err != nil {
 		return nil, err
 	}
-	return c.Compile(manifestSchemaURL)
-})
+	edgeSchema.compiled, err = c.Compile(manifestSchemaURL)
+	return edgeSchema.compiled, err
+}
+
+// schemaHasRoleGroups reports whether the platform schema defines top-level roles and groups on both kinds of
+// OIDC client: the keys that make the platform create <tenant>-<role> groups and release the groups claim.
+func schemaHasRoleGroups() bool {
+	edgeSchema.Lock()
+	b := edgeSchema.json
+	edgeSchema.Unlock()
+	var s struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Defs       struct {
+			OIDCClient struct {
+				OneOf []struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+				} `json:"oneOf"`
+			} `json:"oidc_client"`
+		} `json:"$defs"`
+	}
+	if json.Unmarshal(b, &s) != nil || s.Properties["roles"] == nil || len(s.Defs.OIDCClient.OneOf) == 0 {
+		return false
+	}
+	for _, kind := range s.Defs.OIDCClient.OneOf {
+		if kind.Properties["groups"] == nil {
+			return false
+		}
+	}
+	return true
+}
 
 // ValidateManifest checks a manifest against the edge platform's schema, vendored in edgeschema/.
 func ValidateManifest(manifest []byte) error {

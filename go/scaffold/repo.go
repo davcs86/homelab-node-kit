@@ -179,6 +179,9 @@ func Check(dir string) ([]string, error) {
 		return nil, err
 	}
 	problems = append(problems, manifest...)
+	if roles, err := roleNames(dir); err == nil {
+		problems = append(problems, cfg.roleProblems(roles)...)
+	}
 	problems = append(problems, uiPinProblems(dir, cfg)...)
 	if v, err := requiredKit(dir); err != nil {
 		problems = append(problems, "go.mod: "+err.Error())

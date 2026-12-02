@@ -8,6 +8,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -54,13 +55,15 @@ type ACL struct {
 // The values this kit version generates. Known values that are not available yet are refused by name.
 var (
 	AvailableStores          = []string{"sqlite", "postgres"}
-	AvailableIdentitySources = []string{"local"}
+	AvailableIdentitySources = []string{"local", "sso"}
 
 	plannedParts   []string
 	plannedStores  []string
-	plannedSources = []string{"ldap", "sso"}
-	serviceAuths   = []string{"token"}
-	exposures      = []string{"private", "public"}
+	plannedSources = []string{"ldap"}
+	// directorySources take roles from directory groups <tenant>-<role>, so a role must be a valid group name.
+	directorySources = []string{"sso", "ldap"}
+	serviceAuths     = []string{"token"}
+	exposures        = []string{"private", "public"}
 	// ExternalAccountChoices are identity.ProvisionAccounts and identity.ExistingAccounts; a test holds them equal.
 	ExternalAccountChoices = []string{"provision", "existing"}
 	tenantName             = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
@@ -71,7 +74,7 @@ var (
 	modulePattern     = regexp.MustCompile(`^[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$`)
 )
 
-// maxTenantLength is the edge manifest's limit on a tenant name.
+// maxTenantLength is the edge manifest's limit on a tenant name, and on a role name (its role pattern is tenantName).
 const maxTenantLength = 32
 
 const notAvailable = "is not available in this kit version"
@@ -159,4 +162,27 @@ func choices(kind string, values, available, planned []string) []error {
 // AvailableParts returns the parts this kit version can generate, sorted.
 func AvailableParts() []string {
 	return slices.Sorted(maps.Keys(parts))
+}
+
+// hasSource reports whether nodekit.yaml lists the identity source.
+func (c Config) hasSource(source string) bool { return slices.Contains(c.Identity, source) }
+
+// roleProblems names each role the edge platform would refuse as a directory group when a directory source is
+// configured: the platform's role pattern is the tenant-name pattern, at most 32 characters.
+func (c Config) roleProblems(roles []string) []string {
+	var sources []string
+	for _, s := range c.Identity {
+		if slices.Contains(directorySources, s) {
+			sources = append(sources, s)
+		}
+	}
+	var out []string
+	for _, r := range roles {
+		if len(sources) > 0 && (!tenantName.MatchString(r) || len(r) > maxTenantLength) {
+			out = append(out, fmt.Sprintf("%s: role %q cannot be the directory group %s-%s: with %s among identity, a "+
+				"role must match %s and be at most %d characters (no _ or .)", RolesFile, r, c.Name, r,
+				strings.Join(sources, " and "), tenantName, maxTenantLength))
+		}
+	}
+	return out
 }
