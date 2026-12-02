@@ -705,3 +705,40 @@ func TestHolderInNoRoleGroupLosesRecordedRoles(t *testing.T) {
 		t.Fatalf("%d recorded roles left, %v", n, err)
 	}
 }
+
+// TestAnAbsentGroupsClaimIsUnknown: a token granted groups but carrying no groups claim (or null) is refused and
+// changes no recorded role; a present claim, even empty, decides, and an empty one clears them.
+func TestAnAbsentGroupsClaimIsUnknown(t *testing.T) {
+	e := oauthEnv(t)
+	var id string
+	if err := e.db.Reader().QueryRow(`SELECT user_id FROM identities WHERE subject = $1`, subject).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Writer().Exec(`INSERT INTO directory_roles (user_id, role) VALUES ($1, 'reader')`, id); err != nil {
+		t.Fatal(err)
+	}
+	recorded := func() int {
+		var n int
+		if err := e.db.Reader().QueryRow(`SELECT count(*) FROM directory_roles WHERE user_id = $1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for name, edit := range map[string]func(_, c map[string]any){
+		"absent": func(_, c map[string]any) { delete(c, "groups") },
+		"null":   func(_, c map[string]any) { c["groups"] = json.RawMessage("null") },
+	} {
+		if r := e.listReports(t, e.issuer.token(subject, edit)); r.status != http.StatusForbidden {
+			t.Fatalf("%s: status %d, want 403", name, r.status)
+		}
+		if n := recorded(); n != 1 {
+			t.Fatalf("%s: %d recorded roles, want the 1 from before", name, n)
+		}
+	}
+	if r := e.listReports(t, e.issuer.token(subject, func(_, c map[string]any) { c["groups"] = []string{} })); r.status != http.StatusForbidden {
+		t.Fatalf("an empty claim: status %d, want 403", r.status)
+	}
+	if n := recorded(); n != 0 {
+		t.Fatalf("an empty claim left %d recorded roles", n)
+	}
+}

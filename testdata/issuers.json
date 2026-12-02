@@ -1,0 +1,90 @@
+{
+  "description": "Issuer URLs and whether the kit accepts them: https, or plain http only on a loopback host written as localhost, 127.x.y.z or [::1]. Decided on the string as written; where URL parsers would normalise (case, short or octal IPv4, mapped or long IPv6, a trailing dot) the stricter verdict holds. Read by go/mcp (MCP_OAUTH_ISSUER) and @hom3lab/node-kit-server (OIDC_ISSUER) tests.",
+  "accepted": [
+    "https://sso.example.test",
+    "https://sso.example.test/realm",
+    "https://sso.example.test:8443",
+    "http://localhost:13001",
+    "http://127.0.0.1:13001",
+    "http://127.10.0.1",
+    "http://[::1]:13001"
+  ],
+  "refused": [
+    {
+      "case": "empty",
+      "issuer": ""
+    },
+    {
+      "case": "http on a public host",
+      "issuer": "http://sso.example.test"
+    },
+    {
+      "case": "a host that only starts like loopback",
+      "issuer": "http://127.0.0.1.nip.io"
+    },
+    {
+      "case": "upper-case http scheme",
+      "issuer": "HTTP://localhost:13001"
+    },
+    {
+      "case": "upper-case https scheme",
+      "issuer": "HTTPS://sso.example.test"
+    },
+    {
+      "case": "upper-case loopback name",
+      "issuer": "http://LOCALHOST:13001"
+    },
+    {
+      "case": "short IPv4",
+      "issuer": "http://127.1"
+    },
+    {
+      "case": "octal-looking IPv4",
+      "issuer": "http://127.000.0.1"
+    },
+    {
+      "case": "IPv4 octet over 255",
+      "issuer": "http://127.256.0.1"
+    },
+    {
+      "case": "IPv4-mapped IPv6 loopback",
+      "issuer": "http://[::ffff:127.0.0.1]"
+    },
+    {
+      "case": "long-form IPv6 loopback",
+      "issuer": "http://[0:0:0:0:0:0:0:1]"
+    },
+    {
+      "case": "trailing dot",
+      "issuer": "http://localhost.:13001"
+    },
+    {
+      "case": "trailing slash",
+      "issuer": "https://sso.example.test/"
+    },
+    {
+      "case": "query",
+      "issuer": "https://sso.example.test?x=1"
+    },
+    {
+      "case": "fragment",
+      "issuer": "https://sso.example.test#f"
+    },
+    {
+      "case": "userinfo",
+      "issuer": "https://user@sso.example.test"
+    },
+    {
+      "case": "an @ in the path",
+      "issuer": "https://sso.example.test/a@b"
+    },
+    {
+      "case": "another scheme",
+      "issuer": "ftp://sso.example.test"
+    },
+    {
+      "case": "no host",
+      "issuer": "https://"
+    }
+  ]
+}

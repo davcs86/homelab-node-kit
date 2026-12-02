@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -152,20 +153,18 @@ func NewOAuthVerifier(cfg OAuthConfig) (*OAuthVerifier, error) {
 	}, nil
 }
 
-// checkIssuer allows plain http only on a loopback host, as the UI's relying party does: a test's stub provider.
+// loopbackHTTP is plain http to a loopback host as written: the same rule as @hom3lab/node-kit-server's, and
+// testdata/issuers.json holds both to it.
+var loopbackHTTP = regexp.MustCompile(`^http://(localhost|127(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|\[::1\])(:[0-9]{1,5})?(/|$)`)
+
 func checkIssuer(raw string) error {
 	u, err := url.Parse(raw)
-	if raw == "" || err != nil || !(u.Scheme == "https" || u.Scheme == "http" && loopback(u.Hostname())) || u.Host == "" ||
-		u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(raw, "/") || strings.Contains(raw, "?") ||
-		strings.Contains(raw, "#") {
-		return errors.New("config: MCP_OAUTH_ISSUER must be an https URL with no trailing slash, query or fragment")
+	if err != nil || !(strings.HasPrefix(raw, "https://") || loopbackHTTP.MatchString(raw)) || u.Host == "" ||
+		u.User != nil || strings.HasSuffix(raw, "/") || strings.ContainsAny(raw, "?#@") {
+		return errors.New("config: MCP_OAUTH_ISSUER must be an https URL, or plain http to localhost, 127.x.y.z or [::1], " +
+			"with no user, trailing slash, query or fragment")
 	}
 	return nil
-}
-
-func loopback(host string) bool {
-	ip := net.ParseIP(host)
-	return host == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 func checkResource(raw string) error {
@@ -241,6 +240,10 @@ func (v *OAuthVerifier) Authenticate(ctx context.Context, h http.Header) (princi
 			return principal.Principal{}, false, err
 		}
 		info, groups = &got, got.groups
+	}
+	// No groups claim is "unknown", not "none": refused, and no recorded role changes.
+	if groups == nil {
+		return principal.Principal{}, false, ErrInsufficientScope
 	}
 	userID, username, err := v.account(ctx, c, groups, info, openID, token)
 	if err != nil {
@@ -354,11 +357,11 @@ func (v *OAuthVerifier) verify(ctx context.Context, token string) (claims, error
 	if c.sub == "" || !ok {
 		return claims{}, errInvalidToken
 	}
-	if raw, ok := body["groups"]; ok {
+	if raw, ok := body["groups"]; ok && string(raw) != "null" {
 		if json.Unmarshal(raw, &c.groups) != nil {
 			return claims{}, errInvalidToken
 		}
-		c.hasGroups = true
+		c.groups, c.hasGroups = append([]string{}, c.groups...), true
 	}
 	return c, nil
 }

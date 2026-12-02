@@ -76,24 +76,25 @@ export function same(a: string, b: string): boolean {
 	return x.length === y.length && timingSafeEqual(x, y);
 }
 
-const isLoopback = (host: string) =>
-	host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+// Plain http to a loopback host as written: the same rule as go/mcp's; testdata/issuers.json holds both to it.
+const LOOPBACK_HTTP =
+	/^http:\/\/(localhost|127(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|\[::1\])(:[0-9]{1,5})?(\/|$)/;
 
-/** Refuses an issuer that is not https (or http on loopback), or that has a path ending in /, a query or a fragment. */
+/** Refuses an issuer that is not https (or plain http to loopback), or has a user, trailing slash, query or fragment. */
 export function checkIssuer(issuer: string): void {
 	if (!URL.canParse(issuer)) throw new Error('OIDC_ISSUER is not a URL');
 	const u = new URL(issuer);
-	const scheme = u.protocol === 'https:' || (u.protocol === 'http:' && isLoopback(u.hostname));
 	if (
-		!scheme ||
+		!(issuer.startsWith('https://') || LOOPBACK_HTTP.test(issuer)) ||
+		!u.host ||
 		u.username ||
 		u.password ||
-		u.search ||
-		u.hash ||
 		issuer.endsWith('/') ||
-		/[?#]/.test(issuer)
+		/[?#@]/.test(issuer)
 	) {
-		throw new Error('OIDC_ISSUER must be https with no trailing slash, query or fragment');
+		throw new Error(
+			'OIDC_ISSUER must be https, or plain http to localhost, 127.x.y.z or [::1], with no user, trailing slash, query or fragment'
+		);
 	}
 }
 
