@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"connectrpc.com/connect"[[if .ACL.ResourceGrants]]
 	"[[.KitModule]]/rpc"[[end]]
@@ -17,13 +18,14 @@ import (
 
 // Service implements apiv1connect.[[.Service]]Handler.
 type Service struct {
-	db *kitstore.DB
+	db  *kitstore.DB
+	log *slog.Logger
 }
 
 var _ apiv1connect.[[.Service]]Handler = (*Service)(nil)
 
-// New returns the service over db.
-func New(db *kitstore.DB) *Service { return &Service{db: db} }
+// New returns the service over db; log receives the causes of internal errors.
+func New(db *kitstore.DB, log *slog.Logger) *Service { return &Service{db: db, log: log} }
 
 func (s *Service) GetStatus(context.Context, *connect.Request[apiv1.GetStatusRequest]) (*connect.Response[apiv1.GetStatusResponse], error) {
 	return connect.NewResponse(&apiv1.GetStatusResponse{Ok: true}), nil
@@ -32,7 +34,7 @@ func (s *Service) GetStatus(context.Context, *connect.Request[apiv1.GetStatusReq
 func (s *Service) CreateItem(ctx context.Context, req *connect.Request[apiv1.CreateItemRequest]) (*connect.Response[apiv1.CreateItemResponse], error) {
 	it, err := store.CreateItem(ctx, s.db, req.Msg.GetTitle())
 	if err != nil {
-		return nil, internal()
+		return nil, s.internal(ctx, "create item", err)
 	}
 	return connect.NewResponse(&apiv1.CreateItemResponse{Item: &apiv1.Item{Id: it.ID, Title: it.Title}}), nil
 }
@@ -45,7 +47,7 @@ func (s *Service) ListItems(ctx context.Context, _ *connect.Request[apiv1.ListIt
 	items, err := store.ListItems(ctx, s.db)
 [[- end]]
 	if err != nil {
-		return nil, internal()
+		return nil, s.internal(ctx, "list items", err)
 	}
 	res := &apiv1.ListItemsResponse{}
 	for _, it := range items {
@@ -54,7 +56,9 @@ func (s *Service) ListItems(ctx context.Context, _ *connect.Request[apiv1.ListIt
 	return connect.NewResponse(res), nil
 }
 
-// internal hides a store error from the caller; it may name a table or a file.
-func internal() error {
+// internal logs the cause and returns an opaque error: the cause may name a table or a file.
+// Never log request content here.
+func (s *Service) internal(ctx context.Context, op string, cause error) error {
+	s.log.ErrorContext(ctx, "service: "+op+" failed", slog.String("error", cause.Error()))
 	return connect.NewError(connect.CodeInternal, errors.New("internal error"))
 }

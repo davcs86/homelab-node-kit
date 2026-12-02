@@ -1,11 +1,14 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +32,25 @@ type env struct {
 	db       *kitstore.DB
 	sessions *session.Manager
 	client   apiv1connect.[[.Service]]Client
+	log      *syncBuffer
+}
+
+// syncBuffer collects the service's log lines; the server writes them on its own goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 // newEnv serves the service behind the kit's real chain over a fresh, migrated database.
@@ -57,11 +79,12 @@ func newEnv(t *testing.T) env {
 	}
 	chain := rpc.NewHandler(apiv1.Methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles),
 		rpc.WithLogger(slog.New(slog.NewJSONHandler(io.Discard, nil))))
+	logs := &syncBuffer{}
 	mux := http.NewServeMux()
-	mux.Handle(apiv1connect.New[[.Service]]Handler(service.New(db), chain))
+	mux.Handle(apiv1connect.New[[.Service]]Handler(service.New(db, slog.New(slog.NewJSONHandler(logs, nil))), chain))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return env{db: db, sessions: sessions, client: apiv1connect.New[[.Service]]Client(srv.Client(), srv.URL)}
+	return env{db: db, sessions: sessions, client: apiv1connect.New[[.Service]]Client(srv.Client(), srv.URL), log: logs}
 }
 
 // signIn creates a user holding roles and returns a session token for them.
@@ -119,6 +142,28 @@ func TestEmptyTitleIsInvalid(t *testing.T) {
 	_, err := e.client.CreateItem(context.Background(), as(token, &apiv1.CreateItemRequest{}))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("err %v, want invalid_argument", err)
+	}
+}
+
+func TestStoreFailureIsLoggedNotLeaked(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signIn(t, "tester", "admin")
+	if _, err := e.db.Writer().Exec(`DROP TABLE items`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.client.CreateItem(context.Background(), as(token, &apiv1.CreateItemRequest{Title: "a private title"}))
+	if connect.CodeOf(err) != connect.CodeInternal {
+		t.Fatalf("err %v, want internal", err)
+	}
+	if strings.Contains(err.Error(), "items") {
+		t.Fatalf("the client sees the store error: %v", err)
+	}
+	logged := e.log.String()
+	if !strings.Contains(logged, "no such table") {
+		t.Fatalf("the store error is not logged; log:\n%s", logged)
+	}
+	if strings.Contains(logged, "a private title") {
+		t.Fatalf("the log carries request content:\n%s", logged)
 	}
 }
 

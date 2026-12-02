@@ -115,22 +115,40 @@ func manifestProblems(dir string, cfg Config) ([]string, error) {
 	}
 	var problems []string
 	for _, part := range cfg.Parts {
-		snippet, err := partManifest(cfg, part)
+		lacking, _, err := lacks(cfg, part, have)
 		if err != nil {
 			return nil, err
 		}
-		if snippet == nil {
-			continue
-		}
-		var want any
-		if err := yaml.Unmarshal(snippet, &want); err != nil {
-			return nil, fmt.Errorf("scaffold: part %s's manifest entries: %w", part, err)
-		}
-		for _, m := range missing(want, have, "") {
+		for _, m := range lacking {
 			problems = append(problems, fmt.Sprintf("%s: part %s needs %s", ManifestFile, part, m))
 		}
 	}
 	return problems, nil
+}
+
+// partProblems returns the entries part needs that edge-tenant.yml lacks, and the part's whole snippet.
+func partProblems(dir string, cfg Config, part string) ([]string, []byte, error) {
+	b, err := os.ReadFile(filepath.Join(dir, ManifestFile))
+	if err != nil {
+		return nil, nil, fmt.Errorf("scaffold: %w", err)
+	}
+	var have any
+	if err := yaml.Unmarshal(b, &have); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", ManifestFile, err)
+	}
+	return lacks(cfg, part, have)
+}
+
+func lacks(cfg Config, part string, have any) ([]string, []byte, error) {
+	snippet, err := partManifest(cfg, part)
+	if err != nil || len(bytes.TrimSpace(snippet)) == 0 {
+		return nil, nil, err
+	}
+	var want any
+	if err := yaml.Unmarshal(snippet, &want); err != nil {
+		return nil, nil, fmt.Errorf("scaffold: part %s's manifest entries: %w", part, err)
+	}
+	return missing(want, have, ""), snippet, nil
 }
 
 // missing describes what of want is not in have: a map needs each of want's keys, a list needs an

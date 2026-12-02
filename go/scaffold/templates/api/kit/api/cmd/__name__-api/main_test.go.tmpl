@@ -134,8 +134,8 @@ func TestServeRefusesAShortInternalToken(t *testing.T) {
 		return map[string]string{"DATA_DIR": t.TempDir(), "INTERNAL_API_TOKEN": "short"}[k]
 	}
 	err := run(context.Background(), []string{"serve"}, getenv, nil, io.Discard, io.Discard)
-	if err == nil || strings.Contains(err.Error(), "short") {
-		t.Fatalf("err %v: want a refusal that does not echo the token", err)
+	if err == nil || !strings.Contains(err.Error(), "INTERNAL_API_TOKEN") || strings.Contains(err.Error(), "short") {
+		t.Fatalf("err %v: want a refusal naming INTERNAL_API_TOKEN that does not echo the token", err)
 	}
 }
 

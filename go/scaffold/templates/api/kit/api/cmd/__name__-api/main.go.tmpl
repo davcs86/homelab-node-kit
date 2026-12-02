@@ -109,7 +109,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 func newHandler(db *store.DB, roles acl.RoleSet, internalToken string, log *slog.Logger) (http.Handler, error) {
 	internal, err := rpc.InternalTokenAuthenticator(internalToken)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("config: INTERNAL_API_TOKEN: %w", err)
 	}
 	sessions, err := session.NewManager(db, internal, sessionTTL)
 	if err != nil {
@@ -117,7 +117,7 @@ func newHandler(db *store.DB, roles acl.RoleSet, internalToken string, log *slog
 	}
 	chain := rpc.NewHandler(apiv1.Methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles), rpc.WithLogger(log))
 	mux := http.NewServeMux()
-	mux.Handle(apiv1connect.New[[.Service]]Handler(service.New(db), chain))
+	mux.Handle(apiv1connect.New[[.Service]]Handler(service.New(db, log), chain))
 	mux.Handle("GET /healthz", health.Handler(db.Check()))
 	return mux, nil
 }

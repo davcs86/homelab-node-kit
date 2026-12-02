@@ -48,7 +48,8 @@ unless `module` is given) and `image.registry` (for example `ghcr.io/<owner>`; t
 `nodekit: generated, do not edit` belong to the kit; `nodekit.sum` records them, and `add` and `upgrade` refuse to
 run when one was edited. Every other file, including `edge-tenant.yml` and `AGENTS.md`, is written once and never touched again; the kit's
 rules for agents live in the kit-owned `.agents/nodekit.md`. `add` prints the manifest entries a new part needs, and
-`check` fails until `edge-tenant.yml` holds the entries of every configured part.
+`check` fails until `edge-tenant.yml` holds the entries of every configured part. Signing in arrives with the UI
+part; until then a generated API admits its internal service, sessions created in tests and the admin CLI.
 
 ## Code generation
 

@@ -54,14 +54,23 @@ func setup(m *testing.M) (int, error) {
 			return 0, fmt.Errorf("the scaffold tests need %s on PATH", tool)
 		}
 	}
-	for _, p := range testParts {
+	RegisterPart(versionedPart, Part{Files: func(cfg Config) ([]File, error) {
+		if cfg.Kit == "v0.0.0" {
+			return nil, nil
+		}
+		return []File{{Path: "versioned/new.yaml", Owner: Kit, Data: []byte("since: " + cfg.Kit + "\n")}}, nil
+	}})
+	for _, p := range testParts[:2] {
 		RegisterPart(p, testPart(p))
 	}
 	return m.Run(), nil
 }
 
-// testParts are registered by the tests only, to exercise add.
-var testParts = []string{"testpart", "otherpart"}
+// testParts are registered by the tests only, to exercise add and upgrade. versionedPart writes a kit
+// file only from kit v0.0.1 on, as a new kit version that brings a new kit-owned path.
+var testParts = []string{"testpart", "otherpart", versionedPart}
+
+const versionedPart = "versionedpart"
 
 func testPart(name string) Part {
 	return Part{
@@ -521,6 +530,31 @@ func TestNoOwnerLiteral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	importLine := regexp.MustCompile(`^\s*(?:import\s+)?(?:\w+\s+)?"` + regexp.QuoteMeta(KitModule) + `(?:/[\w./-]+)?"$`)
+	sources, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := filepath.Glob(filepath.Join("..", "cmd", "nodekit", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range append(sources, cmd...) {
+		if strings.HasSuffix(p, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			if !strings.Contains(line, kitOwner) || importLine.MatchString(line) ||
+				line == `const codegenRepository = "`+codegenRepository+`"` {
+				continue
+			}
+			t.Errorf("%s:%d names %s: %s", p, i+1, kitOwner, line)
+		}
+	}
 	configs := coveringSet(t)
 	for name, dir := range generatedRepos(t) {
 		cfg, err := ParseConfig(configs[name])
@@ -547,6 +581,66 @@ func TestNoOwnerLiteral(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestAddRefusesTenantFileAtNewKitPath(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	if err := os.MkdirAll(filepath.Join(dir, "testpart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mine := filepath.Join("testpart", "wiring.yaml")
+	if err := os.WriteFile(filepath.Join(dir, mine), []byte("mine: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	err := Add(context.Background(), dir, "testpart", io.Discard)
+	if err == nil || !strings.Contains(err.Error(), mine) {
+		t.Fatalf("err %v, want one naming %s", err, mine)
+	}
+	if d := diffTrees(before, snapshot(t, dir)); len(d) > 0 {
+		t.Fatalf("a refused add changed files:\n%s", strings.Join(d, "\n"))
+	}
+}
+
+func TestUpgradeRefusesTenantFileAtNewKitPath(t *testing.T) {
+	dir := newRepo(t, strings.Replace(baseConfig, "parts: [api]", "parts: [api, "+versionedPart+"]", 1))
+	if err := os.MkdirAll(filepath.Join(dir, "versioned"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mine := filepath.Join("versioned", "new.yaml")
+	if err := os.WriteFile(filepath.Join(dir, mine), []byte("mine: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	err := Upgrade(context.Background(), dir, "v0.0.1")
+	if err == nil || !strings.Contains(err.Error(), mine) {
+		t.Fatalf("err %v, want one naming %s", err, mine)
+	}
+	if d := diffTrees(before, snapshot(t, dir)); len(d) > 0 {
+		t.Fatalf("a refused upgrade changed files:\n%s", strings.Join(d, "\n"))
+	}
+}
+
+func TestAddPrintsOnlyItsOwnMissingEntries(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	manifest := filepath.Join(dir, ManifestFile)
+	b, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The API part now lacks its backup entry; testpart's entries are already present.
+	b, _, _ = bytes.Cut(b, []byte("backup:"))
+	b = append(b, testPartManifest("testpart")...)
+	if err := os.WriteFile(manifest, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Add(context.Background(), dir, "testpart", &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() > 0 {
+		t.Fatalf("add printed although testpart's entries are present:\n%s", out.String())
 	}
 }
 
@@ -749,6 +843,9 @@ func TestReferencesFollowConfig(t *testing.T) {
 		b, err := goMod(c, "")
 		if err != nil {
 			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "replace") {
+			t.Errorf("go.mod without a kit path has a replace directive:\n%s", b)
 		}
 		if !strings.HasPrefix(string(b), "module "+module+"\n") {
 			t.Errorf("go.mod starts %q, want module %s", strings.SplitN(string(b), "\n", 2)[0], module)

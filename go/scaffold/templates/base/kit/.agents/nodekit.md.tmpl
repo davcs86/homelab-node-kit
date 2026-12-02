@@ -26,6 +26,8 @@
   until they are merged. `scripts/edge-manifest-test.sh` validates the manifest against the platform's schema.
 - After changing a contract, run `go tool nodekit gen` (Docker; `NODEKIT_CODEGEN=local` uses `buf` and plugins on
   `PATH`) and commit `gen/`.
+- Signing in arrives with the UI part; until then the API admits the internal service, sessions created in tests and
+  the admin CLI.
 - No person in code: no username, email or password literal outside tests, and no migration inserts a user. The first
   administrator is created on the running service with `[[.Name]]-api admin create <username> --role admin`, the
   password on stdin.

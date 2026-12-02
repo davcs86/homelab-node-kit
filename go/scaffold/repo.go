@@ -297,12 +297,8 @@ func Add(ctx context.Context, dir, part string, out io.Writer) error {
 	if cfg, err = readConfig(dir); err != nil {
 		return err
 	}
-	problems, err := manifestProblems(dir, cfg)
-	if err != nil || len(problems) == 0 {
-		return err
-	}
-	snippet, err := partManifest(cfg, part)
-	if err != nil {
+	lacking, snippet, err := partProblems(dir, cfg, part)
+	if err != nil || len(lacking) == 0 {
 		return err
 	}
 	_, err = fmt.Fprintf(out, "Merge into %s; nodekit check fails until it holds these entries:\n%s", ManifestFile, snippet)
@@ -358,6 +354,18 @@ func update(ctx context.Context, dir string, edit func(*yaml.Node) error) error 
 	old, err := recorded(dir)
 	if err != nil {
 		return err
+	}
+	var taken []string
+	for _, f := range files {
+		if f.Owner != Kit || f.Path == SumFile || slices.Contains(old, f.Path) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(f.Path))); err == nil {
+			taken = append(taken, filepath.FromSlash(f.Path))
+		}
+	}
+	if len(taken) > 0 {
+		return fmt.Errorf("scaffold: nothing was changed; these files are yours, but the kit now writes them: %s", strings.Join(taken, ", "))
 	}
 	if err := os.WriteFile(filepath.Join(dir, ConfigFile), out.Bytes(), 0o644); err != nil {
 		return err
