@@ -115,6 +115,8 @@ func (g Guard) authenticate(r *http.Request) (principal.Principal, string, error
 			return p, "unavailable", err
 		case errors.Is(err, ErrInsufficientScope):
 			return p, "scope", err
+		case errors.Is(err, ErrNoGroups):
+			return p, "no_groups", err
 		case errors.Is(err, ErrNoAccount):
 			return p, "no_account", err
 		case err != nil:

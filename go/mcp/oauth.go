@@ -59,6 +59,8 @@ var (
 	ErrIssuerUnavailable = errors.New("mcp: the issuer cannot be reached")
 	// ErrNoAccount refuses a valid token whose subject has, and may not be given, no enabled user here.
 	ErrNoAccount = errors.New("mcp: no enabled user has this identity")
+	// ErrNoGroups is ErrNoAccount for a token that carries no groups claim: answered alike, logged apart.
+	ErrNoGroups = fmt.Errorf("%w: the token carries no groups", ErrNoAccount)
 	// ErrUnavailable means a store the check needs failed; it says nothing about the credential.
 	ErrUnavailable = errors.New("mcp: the credential cannot be checked now")
 
@@ -249,7 +251,7 @@ func (v *OAuthVerifier) Authenticate(ctx context.Context, h http.Header) (princi
 	// No groups claim is "unknown", not "none": refused, recording nothing. Not insufficient_scope: the scope was
 	// granted, and that answer would send the client to authorize again in a loop.
 	if groups == nil {
-		return principal.Principal{}, false, ErrNoAccount
+		return principal.Principal{}, false, ErrNoGroups
 	}
 	userID, username, err := v.account(ctx, c, groups, info, openID, token)
 	if err != nil {

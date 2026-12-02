@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/davcs86/homelab-node-kit/go/identity"
+	"github.com/davcs86/homelab-node-kit/go/principal"
+	"github.com/davcs86/homelab-node-kit/go/rpc"
 	"github.com/davcs86/homelab-node-kit/go/useradmin"
 )
 
@@ -736,11 +739,39 @@ func TestAnAbsentGroupsClaimIsUnknown(t *testing.T) {
 		if n := recorded(); n != 1 {
 			t.Fatalf("%s: %d recorded roles, want the 1 from before", name, n)
 		}
+		if err := e.authenticate(e.issuer.token(subject, edit)); !errors.Is(err, ErrNoGroups) || !errors.Is(err, ErrNoAccount) {
+			t.Fatalf("%s: err %v, want ErrNoGroups, answered as ErrNoAccount", name, err)
+		}
 	}
 	if r := e.listReports(t, e.issuer.token(subject, func(_, c map[string]any) { c["groups"] = []string{} })); r.status != http.StatusForbidden {
 		t.Fatalf("an empty claim: status %d, want 403", r.status)
 	}
 	if n := recorded(); n != 0 {
 		t.Fatalf("an empty claim left %d recorded roles", n)
+	}
+}
+
+type refusing struct{ err error }
+
+func (r refusing) Authenticate(context.Context, http.Header) (principal.Principal, bool, error) {
+	return principal.Principal{}, false, r.err
+}
+
+// TestAbsentGroupsAreLoggedApart: a token with no groups claim gets the no-account answer, but its log line names its
+// own reason, so an operator can tell a client that was not granted groups from a person with no account.
+func TestAbsentGroupsAreLoggedApart(t *testing.T) {
+	for want, err := range map[string]error{"no_groups": ErrNoGroups, "no_account": ErrNoAccount} {
+		var logs syncBuffer
+		g := Guard{Authenticators: []rpc.Authenticator{refusing{err}}, Log: slog.New(slog.NewJSONHandler(&logs, nil))}
+		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		req.Header.Set("Authorization", "Bearer x")
+		rec := httptest.NewRecorder()
+		g.Handler(http.NotFoundHandler()).ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "sign in once") {
+			t.Fatalf("%s: status %d, body %q; want the no-account 403", want, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(logs.String(), `"reason":"`+want+`"`) {
+			t.Fatalf("log %q, want reason %s", logs.String(), want)
+		}
 	}
 }
