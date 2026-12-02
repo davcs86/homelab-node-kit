@@ -214,7 +214,8 @@ type Admission struct {
 	Result
 	Roles    []string
 	Accounts ExternalAccounts
-	// Record makes Roles the user's directory roles: set on a sign-in through the provider only.
+	// Record makes Roles the user's directory roles: set on a sign-in through the provider. A created user's are
+	// recorded either way.
 	Record bool
 }
 

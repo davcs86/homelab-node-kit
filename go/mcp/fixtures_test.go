@@ -235,7 +235,7 @@ func (i *stubIssuer) token(sub string, edit func(header, claims map[string]any))
 	header := map[string]any{"alg": "RS256", "typ": "at+jwt", "kid": "k1"}
 	claims := map[string]any{
 		"iss": i.URL(), "aud": resource, "sub": sub, "exp": now + 3600, "iat": now,
-		"scp": []string{tenant, "reports.read"}, "groups": []string{tenant + "-reader"},
+		"scp": []string{tenant, GroupsScope, "reports.read"}, "groups": []string{tenant + "-reader"},
 	}
 	if edit != nil {
 		edit(header, claims)

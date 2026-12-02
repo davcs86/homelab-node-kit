@@ -48,6 +48,9 @@ const (
 	accessTokenMedia = "application/at+jwt"
 )
 
+// GroupsScope must be among a token's scopes: an MCP client has no userinfo, so its groups come in the token only.
+const GroupsScope = "groups"
+
 var (
 	// ErrInsufficientScope refuses a valid token without the required scope or any scope roles.yaml declares.
 	ErrInsufficientScope = errors.New("mcp: the token lacks a required scope")
@@ -173,18 +176,18 @@ func (v *OAuthVerifier) MetadataURL() string {
 	return u.Scheme + "://" + u.Host + metadataPrefix + u.Path
 }
 
-// RequiredScope is the scope every token must carry.
-func (v *OAuthVerifier) RequiredScope() string { return v.cfg.RequiredScope }
+// RequiredScopes are the scopes every token must carry: the tenant's and GroupsScope.
+func (v *OAuthVerifier) RequiredScopes() []string { return []string{v.cfg.RequiredScope, GroupsScope} }
 
 // MetadataHandler serves the protected-resource metadata.
 func (v *OAuthVerifier) MetadataHandler() http.Handler {
-	scopes := []string{v.cfg.RequiredScope}
+	scopes := []string{v.cfg.RequiredScope, GroupsScope}
 	for name, perms := range v.cfg.Roles.Scopes() {
-		if len(perms) > 0 && name != v.cfg.RequiredScope {
+		if len(perms) > 0 && !slices.Contains(scopes[:2], name) {
 			scopes = append(scopes, name)
 		}
 	}
-	slices.Sort(scopes[1:])
+	slices.Sort(scopes[2:])
 	body, _ := json.Marshal(map[string]any{
 		"resource":                 v.cfg.Resource,
 		"authorization_servers":    []string{v.cfg.Issuer},
@@ -208,7 +211,7 @@ func (v *OAuthVerifier) Authenticate(ctx context.Context, h http.Header) (princi
 	if err != nil {
 		return principal.Principal{}, false, err
 	}
-	if !slices.Contains(c.scopes, v.cfg.RequiredScope) {
+	if !slices.Contains(c.scopes, v.cfg.RequiredScope) || !slices.Contains(c.scopes, GroupsScope) {
 		return principal.Principal{}, false, ErrInsufficientScope
 	}
 	var scopes []string
@@ -221,16 +224,18 @@ func (v *OAuthVerifier) Authenticate(ctx context.Context, h http.Header) (princi
 	if len(scopes) == 0 {
 		return principal.Principal{}, false, ErrInsufficientScope
 	}
+	// Userinfo answers only a token granted openid; without it, the token's groups are all there are.
+	openID := slices.Contains(c.scopes, "openid")
 	groups := c.groups
 	var info *cachedInfo
-	if !c.hasGroups {
+	if !c.hasGroups && openID {
 		got, err := v.userInfo(ctx, c.sub, token)
 		if err != nil {
 			return principal.Principal{}, false, err
 		}
 		info, groups = &got, got.groups
 	}
-	userID, username, err := v.account(ctx, c, groups, info, token)
+	userID, username, err := v.account(ctx, c, groups, info, openID, token)
 	if err != nil {
 		return principal.Principal{}, false, err
 	}
@@ -260,15 +265,16 @@ func bearer(h http.Header) (string, bool, error) {
 
 // account returns the enabled user holding (issuer, sub) and its username, through the admission every external
 // source shares (useradmin.Admin.Admit): without one, a user is provisioned only for a person holding a role group,
-// named by preferred_username (the token's, else userinfo's). The token's groups never become recorded roles.
-func (v *OAuthVerifier) account(ctx context.Context, c claims, groups []string, info *cachedInfo, token string) (string, string, error) {
+// named by preferred_username (the token's, else, with openID, userinfo's). Only a user created here has the
+// token's roles recorded; a holder's stay as their last sign-in through the provider left them.
+func (v *OAuthVerifier) account(ctx context.Context, c claims, groups []string, info *cachedInfo, openID bool, token string) (string, string, error) {
 	res := identity.Result{Issuer: v.cfg.Issuer, Subject: c.sub, Username: c.username, Groups: groups}
 	if res.Username == "" && info != nil {
 		res.Username = info.username
 	}
 	adm, err := v.admin.Admit(ctx, res, v.cfg.GroupPrefix, v.cfg.Accounts, false)
 	// The name matters only to a creation, which wrote nothing: userinfo is asked only then.
-	if errors.Is(err, identity.ErrNoUsername) && info == nil {
+	if errors.Is(err, identity.ErrNoUsername) && info == nil && openID {
 		got, ierr := v.userInfo(ctx, c.sub, token)
 		if ierr != nil {
 			return "", "", ierr

@@ -130,7 +130,7 @@ func (g Guard) scopeChallenge() string {
 	if g.OAuth == nil {
 		return g.challenge(`error="insufficient_scope"`)
 	}
-	return g.challenge(`error="insufficient_scope"`, "scope="+strconv.Quote(g.OAuth.RequiredScope()))
+	return g.challenge(`error="insufficient_scope"`, "scope="+strconv.Quote(strings.Join(g.OAuth.RequiredScopes(), " ")))
 }
 
 // challenge is the WWW-Authenticate value; with OAuth it names the protected-resource metadata.
@@ -160,7 +160,7 @@ type Settings struct {
 	AcceptAccessTokens bool   `env:"MCP_ACCEPT_ACCESS_TOKENS"`
 }
 
-// NewGuard accepts OAuth tokens (scope tenant, groups <tenant>-<role>) with sso among sources, plus access
+// NewGuard accepts OAuth tokens (scopes tenant and groups, groups <tenant>-<role>) with sso among sources, plus access
 // tokens only if AcceptAccessTokens; without sso, access tokens only. Errors name the setting, never its value.
 func NewGuard(sources []string, s Settings, accounts identity.ExternalAccounts, db *store.DB, roles acl.RoleSet, tenant string, log *slog.Logger) (Guard, error) {
 	g := Guard{Log: log}

@@ -28,6 +28,15 @@ func oauthEnv(t *testing.T) *env {
 	return e
 }
 
+// viaUserinfo drops the token's groups and asks for openid, the one case in which userinfo may answer.
+func viaUserinfo(_, c map[string]any) {
+	c["groups"], c["scp"] = nil, []string{tenant, GroupsScope, "openid", "reports.read"}
+}
+
+func withOpenID(_, c map[string]any) {
+	c["scp"] = []string{tenant, GroupsScope, "openid", "reports.read"}
+}
+
 func challengeOf(r callResult) string { return r.header.Get("WWW-Authenticate") }
 
 func wantUnauthorized(t *testing.T, r callResult) {
@@ -95,10 +104,11 @@ func TestOAuthTokenChecks(t *testing.T) {
 
 func TestMissingScope403(t *testing.T) {
 	e := oauthEnv(t)
-	want := `Bearer error="insufficient_scope", scope="ref", resource_metadata="https://ref.example/.well-known/oauth-protected-resource/mcp"`
+	want := `Bearer error="insufficient_scope", scope="ref groups", resource_metadata="https://ref.example/.well-known/oauth-protected-resource/mcp"`
 	for name, scp := range map[string][]string{
-		"no required scope":          {"reports.read"},
-		"no scope roles.yaml grants": {tenant, "offline_access"},
+		"no required scope":          {GroupsScope, "reports.read"},
+		"no groups scope":            {tenant, "reports.read"},
+		"no scope roles.yaml grants": {tenant, GroupsScope, "offline_access"},
 	} {
 		r := e.listReports(t, e.issuer.token(subject, func(_, c map[string]any) { c["scp"] = scp }))
 		if r.status != http.StatusForbidden || challengeOf(r) != want {
@@ -107,7 +117,7 @@ func TestMissingScope403(t *testing.T) {
 	}
 	// scope, space-separated, stands in for scp.
 	reportIDs(t, e.listReports(t, e.issuer.token(subject, func(_, c map[string]any) {
-		c["scp"], c["scope"] = nil, tenant+" reports.read"
+		c["scp"], c["scope"] = nil, tenant+" groups reports.read"
 	})))
 }
 
@@ -115,7 +125,7 @@ func TestMissingScope403(t *testing.T) {
 func TestOAuthScopeNarrowsGroups(t *testing.T) {
 	e := oauthEnv(t)
 	tok := e.issuer.token(subject, func(_, c map[string]any) {
-		c["scp"], c["groups"] = []string{tenant, "users.read"}, []string{tenant + "-admin"}
+		c["scp"], c["groups"] = []string{tenant, GroupsScope, "users.read"}, []string{tenant + "-admin"}
 	})
 	if r := e.listReports(t, tok); !r.isError || !strings.HasPrefix(r.text, "permission_denied") {
 		t.Fatalf("got %+v", r)
@@ -193,21 +203,20 @@ func TestIssuerDownWithStaleKeys503(t *testing.T) {
 // TestRemovedGroupDeniedWithinCacheWindow: roles from userinfo are cached for five minutes, no longer.
 func TestRemovedGroupDeniedWithinCacheWindow(t *testing.T) {
 	e := oauthEnv(t)
-	noGroups := func(_, c map[string]any) { c["groups"] = nil }
 	e.issuer.setGroups(subject, tenant+"-reader")
-	reportIDs(t, e.listReports(t, e.issuer.token(subject, noGroups)))
+	reportIDs(t, e.listReports(t, e.issuer.token(subject, viaUserinfo)))
 	if n := e.issuer.count("/userinfo"); n == 0 {
 		t.Fatal("roles were not read from userinfo")
 	}
 	e.issuer.setGroups(subject)
 	e.clock.Advance(4 * time.Minute)
 	before := e.issuer.count("/userinfo")
-	reportIDs(t, e.listReports(t, e.issuer.token(subject, noGroups)))
+	reportIDs(t, e.listReports(t, e.issuer.token(subject, viaUserinfo)))
 	if n := e.issuer.count("/userinfo"); n != before {
 		t.Fatalf("userinfo read again within the cache window: %d, then %d", before, n)
 	}
 	e.clock.Advance(61 * time.Second)
-	if r := e.listReports(t, e.issuer.token(subject, noGroups)); !r.isError || !strings.HasPrefix(r.text, "permission_denied") {
+	if r := e.listReports(t, e.issuer.token(subject, viaUserinfo)); !r.isError || !strings.HasPrefix(r.text, "permission_denied") {
 		t.Fatalf("five minutes after the group was removed: %+v", r)
 	}
 }
@@ -228,7 +237,7 @@ func TestProtectedResourceMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	if m.Resource != resource || !slices.Equal(m.AuthorizationServers, []string{e.issuer.URL()}) ||
-		!slices.Equal(m.ScopesSupported, []string{tenant, "reports.read", "reports.write", "users.manage", "users.read"}) {
+		!slices.Equal(m.ScopesSupported, []string{tenant, GroupsScope, "reports.read", "reports.write", "users.manage", "users.read"}) {
 		t.Fatalf("metadata %+v", m)
 	}
 	// Without credentials, the challenge points at it.
@@ -308,7 +317,6 @@ func TestConcurrentUnknownKidsShareOneFetch(t *testing.T) {
 func TestConcurrentUserinfoSharesOneFetch(t *testing.T) {
 	e := oauthEnv(t)
 	e.issuer.setGroups(subject, tenant+"-reader")
-	noGroups := func(_, c map[string]any) { c["groups"] = nil }
 	if err := e.authenticate(e.issuer.token("someone-else", nil)); !errors.Is(err, ErrNoAccount) {
 		t.Fatalf("priming the keys: %v", err)
 	}
@@ -318,7 +326,7 @@ func TestConcurrentUserinfoSharesOneFetch(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, 10)
 	for i := range errs {
-		wg.Go(func() { errs[i] = e.authenticate(e.issuer.token(subject, noGroups)) })
+		wg.Go(func() { errs[i] = e.authenticate(e.issuer.token(subject, viaUserinfo)) })
 	}
 	e.issuer.waitFor(t, "/userinfo", before+1)
 	time.Sleep(50 * time.Millisecond)
@@ -363,7 +371,7 @@ func TestProvisionOnFirstUse(t *testing.T) {
 	}
 	// preferred_username from userinfo when the token lacks it.
 	e.issuer.setUserinfo("sub-2", "second", 0)
-	reportIDs(t, e.listReports(t, e.issuer.token("sub-2", nil)))
+	reportIDs(t, e.listReports(t, e.issuer.token("sub-2", withOpenID)))
 	if n := userCount(t, e); n != 2 {
 		t.Fatalf("%d users, want 2", n)
 	}
@@ -459,13 +467,12 @@ func TestOtherIssuerNeverProvisions(t *testing.T) {
 // TestUserinfoRefusalIs401AndOutageIs503: a per-token refusal is the token's fault; an issuer failure is not.
 func TestUserinfoRefusalIs401AndOutageIs503(t *testing.T) {
 	e := oauthEnv(t)
-	noGroups := func(_, c map[string]any) { c["groups"] = nil }
 	e.issuer.setUserinfo(subject, "", http.StatusUnauthorized)
-	if r := e.listReports(t, e.issuer.token(subject, noGroups)); r.status != http.StatusUnauthorized {
+	if r := e.listReports(t, e.issuer.token(subject, viaUserinfo)); r.status != http.StatusUnauthorized {
 		t.Fatalf("userinfo 401: status %d, want 401", r.status)
 	}
 	e.issuer.setUserinfo(subject, "", http.StatusBadGateway)
-	if r := e.listReports(t, e.issuer.token(subject, noGroups)); r.status != http.StatusServiceUnavailable {
+	if r := e.listReports(t, e.issuer.token(subject, viaUserinfo)); r.status != http.StatusServiceUnavailable {
 		t.Fatalf("userinfo 502: status %d, want 503", r.status)
 	}
 }
@@ -537,7 +544,7 @@ func TestPanickingUserinfoFetchReleasesTheSubject(t *testing.T) {
 	e := oauthEnv(t)
 	e.issuer.setGroups(subject, tenant+"-reader")
 	v := panickyVerifier(t, e, "/userinfo", nil)
-	tok := e.issuer.token(subject, func(_, c map[string]any) { c["groups"] = nil })
+	tok := e.issuer.token(subject, viaUserinfo)
 	done := make(chan error, 1)
 	go func() { done <- authWith(v, tok) }()
 	select {
@@ -610,7 +617,7 @@ func TestProvisionNeedsARoleGroup(t *testing.T) {
 	}
 	// Groups from userinfo are held to the same rule.
 	e.issuer.setGroups("sub-info", "other-admin")
-	if r := e.listReports(t, e.issuer.token("sub-info", func(_, c map[string]any) { c["groups"], c["preferred_username"] = nil, "info" })); r.status != http.StatusForbidden {
+	if r := e.listReports(t, e.issuer.token("sub-info", func(h, c map[string]any) { viaUserinfo(h, c); c["preferred_username"] = "info" })); r.status != http.StatusForbidden {
 		t.Errorf("userinfo groups: status %d, want 403", r.status)
 	}
 	var identities, roles int
@@ -624,4 +631,27 @@ func TestProvisionNeedsARoleGroup(t *testing.T) {
 	if n := userCount(t, e); n != 1 {
 		t.Fatalf("%d users after a member's first use, want 1", n)
 	}
+}
+
+// TestWithoutOpenIDGroupsComeFromTheTokenOnly: a client without openid (an MCP client at Authelia) cannot use
+// userinfo, so it is never asked; a token without the groups claim holds no role, and a person no user holds yet
+// and whose token names nobody is refused, nothing written.
+func TestWithoutOpenIDGroupsComeFromTheTokenOnly(t *testing.T) {
+	e := oauthEnv(t)
+	e.issuer.setGroups(subject, tenant+"-reader")
+	e.issuer.setUserinfo("sub-new", "newbie", 0)
+	noGroups := func(_, c map[string]any) { c["groups"] = nil }
+	if r := e.listReports(t, e.issuer.token(subject, noGroups)); !r.isError || !strings.HasPrefix(r.text, "permission_denied") {
+		t.Fatalf("a token without groups: %+v", r)
+	}
+	if r := e.listReports(t, e.issuer.token("sub-new", nil)); r.status != http.StatusForbidden {
+		t.Fatalf("an unnamed first use: status %d, want 403", r.status)
+	}
+	if n := e.issuer.count("/userinfo"); n != 0 {
+		t.Fatalf("userinfo asked %d times for tokens without openid", n)
+	}
+	if n := userCount(t, e); n != 1 {
+		t.Fatalf("%d users, want the linked one only", n)
+	}
+	reportIDs(t, e.listReports(t, e.issuer.token("sub-named", named("named"))))
 }

@@ -87,8 +87,11 @@ With `mcp` in `parts`, the API serves a second listener on `:8081` with `/mcp` o
 (`routes.mcp`, `kind: mcp`, a 1 MiB body limit equal to the listener's cap); `:8080` stays unrouted. Its tools are
 the contract's methods marked `mcp_tool` (the sample `ListItems` is one), each a call through the same chain to the
 same service method. Without `sso` among the identity sources the listener accepts personal access tokens only;
-with `sso` (a later kit version) OAuth access tokens from `MCP_OAUTH_ISSUER` for `MCP_OAUTH_RESOURCE`, and personal
-access tokens too only with `MCP_ACCEPT_ACCESS_TOKENS=true`.
+with `sso` OAuth access tokens from `MCP_OAUTH_ISSUER` for `MCP_OAUTH_RESOURCE`, and personal access tokens too only
+with `MCP_ACCEPT_ACCESS_TOKENS=true`. An OAuth token must carry the tenant's scope and `groups`: the
+protected-resource metadata's `scopes_supported` and the `insufficient_scope` challenge name both, so a client that
+discovers its scopes asks for `groups`. Groups come from the access token; userinfo is asked only for a token
+granted `openid`, which an MCP client at the platform's provider never is.
 
 `external_accounts` in `nodekit.yaml` (`provision`, the default, or `existing`) becomes the API's
 `EXTERNAL_ACCOUNTS` default and governs every external identity source (SSO sign-in and OAuth on MCP), through one
@@ -107,7 +110,7 @@ account on first use, and the kit applies no cap or rate limit to that. A tenant
 A user with an external identity gets roles from the issuer's groups only; assigned roles are ignored
 (`acl.UserRoles`). A sign-in through the issuer records the roles its groups map to then, and that user's
 sessions and access tokens read them on every call; an OAuth token on MCP carries its own groups and records
-nothing. `admin link` keeps the user's local password, sessions and access tokens, and changes no row but
+none, except for a user it creates. `admin link` keeps the user's local password, sessions and access tokens, and changes no row but
 `identities`: until the user next signs in through the issuer they hold no role.
 
 ## Code generation
