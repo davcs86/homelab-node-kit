@@ -48,7 +48,15 @@ type Service struct {
 	log         *slog.Logger
 	limit       *limiter
 	now         func() time.Time
+	// floor is the least time a refusal through the directory takes, measured from the start of the sign-in.
+	floor time.Duration
+	// withdraw clears the roles of an account linked to a person outside the tenant; tests slow it down.
+	withdraw func(context.Context, identity.Result) error
 }
+
+// directoryRefusalFloor hides how long a refusal through the directory took to decide, the store's work included;
+// the platform's directory decides in under 200 ms.
+const directoryRefusalFloor = 500 * time.Millisecond
 
 // OIDC configures sign-in through the provider (CreateOIDCSession).
 type OIDC struct {
@@ -117,7 +125,8 @@ func New(db *store.DB, source *local.Source, sessions *session.Manager, roles ac
 		adminOpts = append(adminOpts, useradmin.WithoutLocalSignIn())
 	}
 	s := &Service{db: db, source: source, sessions: sessions, roles: roles, admin: useradmin.New(db, roles, log, adminOpts...), log: log,
-		limit: newLimiter(maxTrackedKeys), now: time.Now}
+		limit: newLimiter(maxTrackedKeys), now: time.Now, floor: directoryRefusalFloor}
+	s.withdraw = func(ctx context.Context, res identity.Result) error { return identity.Withdraw(ctx, s.db, res) }
 	switch authMode {
 	case AuthModeLocal:
 		s.localSignIn = true
@@ -172,6 +181,7 @@ func (s *Service) SignIn(ctx context.Context, req *connect.Request[identityv1.Si
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("password sign-in is not enabled"))
 	}
 	m := req.Msg
+	began := time.Now()
 	keys := []string{"address:" + m.GetClientAddress(), usernameKey(m.GetUsername())}
 	at := s.now()
 	if ok, report := s.limit.acquire(at, keys...); !ok {
@@ -199,7 +209,7 @@ func (s *Service) SignIn(ctx context.Context, req *connect.Request[identityv1.Si
 		s.auditSignIn(ctx, m.GetUsername(), "invalid_credentials")
 		return nil, errSignIn()
 	}
-	return s.signInDirectory(ctx, m, at, keys, s.source != nil)
+	return s.signInDirectory(ctx, m, began, at, keys, s.source != nil)
 }
 
 func (s *Service) signInLocal(ctx context.Context, res identity.Result, at time.Time, keys []string) (*connect.Response[identityv1.SignInResponse], error) {
@@ -222,31 +232,31 @@ func (s *Service) signInLocal(ctx context.Context, res identity.Result, at time.
 // signInDirectory proves the password at the directory, then admits the person as a sign-in through the provider
 // would be: the groups' roles are recorded, and a person with none is refused. localChecked: a local password was
 // checked for this attempt first.
-func (s *Service) signInDirectory(ctx context.Context, m *identityv1.SignInRequest, at time.Time, keys []string, localChecked bool) (*connect.Response[identityv1.SignInResponse], error) {
+func (s *Service) signInDirectory(ctx context.Context, m *identityv1.SignInRequest, began, at time.Time, keys []string, localChecked bool) (*connect.Response[identityv1.SignInResponse], error) {
 	res, err := s.ldap.Source.Authenticate(ctx, m.GetUsername(), m.GetPassword())
 	var outside *ldap.NotInTenantError
 	var down *ldap.UnavailableError
 	switch {
 	case errors.As(err, &outside):
 		// The directory says the person is not in the tenant: an account linked to them loses its roles.
-		_, aerr := identity.Admit(ctx, s.db, identity.Admission{Result: outside.Result, Accounts: identity.ExistingAccounts, Record: true})
-		if aerr != nil && !errors.Is(aerr, identity.ErrNoRole) && !errors.Is(aerr, identity.ErrNotLinked) && !errors.Is(aerr, identity.ErrDisabled) {
-			s.log.ErrorContext(ctx, "sessionsvc: clear the roles of a person outside the tenant failed", slog.String("error", aerr.Error()))
+		if werr := s.withdraw(ctx, outside.Result); werr != nil {
+			s.log.ErrorContext(ctx, "sessionsvc: clear the roles of a person outside the tenant failed", slog.String("error", werr.Error()))
 		}
-		s.auditSignIn(ctx, m.GetUsername(), "not_in_tenant")
-		return nil, errSignIn()
+		return nil, s.refuse(ctx, began, m.GetUsername(), "not_in_tenant")
 	case errors.Is(err, identity.ErrInvalidCredentials):
-		s.auditSignIn(ctx, m.GetUsername(), "invalid_credentials")
-		return nil, errSignIn()
+		return nil, s.refuse(ctx, began, m.GetUsername(), "invalid_credentials")
 	case errors.As(err, &down):
 		// Only an attempt for which no password was checked leaves the failure count.
 		if !localChecked && !down.PasswordChecked {
 			s.limit.release(at, keys...)
 		}
-		s.log.WarnContext(ctx, "sessionsvc: directory unavailable", slog.String("reason", down.Reason), slog.String("class", down.Class()))
 		outcome := "unavailable"
 		if down.Reason == "canceled" {
+			// The client's doing, not an outage.
 			outcome = "canceled"
+			s.log.InfoContext(ctx, "sessionsvc: sign-in canceled")
+		} else {
+			s.log.WarnContext(ctx, "sessionsvc: directory unavailable", slog.String("reason", down.Reason), slog.String("class", down.Class()))
 		}
 		s.auditSignIn(ctx, m.GetUsername(), outcome)
 		return nil, errUnavailable()
@@ -272,6 +282,24 @@ func (s *Service) signInDirectory(ctx context.Context, m *identityv1.SignInReque
 	}
 	s.limit.release(at, keys...)
 	return connect.NewResponse(&identityv1.SignInResponse{SessionToken: token, ExpiresAt: timestamppb.New(expires), User: user}), nil
+}
+
+// refuse answers a sign-in the directory refused, once the floor since began has passed; cut short before then, it
+// answers as a canceled sign-in, whatever was decided.
+func (s *Service) refuse(ctx context.Context, began time.Time, username, outcome string) error {
+	wait := time.NewTimer(s.floor - time.Since(began))
+	defer wait.Stop()
+	select {
+	case <-wait.C:
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
+		s.log.InfoContext(ctx, "sessionsvc: sign-in canceled")
+		s.auditSignIn(ctx, username, "canceled")
+		return errUnavailable()
+	}
+	s.auditSignIn(ctx, username, outcome)
+	return errSignIn()
 }
 
 // errNoRole is every external source's answer to a person proven but holding none of the tenant's role groups.

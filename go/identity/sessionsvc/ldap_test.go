@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,7 @@ const ldapBase = "dc=example,dc=test"
 
 type ldapEnv struct {
 	*env
+	svc     *Service
 	dir     *ldaptest.Server
 	svcDN   string
 	secrets []string // every password the test made; none may reach a log line
@@ -71,6 +73,8 @@ func newLDAPEnv(t *testing.T, authMode string, accounts identity.ExternalAccount
 		t.Fatal(err)
 	}
 	svc.now = e.clock.now
+	svc.floor = 0
+	e.svc = svc
 	chain := rpc.NewHandler(maps.Clone(identityv1.Methods), []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles),
 		rpc.WithLogger(log))
 	mux := http.NewServeMux()
@@ -532,5 +536,95 @@ func TestLDAPNoRoleAnswersAsSingleSignOn(t *testing.T) {
 	_, err := e.signIn("ana", pw, "192.0.2.1")
 	if want := errNoRole(); connect.CodeOf(err) != connect.CodeOf(want) || err.Error() != want.Error() {
 		t.Fatalf("err %v, want %v", err, want)
+	}
+}
+
+// TestDirectoryRefusalsTakeTheFloor: a wrong password, an unknown name and a person outside the tenant are each
+// answered no sooner than the floor after the sign-in began; a success is not held back.
+func TestDirectoryRefusalsTakeTheFloor(t *testing.T) {
+	e := newLDAPEnv(t, AuthModeLocal, "", false)
+	pw := e.person("ana", "ref", "ref-editor")
+	out := e.person("bob", "ref-editor")
+	e.svc.floor = 200 * time.Millisecond
+	for _, c := range []struct{ user, password string }{{"ana", pw + "x"}, {"nobody", pw}, {"bob", out}} {
+		start := time.Now()
+		_, err := e.signIn(c.user, c.password, "192.0.2."+strconv.Itoa(len(c.user)))
+		wantCode(t, err, connect.CodeUnauthenticated)
+		if took := time.Since(start); took < e.svc.floor {
+			t.Fatalf("%s: refused after %v, before the floor", c.user, took)
+		}
+	}
+	start := time.Now()
+	if _, err := e.signIn("ana", pw, "192.0.2.9"); err != nil || time.Since(start) >= e.svc.floor {
+		t.Fatalf("a success: %v after %v", err, time.Since(start))
+	}
+}
+
+// TestADeadlineInsideTheFloorAnswersAlike: a sign-in cut short before the floor gets one answer, whatever the
+// directory decided.
+func TestADeadlineInsideTheFloorAnswersAlike(t *testing.T) {
+	e := newLDAPEnv(t, AuthModeLocal, "", false)
+	pw := e.person("ana", "ref", "ref-editor")
+	out := e.person("bob", "ref-editor")
+	e.svc.floor = time.Second
+	var answers []string
+	for _, c := range []struct{ user, password string }{{"ana", pw + "x"}, {"nobody", pw}, {"bob", out}} {
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		_, err := e.svc.SignIn(ctx, internalReq(&identityv1.SignInRequest{Username: c.user, Password: c.password, ClientAddress: "192.0.2.1"}))
+		cancel()
+		wantCode(t, err, connect.CodeUnavailable)
+		answers = append(answers, err.Error())
+	}
+	if answers[0] != answers[1] || answers[1] != answers[2] {
+		t.Fatalf("answers %q", answers)
+	}
+	if strings.Contains(e.logs.String(), `"level":"WARN"`) {
+		t.Fatalf("a canceled request was logged as a directory outage: %s", e.logs.String())
+	}
+	if a := e.audits(t, "SignIn"); len(a) != 3 || a[0]["outcome"] != "canceled" {
+		t.Fatalf("audits %v", a)
+	}
+}
+
+// TestOutsiderAndUnknownOpenNoWriteTransaction: with nothing linked, neither a person outside the tenant nor an unknown
+// name writes: the store's writer is closed, and nothing fails.
+func TestOutsiderAndUnknownOpenNoWriteTransaction(t *testing.T) {
+	e := newLDAPEnv(t, AuthModeLocal, "", false)
+	if e.db.Reader() == e.db.Writer() {
+		t.Skip("this driver reads and writes through one pool")
+	}
+	out := e.person("bob", "ref-admin")
+	if err := e.db.Writer().Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ user, password string }{{"bob", out}, {"nobody", out}} {
+		_, err := e.signIn(c.user, c.password, "192.0.2.1")
+		wantCode(t, err, connect.CodeUnauthenticated)
+	}
+	if strings.Contains(e.logs.String(), `"level":"ERROR"`) {
+		t.Fatalf("a write was attempted: %s", e.logs.String())
+	}
+}
+
+// TestOutsiderAndUnknownLeaveTogether: the outsider's store work happens inside the floor, so a slow store does not
+// set the two answers apart.
+func TestOutsiderAndUnknownLeaveTogether(t *testing.T) {
+	e := newLDAPEnv(t, AuthModeLocal, "", false)
+	out := e.person("bob", "ref-admin")
+	e.svc.floor = 400 * time.Millisecond
+	withdraw := e.svc.withdraw
+	e.svc.withdraw = func(ctx context.Context, res identity.Result) error {
+		time.Sleep(150 * time.Millisecond)
+		return withdraw(ctx, res)
+	}
+	took := map[string]time.Duration{}
+	for _, user := range []string{"bob", "nobody"} {
+		start := time.Now()
+		_, err := e.signIn(user, out, "192.0.2.1")
+		wantCode(t, err, connect.CodeUnauthenticated)
+		took[user] = time.Since(start)
+	}
+	if d := took["bob"] - took["nobody"]; d > 40*time.Millisecond || d < -40*time.Millisecond {
+		t.Fatalf("outsider %v, unknown %v: they leave apart", took["bob"], took["nobody"])
 	}
 }
