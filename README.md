@@ -13,7 +13,7 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `go/identity/sessionsvc/` | `nodekit.identity.v1.SessionService`, which every tenant's API serves: `SignIn` and `SignOut` for the internal caller (the UI server), `WhoAmI` and `ChangePassword` for any signed-in user; failed sign-ins are limited per client address and per username |
 | `go/identity/adminsvc/` | `nodekit.identity.v1.AdminService` (users and roles, behind `nodekit_users:read` and `nodekit_users:manage`) and `AccessTokenService` (a signed-in user's own tokens); mutations need a session, never a service or an access token, and write one audit line each |
 | `go/useradmin/` | The user-administration operations the admin CLI and `AdminService` share; a disable or role revocation that would leave no enabled user holding `nodekit_users:manage` is refused |
-| `go/admincli/` | The `admin` verbs: `create`, `list`, `disable`, `enable`, `reset-password`, `assign`, `revoke`, `grant`, `ungrant`, `token create`; passwords on stdin only |
+| `go/admincli/` | The `admin` verbs: `create`, `list`, `disable`, `enable`, `reset-password`, `assign`, `revoke`, `grant`, `ungrant`, `token create`, `create-external` and `link` (a user whose roles come from an external issuer's groups); passwords on stdin only |
 | `go/mcp/` | MCP: the RPCs marked `mcp_tool` served over Streamable HTTP (official Go SDK), each call dispatched in process as a Connect call through a chain whose rules hold the tool methods only; the listener's guard (401, 403, 503) with personal access tokens (`PATVerifier`) or OAuth access tokens (`OAuthVerifier`: RS256 `at+jwt`, exact issuer and audience, a required scope, JWKS from the issuer's discovery document, roles from `groups` or userinfo, protected-resource metadata) |
 | `go/store/`, `go/migrate/` | The database as one writer and a read-only pool (SQLite under `store/sqlite/`), and the runner that applies numbered SQL files from independent streams, each with its own version row; `migrate/kit/` is the kit's own stream, run before the tenant's |
 | `go/app/`, `go/config/`, `go/health/` | Entry point (`serve`, `admin`, `migrate`), environment loading, `/healthz` |
@@ -85,6 +85,12 @@ the contract's methods marked `mcp_tool` (the sample `ListItems` is one), each a
 same service method. Without `sso` among the identity sources the listener accepts personal access tokens only;
 with `sso` (a later kit version) OAuth access tokens from `MCP_OAUTH_ISSUER` for `MCP_OAUTH_RESOURCE`, and personal
 access tokens too only with `MCP_ACCEPT_ACCESS_TOKENS=true`.
+
+`external_accounts` in `nodekit.yaml` (`provision`, the default, or `existing`) becomes the API's
+`EXTERNAL_ACCOUNTS` default and governs every external identity source: with `provision`, a person the issuer
+vouches for whose (issuer, subject) no user holds gets a user named by `preferred_username`, with no password and
+roles only from the issuer's groups; a missing name, or one a user already has, is refused. With `existing`, an
+operator creates such users with `admin create-external` or links an existing one with `admin link`.
 
 ## Code generation
 
