@@ -1,0 +1,242 @@
+package mcp
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const subject = "subject-1"
+
+// oauthEnv is an OAuth tenant with one user linked to the stub issuer's subject.
+func oauthEnv(t *testing.T) *env {
+	t.Helper()
+	e := newEnv(t, envOptions{oauth: true})
+	e.ssoUser(t, "sso-reader", subject)
+	return e
+}
+
+func challengeOf(r callResult) string { return r.header.Get("WWW-Authenticate") }
+
+func wantUnauthorized(t *testing.T, r callResult) {
+	t.Helper()
+	want := `Bearer error="invalid_token", resource_metadata="https://ref.example/.well-known/oauth-protected-resource/mcp"`
+	if r.status != http.StatusUnauthorized || challengeOf(r) != want {
+		t.Fatalf("status %d, challenge %q; want 401 with %q", r.status, challengeOf(r), want)
+	}
+}
+
+func TestOAuthTokenListsReports(t *testing.T) {
+	e := oauthEnv(t)
+	if ids := reportIDs(t, e.listReports(t, e.issuer.token(subject, nil))); len(ids) != 3 {
+		t.Fatalf("ids %v", ids)
+	}
+}
+
+func TestWrongIssuer401(t *testing.T) {
+	e := oauthEnv(t)
+	wantUnauthorized(t, e.listReports(t, e.issuer.token(subject, func(_, c map[string]any) { c["iss"] = "https://other.example" })))
+}
+
+func TestExpired401(t *testing.T) {
+	e := oauthEnv(t)
+	now := e.clock.Now().Unix()
+	wantUnauthorized(t, e.listReports(t, e.issuer.token(subject, func(_, c map[string]any) { c["exp"] = now - 61 })))
+	// Within the 60 s skew the token still holds.
+	reportIDs(t, e.listReports(t, e.issuer.token(subject, func(_, c map[string]any) { c["exp"] = now - 30 })))
+}
+
+// TestOAuthTokenChecks: each rule webhooks-mcp enforces refuses its token with 401.
+func TestOAuthTokenChecks(t *testing.T) {
+	e := oauthEnv(t)
+	now := e.clock.Now().Unix()
+	cases := map[string]func(h, c map[string]any){
+		"alg HS256":         func(h, _ map[string]any) { h["alg"] = "HS256" },
+		"typ JWT":           func(h, _ map[string]any) { h["typ"] = "JWT" },
+		"no typ":            func(h, _ map[string]any) { h["typ"] = nil },
+		"no kid":            func(h, _ map[string]any) { h["kid"] = nil },
+		"crit header":       func(h, _ map[string]any) { h["crit"] = []string{"exp"} },
+		"wrong audience":    func(_, c map[string]any) { c["aud"] = "https://other.example/mcp" },
+		"no audience":       func(_, c map[string]any) { c["aud"] = nil },
+		"no exp":            func(_, c map[string]any) { c["exp"] = nil },
+		"exp as a string":   func(_, c map[string]any) { c["exp"] = "9999999999" },
+		"nbf in the future": func(_, c map[string]any) { c["nbf"] = now + 120 },
+		"iat in the future": func(_, c map[string]any) { c["iat"] = now + 120 },
+		"no subject":        func(_, c map[string]any) { c["sub"] = nil },
+		"unknown kid":       func(h, _ map[string]any) { h["kid"] = "nope" },
+	}
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			wantUnauthorized(t, e.listReports(t, e.issuer.token(subject, edit)))
+		})
+	}
+	t.Run("signature", func(t *testing.T) {
+		tok := e.issuer.token(subject, nil)
+		other := e.issuer.token(subject, func(_, c map[string]any) { c["sub"] = "someone-else" })
+		forged := strings.Join(append(strings.Split(other, ".")[:2], strings.Split(tok, ".")[2]), ".")
+		wantUnauthorized(t, e.listReports(t, forged))
+	})
+	t.Run("typ application/at+jwt", func(t *testing.T) {
+		reportIDs(t, e.listReports(t, e.issuer.token(subject, func(h, _ map[string]any) { h["typ"] = "application/at+jwt" })))
+	})
+}
+
+func TestMissingScope403(t *testing.T) {
+	e := oauthEnv(t)
+	want := `Bearer error="insufficient_scope", scope="ref", resource_metadata="https://ref.example/.well-known/oauth-protected-resource/mcp"`
+	for name, scp := range map[string][]string{
+		"no required scope":          {"reports.read"},
+		"no scope roles.yaml grants": {tenant, "offline_access"},
+	} {
+		r := e.listReports(t, e.issuer.token(subject, func(_, c map[string]any) { c["scp"] = scp }))
+		if r.status != http.StatusForbidden || challengeOf(r) != want {
+			t.Errorf("%s: status %d, challenge %q", name, r.status, challengeOf(r))
+		}
+	}
+	// scope, space-separated, stands in for scp.
+	reportIDs(t, e.listReports(t, e.issuer.token(subject, func(_, c map[string]any) {
+		c["scp"], c["scope"] = nil, tenant+" reports.read"
+	})))
+}
+
+// TestOAuthScopeNarrowsGroups: the token's scopes narrow the roles its groups grant.
+func TestOAuthScopeNarrowsGroups(t *testing.T) {
+	e := oauthEnv(t)
+	tok := e.issuer.token(subject, func(_, c map[string]any) {
+		c["scp"], c["groups"] = []string{tenant, "users.read"}, []string{tenant + "-admin"}
+	})
+	if r := e.listReports(t, tok); !r.isError || !strings.HasPrefix(r.text, "permission_denied") {
+		t.Fatalf("got %+v", r)
+	}
+	// Groups of another tenant, or naming no role, grant nothing.
+	tok = e.issuer.token(subject, func(_, c map[string]any) { c["groups"] = []string{"other-reader", tenant + "-nope", "reader"} })
+	if r := e.listReports(t, tok); !r.isError || !strings.HasPrefix(r.text, "permission_denied") {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+// TestUnlinkedSubjectRefused: a valid token whose subject has no enabled user here is refused.
+func TestUnlinkedSubjectRefused(t *testing.T) {
+	e := oauthEnv(t)
+	if r := e.listReports(t, e.issuer.token("subject-unknown", nil)); r.status != http.StatusForbidden {
+		t.Fatalf("status %d, want 403", r.status)
+	}
+	if _, err := e.db.Writer().Exec(`UPDATE users SET disabled = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.listReports(t, e.issuer.token(subject, nil)); r.status != http.StatusForbidden {
+		t.Fatalf("disabled user: status %d, want 403", r.status)
+	}
+}
+
+func TestUnknownKidRefetchesOnce(t *testing.T) {
+	e := oauthEnv(t)
+	reportIDs(t, e.listReports(t, e.issuer.token(subject, nil)))
+	if n := e.issuer.count("/jwks"); n != 1 {
+		t.Fatalf("%d key fetches, want 1", n)
+	}
+	// A key rotated in after the fetch: one refetch once 60 s have passed since the last.
+	e.issuer.addKey("k2")
+	k2 := func(h, _ map[string]any) { h["kid"] = "k2" }
+	wantUnauthorized(t, e.listReports(t, e.issuer.token(subject, k2)))
+	if n := e.issuer.count("/jwks"); n != 1 {
+		t.Fatalf("refetched within 60 s: %d key fetches", n)
+	}
+	e.clock.Advance(61 * time.Second)
+	reportIDs(t, e.listReports(t, e.issuer.token(subject, k2)))
+	if n := e.issuer.count("/jwks"); n != 2 {
+		t.Fatalf("%d key fetches, want 2", n)
+	}
+	// Unknown kids, however many, cause no further fetch within the next 60 s.
+	for range 5 {
+		r := e.listReports(t, e.issuer.token(subject, func(h, _ map[string]any) { h["kid"] = "k3" }))
+		if r.status != http.StatusUnauthorized {
+			t.Fatalf("status %d", r.status)
+		}
+	}
+	if n := e.issuer.count("/jwks"); n != 2 {
+		t.Fatalf("%d key fetches, want 2", n)
+	}
+}
+
+func TestIssuerDownWithStaleKeys503(t *testing.T) {
+	e := oauthEnv(t)
+	reportIDs(t, e.listReports(t, e.issuer.token(subject, nil)))
+	e.issuer.setDown(true)
+	// Keys fetched within the hour keep working while the issuer is down.
+	e.clock.Advance(59 * time.Minute)
+	reportIDs(t, e.listReports(t, e.issuer.token(subject, nil)))
+	// Past the hour the refetch fails and the old keys are never used.
+	e.clock.Advance(2 * time.Minute)
+	r := e.listReports(t, e.issuer.token(subject, nil))
+	if r.status != http.StatusServiceUnavailable || challengeOf(r) != "" {
+		t.Fatalf("status %d, challenge %q; want 503 without a challenge", r.status, challengeOf(r))
+	}
+	e.issuer.setDown(false)
+	e.clock.Advance(61 * time.Second)
+	reportIDs(t, e.listReports(t, e.issuer.token(subject, nil)))
+}
+
+// TestRemovedGroupDeniedWithinCacheWindow: roles from userinfo are cached for five minutes, no longer.
+func TestRemovedGroupDeniedWithinCacheWindow(t *testing.T) {
+	e := oauthEnv(t)
+	noGroups := func(_, c map[string]any) { c["groups"] = nil }
+	e.issuer.setGroups(subject, tenant+"-reader")
+	reportIDs(t, e.listReports(t, e.issuer.token(subject, noGroups)))
+	if n := e.issuer.count("/userinfo"); n == 0 {
+		t.Fatal("roles were not read from userinfo")
+	}
+	e.issuer.setGroups(subject)
+	e.clock.Advance(4 * time.Minute)
+	before := e.issuer.count("/userinfo")
+	reportIDs(t, e.listReports(t, e.issuer.token(subject, noGroups)))
+	if n := e.issuer.count("/userinfo"); n != before {
+		t.Fatalf("userinfo read again within the cache window: %d, then %d", before, n)
+	}
+	e.clock.Advance(61 * time.Second)
+	if r := e.listReports(t, e.issuer.token(subject, noGroups)); !r.isError || !strings.HasPrefix(r.text, "permission_denied") {
+		t.Fatalf("five minutes after the group was removed: %+v", r)
+	}
+}
+
+func TestProtectedResourceMetadata(t *testing.T) {
+	e := oauthEnv(t)
+	res, err := http.Get(e.mcp.URL + "/.well-known/oauth-protected-resource/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var m struct {
+		Resource             string   `json:"resource"`
+		AuthorizationServers []string `json:"authorization_servers"`
+		ScopesSupported      []string `json:"scopes_supported"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Resource != resource || !slices.Equal(m.AuthorizationServers, []string{e.issuer.URL()}) ||
+		!slices.Equal(m.ScopesSupported, []string{tenant, "reports.read", "reports.write", "users.manage", "users.read"}) {
+		t.Fatalf("metadata %+v", m)
+	}
+	// Without credentials, the challenge points at it.
+	r := e.listReports(t, "")
+	if r.status != http.StatusUnauthorized ||
+		challengeOf(r) != `Bearer resource_metadata="https://ref.example/.well-known/oauth-protected-resource/mcp"` {
+		t.Fatalf("status %d, challenge %q", r.status, challengeOf(r))
+	}
+}
+
+// TestOAuthOnlyByDefault: with OAuth on, a personal access token is refused unless the tenant opts in.
+func TestOAuthOnlyByDefault(t *testing.T) {
+	e := oauthEnv(t)
+	token, _ := e.pat(t, e.localUser(t, "local-reader", "reader"), "reports.read")
+	if r := e.listReports(t, token); r.status != http.StatusUnauthorized {
+		t.Fatalf("status %d, want 401", r.status)
+	}
+	both := newEnv(t, envOptions{oauth: true, acceptPATs: true})
+	token, _ = both.pat(t, both.localUser(t, "local-reader", "reader"), "reports.read")
+	reportIDs(t, both.listReports(t, token))
+}
