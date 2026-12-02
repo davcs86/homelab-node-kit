@@ -107,7 +107,9 @@ its end-to-end and visual-test setup (`scripts/ui-e2e.sh`), an image (`ui/Docker
 TypeScript for the tenant's contracts in `ui/src/lib/gen/`, and the manifest's `ui` image, route and service. The
 UI is the only routed service; the API stays unpublished. `ui/pnpm-lock.yaml` is the tenant's, written by its first
 `pnpm install`; `ui/README.md` lists a tenant's first-run steps. A tenant runs its UI tests from `ui/` with
-`pnpm check` and `pnpm test:e2e`, against the published packages.
+`pnpm check` and `pnpm test:e2e`, against the published packages. Upgrading to a kit whose packages name the
+cookies `__Host-<app>_session` and `__Host-<app>_oidc` (they were `__Secure-`) signs everyone out once: the browser's
+old cookie is no longer read.
 
 With `mcp` in `parts`, the API serves a second listener on `:8081` with `/mcp` only, and the manifest routes it
 (`routes.mcp`, `kind: mcp`, a 1 MiB body limit equal to the listener's cap); `:8080` stays unrouted. Its tools are
@@ -133,8 +135,8 @@ Trust under `provision`: any person the configured issuer puts in one of the ten
 account at their first sign-in that names them, and the kit applies no cap or rate limit to that. A tenant that does
 not accept this sets `existing`. The platform's provider names nobody in an MCP access token (no
 `preferred_username`, and no userinfo without `openid`), so there MCP never creates an account: a person signs in once
-through the web app, or an operator runs `admin create-external`; until then MCP answers 403 with that remedy, the
-same words for every refusal. A provider that puts `preferred_username` in the access token provisions on first MCP
+through the web app, or an operator runs `admin create-external`; until then MCP answers 403 with that remedy. Every
+no-account refusal (unknown, disabled, or holding no role group) shares that body; other refusals have their own. A provider that puts `preferred_username` in the access token provisions on first MCP
 use. `OIDC_ISSUER` and `MCP_OAUTH_ISSUER` must name the same issuer (users are found by issuer and subject); a
 generated API refuses to start otherwise.
 

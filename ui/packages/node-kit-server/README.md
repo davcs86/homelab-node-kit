@@ -83,7 +83,8 @@ Security notes:
 - Single use of a transaction is remembered in this process's memory only. After a restart, or across several UI
   processes, a replayed callback inside the cookie's 600 s is stopped only by the provider's one-time code and the
   PKCE verifier, not by the relying party.
-- Both cookies use the `__Host-` prefix, so a sibling subdomain cannot plant or overwrite them.
+- Both cookies use the `__Host-` prefix, so a sibling subdomain cannot plant or overwrite them. They were
+  `__Secure-`: after upgrading, every existing session ends once, since the old cookie is no longer read.
 
 Discovery, every endpoint and the keys must be on the issuer's origin; plain http is accepted only for a loopback
 issuer, which only tests use.
