@@ -49,6 +49,7 @@ func caFile(t *testing.T) string {
 // the server's certificate chain (verify-ca, or require with a CA file, which pgx makes verify-ca) and, for
 // verify-full, its name. Loopback and sockets may use any mode.
 func TestRemoteHostsMustVerifyTheServer(t *testing.T) {
+	hermetic(t)
 	ca := caFile(t)
 	const creds = "postgres://role-x:secret-x@"
 	remote := creds + "db.example.test:5432/db_x?connect_timeout=1"
@@ -62,7 +63,7 @@ func TestRemoteHostsMustVerifyTheServer(t *testing.T) {
 		{remote + "&sslmode=prefer", true},
 		{remote, true},
 		{remote + "&sslmode=require", true},
-		{remote + "&sslmode=verify-ca", false},
+		{remote + "&sslmode=verify-ca", true},
 		{remote + "&sslmode=verify-full", false},
 		{remote + "&sslmode=disable&sslrootcert=" + ca, true},
 		{remote + "&sslmode=allow&sslrootcert=" + ca, true},
@@ -76,6 +77,9 @@ func TestRemoteHostsMustVerifyTheServer(t *testing.T) {
 		{remotes + "&sslmode=verify-full&sslrootcert=" + ca, false},
 		{remotes + "&sslmode=prefer&sslrootcert=" + ca, true},
 		{remotes + "&sslmode=require", true},
+		{remotes + "&sslmode=verify-ca", true},
+		{remotes + "&sslmode=verify-ca&sslrootcert=" + ca, false},
+		{remotes + "&sslmode=require&sslrootcert=" + ca, false},
 		{creds + "localhost:5432/db_x?sslmode=disable", true},
 		{creds + "127.0.0.1:1,db.example.test:5432/db_x?sslmode=disable", true},
 		{creds + "127.0.0.1:1,db.example.test:5432/db_x?sslmode=require", true},
@@ -105,8 +109,68 @@ func TestRemoteHostsMustVerifyTheServer(t *testing.T) {
 	}
 }
 
+// hermetic keeps the environment's PG* settings and home directory, which pgx reads, out of a test.
+func hermetic(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, v := range []string{"PGSSLMODE", "PGSSLROOTCERT", "PGHOST", "PGSSLNEGOTIATION"} {
+		t.Setenv(v, "")
+		_ = os.Unsetenv(v)
+	}
+	return home
+}
+
+// TestVerifyCANeedsARootSet: verify-ca checks the chain but not the name, so without a CA of the operator's
+// choosing any certificate a public CA issued would pass; it is accepted only with a root file loaded.
+func TestVerifyCANeedsARootSet(t *testing.T) {
+	const dsn = "postgres://role-x@db.example.test:5432/db_x?connect_timeout=1"
+	const needsRoot = "sslmode=verify-ca needs the CA file named by sslrootcert"
+	refused := func(t *testing.T, dsn string) bool {
+		t.Helper()
+		err := open(dsn, 0)
+		if errors.Is(err, store.ErrConnectionString) && !strings.Contains(err.Error(), needsRoot) {
+			t.Errorf("refusal %q does not say %q", err, needsRoot)
+		}
+		return errors.Is(err, store.ErrConnectionString)
+	}
+	t.Run("in the string", func(t *testing.T) {
+		hermetic(t)
+		if !refused(t, dsn+"&sslmode=verify-ca") {
+			t.Error("verify-ca without a root accepted")
+		}
+		if refused(t, dsn+"&sslmode=verify-ca&sslrootcert="+caFile(t)) {
+			t.Error("verify-ca with sslrootcert refused")
+		}
+	})
+	t.Run("from the environment", func(t *testing.T) {
+		hermetic(t)
+		t.Setenv("PGSSLMODE", "verify-ca")
+		if !refused(t, dsn) {
+			t.Error("PGSSLMODE=verify-ca without a root accepted")
+		}
+		t.Setenv("PGSSLROOTCERT", caFile(t))
+		if refused(t, dsn) {
+			t.Error("PGSSLMODE=verify-ca with PGSSLROOTCERT refused")
+		}
+	})
+	t.Run("the default root file", func(t *testing.T) {
+		home := hermetic(t)
+		if err := os.Mkdir(filepath.Join(home, ".postgresql"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(caFile(t), filepath.Join(home, ".postgresql", "root.crt")); err != nil {
+			t.Fatal(err)
+		}
+		if refused(t, dsn+"&sslmode=verify-ca") || refused(t, dsn+"&sslmode=require") {
+			t.Error("verify-ca, or require, with ~/.postgresql/root.crt refused")
+		}
+	})
+}
+
 // TestAnUnreadableCAFileIsRefusedAsSuch: the refusal says what is wrong with the file and never names it.
 func TestAnUnreadableCAFileIsRefusedAsSuch(t *testing.T) {
+	hermetic(t)
 	missing := filepath.Join(t.TempDir(), "no-such-ca.pem")
 	notPEM := filepath.Join(t.TempDir(), "not-a-ca.pem")
 	if err := os.WriteFile(notPEM, []byte("not a certificate"), 0o600); err != nil {

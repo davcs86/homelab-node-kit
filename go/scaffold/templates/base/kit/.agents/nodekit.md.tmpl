@@ -82,11 +82,14 @@
   `postgres://<role>:<password>@<server name>:<port>/<database>?sslmode=verify-full&sslrootcert=[[.DatabaseCAPath]]`.
   The server's CA certificate (PEM) is the owner-supplied secret `database_ca`, mounted read-only at
   `[[.DatabaseCAPath]]`.
-- For a host that is not a loopback address or a Unix socket the kit accepts only `sslmode=verify-full` and
-  `verify-ca`, and refuses `disable`, `allow`, `prefer` and `require`: the server must prove who it is. Use
-  `verify-full` and connect by a name in the server's certificate; an IP address works only with `verify-ca` or a
-  certificate that lists that IP. (pgx treats `require` with `sslrootcert` as `verify-ca`, so the kit accepts it.)
-  Rotating the CA means a new `database_ca` and a restart of every tenant using it.
+- For a host that is not a loopback address or a Unix socket the kit accepts only `sslmode=verify-full`, and
+  `verify-ca` with a CA file, and refuses `disable`, `allow`, `prefer` and `require`: the server must prove who it
+  is. Use `verify-full` and connect by a name in the server's certificate; an IP address works only with
+  `verify-ca` or a certificate that lists that IP. `verify-ca` checks no name, so without a CA file it would trust
+  any certificate a public CA issued, and is refused. pgx treats `require` with a CA file as `verify-ca`, so the
+  kit accepts it. A CA file found through `PGSSLROOTCERT` or at `~/.postgresql/root.crt` counts as `sslrootcert`.
+  `sslrootcert=system` means `verify-full` against the system's trust store: only for a server whose certificate
+  a public CA issued. Rotating the CA means a new `database_ca` and a restart of every tenant using it.
 - Until the platform's manifest has a `database` block, the platform owner creates this service's database and
   role on the server by hand and sets those secrets; nothing in this repository creates them. The manifest
   declares no volume and no `backup` entry: the data lives on the server, whose backups are not this manifest's.

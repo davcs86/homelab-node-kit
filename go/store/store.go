@@ -22,8 +22,8 @@ const (
 )
 
 var (
-	// ErrConnectionString refuses a postgres DSN that does not parse, or that allows plaintext to a host that
-	// is not a loopback address or a Unix socket. It never holds the DSN.
+	// ErrConnectionString refuses a postgres DSN that does not parse, names an unreadable CA file, or lets an
+	// attempt to a host that is not loopback or a Unix socket go unauthenticated. It never holds the DSN.
 	ErrConnectionString = errors.New("store: the connection string is refused")
 	// ErrMaxConns refuses a Config.MaxConns outside 0 to MaxConnsLimit.
 	ErrMaxConns = fmt.Errorf("store: the pool maximum must be 0 (the default, %d) to %d", DefaultMaxConns, MaxConnsLimit)

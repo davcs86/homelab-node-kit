@@ -89,25 +89,44 @@ func connect(ctx context.Context, dsn string, maxConns int) (*sql.DB, error) {
 	return db, nil
 }
 
-// requireVerifiedTLS refuses a configuration under which any attempt (cfg, then each fallback) would not verify
-// the server's certificate, unless every host is a loopback address or a Unix socket.
+// requireVerifiedTLS refuses a configuration under which any attempt (cfg, then each fallback) would not
+// authenticate the server, unless every host is a loopback address or a Unix socket.
 func requireVerifiedTLS(cfg pgconn.Config) error {
-	unverified, local := !verifies(cfg.TLSConfig), loopback(cfg.Host)
+	worst, local := check(cfg.TLSConfig), loopback(cfg.Host)
 	for _, f := range cfg.Fallbacks {
-		unverified = unverified || !verifies(f.TLSConfig)
+		worst = max(worst, check(f.TLSConfig))
 		local = local && loopback(f.Host)
 	}
-	if unverified && !local {
+	switch {
+	case local || worst == verified:
+		return nil
+	case worst == unverified:
 		return fmt.Errorf("%w: for a host that is not a loopback address or a Unix socket, sslmode must be"+
 			" verify-full or verify-ca, which verify the server's certificate", store.ErrConnectionString)
 	}
-	return nil
+	return fmt.Errorf("%w: for a host that is not a loopback address or a Unix socket, sslmode=verify-ca needs the"+
+		" CA file named by sslrootcert: use verify-full or verify-ca with that file", store.ErrConnectionString)
 }
 
-// verifies is true for pgx's verify-full (Go's own chain and name check) and verify-ca (chain only, in
-// VerifyPeerCertificate); plaintext, allow, prefer and require without a CA file skip verification.
-func verifies(c *tls.Config) bool {
-	return c != nil && (!c.InsecureSkipVerify || c.VerifyPeerCertificate != nil)
+type verification int
+
+const (
+	verified verification = iota
+	// chainOnly checks the chain against the system's roots and no name: any public certificate passes.
+	chainOnly
+	unverified
+)
+
+// check classifies pgx's TLS config. verify-full keeps Go's chain and name check. verify-ca (and require
+// with a root file) skips it for VerifyPeerCertificate, which checks the chain against RootCAs only.
+func check(c *tls.Config) verification {
+	switch {
+	case c == nil, c.InsecureSkipVerify && c.VerifyPeerCertificate == nil:
+		return unverified
+	case c.InsecureSkipVerify && c.RootCAs == nil:
+		return chainOnly
+	}
+	return verified
 }
 
 // loopback is true for a loopback IP address or a Unix socket directory; a name, even localhost, is not.
