@@ -28,6 +28,8 @@ var (
 	ErrLinkRequired = errors.New("identity: username taken; sign in locally and link the directory account")
 	ErrDisabled     = errors.New("identity: user is disabled")
 	ErrNoUser       = errors.New("identity: no such user")
+	// ErrUnavailable is a source that could not decide: the person is neither proven nor refused, and nothing changes.
+	ErrUnavailable = errors.New("identity: the identity source is unavailable")
 )
 
 // Result is a proven identity.
