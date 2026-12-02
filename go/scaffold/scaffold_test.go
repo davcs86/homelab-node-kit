@@ -675,7 +675,6 @@ func TestRefusesUnknownChoice(t *testing.T) {
 		{"parts: [api]", "parts: [api, web]", `unknown part "web"`},
 		{"parts: [api]", "parts: []", "parts must contain api"},
 		{"store: sqlite", "store: mysql", `unknown store "mysql"`},
-		{"store: sqlite", "store: postgres", `store "postgres" is not available in this kit version`},
 		{"identity: [local]", "identity: [local, kerberos]", `unknown identity source "kerberos"`},
 		{"identity: [local]", "identity: [ldap]", `identity source "ldap" is not available in this kit version`},
 		{"identity: [local]", "identity: [sso]", `identity source "sso" is not available in this kit version`},

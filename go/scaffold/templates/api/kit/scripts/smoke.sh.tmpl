@@ -11,7 +11,13 @@ MCP_OUT="$(mktemp)"[[end]]
 
 SUFFIX="$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 NAME="[[.Name]]-smoke-${SUFFIX}"
+[[- if .Postgres]]
+NETWORK="[[.Name]]-smoke-${SUFFIX}"
+DATABASE="[[.Name]]-smoke-db-${SUFFIX}"
+DATABASE_SECRET="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+[[- else]]
 VOLUME="[[.Name]]-smoke-${SUFFIX}"
+[[- end]]
 TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 PERSON="smoke-${SUFFIX}"
 SECRET="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -19,7 +25,12 @@ HARDENED=(--read-only --cap-drop ALL --security-opt no-new-privileges --memory 9
 
 cleanup() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
-  docker volume rm "$VOLUME" >/dev/null 2>&1 || true[[if .HasMCP]]
+[[- if .Postgres]]
+  docker rm -f "$DATABASE" >/dev/null 2>&1 || true
+  docker network rm "$NETWORK" >/dev/null 2>&1 || true
+[[- else]]
+  docker volume rm "$VOLUME" >/dev/null 2>&1 || true
+[[- end]][[if .HasMCP]]
   rm -f "$MCP_OUT"[[end]]
 }
 trap cleanup EXIT
@@ -45,15 +56,33 @@ wait_healthy() {
 }
 
 admin() {
+[[- if .Postgres]]
+  docker run -i --rm --network "$NETWORK" "${HARDENED[@]}" -e DATABASE_URL "$IMAGE" admin "$@"
+[[- else]]
   docker run -i --rm --network none "${HARDENED[@]}" -v "$VOLUME":/data "$IMAGE" admin "$@"
+[[- end]]
 }
 
 user="$(docker inspect --format '{{.Config.User}}' "$IMAGE")"
 [ "$user" = "10001:10001" ] || fail "image user" "got ${user}"
 pass "image runs as 10001:10001"
 
+[[if .Postgres -]]
+docker network create "$NETWORK" >/dev/null
+docker run -d --name "$DATABASE" --network "$NETWORK" -e POSTGRES_USER=smoke -e POSTGRES_DB=smoke \
+  -e "POSTGRES_PASSWORD=${DATABASE_SECRET}" [[.PostgresImage]] >/dev/null
+# Over TCP: the image's first-start server listens on its socket only, and is not the one that stays.
+ready() { docker exec "$DATABASE" pg_isready -q -h 127.0.0.1 -U smoke -d smoke; }
+for _ in $(seq 1 60); do ready && break; sleep 1; done
+ready || fail "database" "PostgreSQL not ready within 60 s"
+pass "PostgreSQL answers"
+# Passed by name (-e DATABASE_URL), never on a command line.
+export DATABASE_URL="postgres://smoke:${DATABASE_SECRET}@${DATABASE}:5432/smoke?sslmode=disable"
+docker run -d --name "$NAME" "${HARDENED[@]}" --network "$NETWORK" -e DATABASE_URL -p "127.0.0.1:${PORT}:8080" \
+[[- else -]]
 docker volume create "$VOLUME" >/dev/null
-docker run -d --name "$NAME" "${HARDENED[@]}" -v "$VOLUME":/data -p "127.0.0.1:${PORT}:8080" \[[if .HasMCP]]
+docker run -d --name "$NAME" "${HARDENED[@]}" -v "$VOLUME":/data -p "127.0.0.1:${PORT}:8080" \
+[[- end]][[if .HasMCP]]
   -p "127.0.0.1:${MCP_PORT}:[[.MCPPort]]" \[[end]]
   -e INTERNAL_API_TOKEN="$TOKEN" "$IMAGE" >/dev/null
 wait_healthy "serve answers /healthz on a read-only root"

@@ -2,11 +2,18 @@ images:
   api: {repository: [[.ImageRepo]]}
 secrets:
   internal_api_token: {source: generated, kind: token}
+[[- if .Postgres]]
+  database_url: {source: owner, type: string}
+[[- end]]
 services:
   api:
     image: api
     env:
       INTERNAL_API_TOKEN: "${secret.internal_api_token}"
+[[- if .Postgres]]
+      DATABASE_URL: "${secret.database_url}"
+[[- else]]
     volumes: {data: /data}
 backup:
   - {volume: data, sqlite: [[.Name]].db, uid: 10001}
+[[- end]]

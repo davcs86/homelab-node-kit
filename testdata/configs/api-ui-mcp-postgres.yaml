@@ -1,0 +1,10 @@
+kit: v0.0.0
+name: ledger
+repository: github.com/example/ledger
+image: {registry: ghcr.io/example}
+parts: [api, ui, mcp]
+store: postgres
+identity: [local]
+acl: {resource_grants: true}
+service_auth: token
+exposure: private

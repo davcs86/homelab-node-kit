@@ -24,7 +24,8 @@ import ([[if .HasMCP]]
 	"[[.KitModule]]/mcp"[[end]]
 	"[[.KitModule]]/rpc"[[if .HasMCP]]
 	"[[.KitModule]]/session"[[end]]
-	"[[.KitModule]]/store"
+	"[[.KitModule]]/store"[[if .Postgres]]
+	"[[.KitModule]]/store/storetest"[[end]]
 	"go.yaml.in/yaml/v3"
 
 	aclfiles "[[.ModulePath]]/api/acl"
@@ -43,11 +44,15 @@ func openDB(t *testing.T) (*store.DB, acl.RoleSet) {
 	if err != nil {
 		t.Fatal(err)
 	}
+[[- if .Postgres]]
+	db := storetest.Open(t, "postgres")
+[[- else]]
 	db, err := store.Open(ctx, store.Config{Driver: "[[.Store]]", DataDir: t.TempDir(), Name: "[[.Name]]"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+[[- end]]
 	if err := migrations.Run(ctx, db, roles); err != nil {
 		t.Fatal(err)
 	}
@@ -179,8 +184,11 @@ func TestRolesTablesEqualRolesYAML(t *testing.T) {
 }
 
 func TestServeRefusesAShortInternalToken(t *testing.T) {
+[[- if .Postgres]]
+	database := storetest.Config(t, "postgres").DSN
+[[- end]]
 	getenv := func(k string) string {
-		return map[string]string{"DATA_DIR": t.TempDir(), "INTERNAL_API_TOKEN": "short"}[k]
+		return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]], "INTERNAL_API_TOKEN": "short"}[k]
 	}
 	err := run(context.Background(), []string{"serve"}, getenv, nil, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "INTERNAL_API_TOKEN") || strings.Contains(err.Error(), "short") {
@@ -189,15 +197,21 @@ func TestServeRefusesAShortInternalToken(t *testing.T) {
 }
 
 func TestUnsetExternalAccountsTakesTheDefault(t *testing.T) {
-	getenv := func(k string) string { return map[string]string{"DATA_DIR": t.TempDir()}[k] }
+[[- if .Postgres]]
+	database := storetest.Config(t, "postgres").DSN
+[[- end]]
+	getenv := func(k string) string { return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]]}[k] }
 	if err := run(context.Background(), []string{"migrate"}, getenv, nil, io.Discard, io.Discard); err != nil {
 		t.Fatalf("without EXTERNAL_ACCOUNTS: %v", err)
 	}
 }
 
 func TestUnknownExternalAccountsIsRefused(t *testing.T) {
+[[- if .Postgres]]
+	database := storetest.Config(t, "postgres").DSN
+[[- end]]
 	getenv := func(k string) string {
-		return map[string]string{"DATA_DIR": t.TempDir(), "EXTERNAL_ACCOUNTS": "everyone"}[k]
+		return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]], "EXTERNAL_ACCOUNTS": "everyone"}[k]
 	}
 	err := run(context.Background(), []string{"migrate"}, getenv, nil, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "EXTERNAL_ACCOUNTS") || strings.Contains(err.Error(), "everyone") {
@@ -209,12 +223,32 @@ func TestUnknownExternalAccountsIsRefused(t *testing.T) {
 }
 
 func TestUnknownAuthModeIsRefused(t *testing.T) {
-	getenv := func(k string) string { return map[string]string{"DATA_DIR": t.TempDir(), "AUTH_MODE": "nobody"}[k] }
+[[- if .Postgres]]
+	database := storetest.Config(t, "postgres").DSN
+[[- end]]
+	getenv := func(k string) string { return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]], "AUTH_MODE": "nobody"}[k] }
 	err := run(context.Background(), []string{"migrate"}, getenv, nil, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "AUTH_MODE") {
 		t.Fatalf("err %v, want one naming AUTH_MODE", err)
 	}
 }
+[[- if .Postgres]]
+
+func TestDatabaseURLIsRequiredAndNeverEchoed(t *testing.T) {
+	err := run(context.Background(), []string{"migrate"}, func(string) string { return "" }, nil, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Fatalf("err %v, want one naming DATABASE_URL", err)
+	}
+	const unreachable = "postgres://tenant-role:not-the-secret@127.0.0.1:1/tenant_db?sslmode=disable&connect_timeout=2"
+	getenv := func(k string) string { return map[string]string{"DATABASE_URL": unreachable}[k] }
+	err = run(context.Background(), []string{"migrate"}, getenv, nil, io.Discard, io.Discard)
+	for _, part := range []string{"not-the-secret", "tenant-role", "tenant_db", "127.0.0.1"} {
+		if err == nil || strings.Contains(err.Error(), part) {
+			t.Fatalf("err %v: want a failure that does not hold %q", err, part)
+		}
+	}
+}
+[[- end]]
 [[- if .HasMCP]]
 
 func newMCPServer(t *testing.T, db *store.DB, roles acl.RoleSet) *httptest.Server {

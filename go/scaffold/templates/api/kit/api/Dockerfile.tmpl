@@ -3,6 +3,14 @@ FROM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src
 COPY . .
+[[- if .Postgres]]
+RUN go build -trimpath -ldflags="-s -w" -o /out/[[.Name]]-api ./api/cmd/[[.Name]]-api
+
+FROM [[.APIRuntimeImage]]
+LABEL org.opencontainers.image.source="https://[[.Repository]]"
+COPY --from=build /out/[[.Name]]-api /[[.Name]]-api
+USER 10001:10001
+[[- else]]
 RUN go build -trimpath -ldflags="-s -w" -o /out/[[.Name]]-api ./api/cmd/[[.Name]]-api \
  && mkdir /out/data
 
@@ -13,6 +21,7 @@ COPY --from=build --chown=10001:10001 /out/data /data
 USER 10001:10001
 ENV DATA_DIR=/data
 VOLUME /data
+[[- end]]
 EXPOSE 8080[[if .HasMCP]] [[.MCPPort]][[end]]
 ENTRYPOINT ["/[[.Name]]-api"]
 CMD ["serve"]

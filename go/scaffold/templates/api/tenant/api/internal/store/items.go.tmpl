@@ -1,11 +1,12 @@
-// Package store holds the service's queries, written for SQLite.
+// Package store holds the service's queries, written for [[if .Postgres]]PostgreSQL[[else]]SQLite[[end]].
 package store
 
 import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"[[if .ACL.ResourceGrants]]
+	"fmt"[[if and .Postgres .ACL.ResourceGrants]]
+	"strconv"[[end]][[if .ACL.ResourceGrants]]
 	"strings"[[end]]
 	"time"
 
@@ -25,7 +26,7 @@ func CreateItem(ctx context.Context, db *kitstore.DB, title string) (Item, error
 		return Item{}, err
 	}
 	it := Item{ID: hex.EncodeToString(b[:]), Title: title}
-	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO items (id, title, created_at) VALUES (?, ?, ?)`,
+	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO items (id, title, created_at) VALUES [[if .Postgres]]($1, $2, $3)[[else]](?, ?, ?)[[end]]`,
 		it.ID, it.Title, time.Now().Unix()); err != nil {
 		return Item{}, fmt.Errorf("store: create item: %w", err)
 	}
@@ -39,10 +40,19 @@ func ListItems(ctx context.Context, db *kitstore.DB, all bool, ids []string) ([]
 		if len(ids) == 0 {
 			return nil, nil
 		}
+[[- if .Postgres]]
+		params := make([]string, len(ids))
+		for i, id := range ids {
+			args = append(args, id)
+			params[i] = "$" + strconv.Itoa(i+1)
+		}
+		query += ` WHERE id IN (` + strings.Join(params, ", ") + `)`
+[[- else]]
 		query += ` WHERE id IN (` + strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ") + `)`
 		for _, id := range ids {
 			args = append(args, id)
 		}
+[[- end]]
 	}
 	rows, err := db.Reader().QueryContext(ctx, query+` ORDER BY created_at, id`, args...)
 [[else]]

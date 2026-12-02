@@ -27,7 +27,8 @@ import (
 	"[[.KitModule]]/mcp"[[end]]
 	"[[.KitModule]]/rpc"
 	"[[.KitModule]]/session"
-	"[[.KitModule]]/store"
+	"[[.KitModule]]/store"[[if .Postgres]]
+	_ "[[.KitModule]]/store/postgres" // registers the postgres driver[[end]]
 
 	aclfiles "[[.ModulePath]]/api/acl"
 	"[[.ModulePath]]/api/internal/service"
@@ -59,8 +60,16 @@ const (
 var identitySources = []string{[[range $i, $s := .Identity]][[if $i]], [[end]]"[[$s]]"[[end]]}
 
 type settings struct {
+[[- if .Postgres]]
+	// DatabaseURL is the PostgreSQL connection string, a secret: no error or log line holds it.
+	DatabaseURL string `env:"DATABASE_URL,required"`
+	// DatabaseMaxConns caps the pool, within the server's limit for this service's role; 0 means the kit's default.
+	DatabaseMaxConns int    `env:"DATABASE_MAX_CONNS"`
+	AuthMode         string `env:"AUTH_MODE" default:"[[.DefaultAuthMode]]"`
+[[- else]]
 	DataDir  string `env:"DATA_DIR" default:"/data"`
 	AuthMode string `env:"AUTH_MODE" default:"[[.DefaultAuthMode]]"`
+[[- end]]
 	// ExternalAccounts is nodekit.yaml's external_accounts: provision or existing.
 	ExternalAccounts string `env:"EXTERNAL_ACCOUNTS" default:"[[.ExternalAccounts]]"`
 }
@@ -100,7 +109,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	}()
 	open := func(ctx context.Context) error {
 		var err error
+[[- if .Postgres]]
+		if db, err = store.Open(ctx, store.Config{Driver: "postgres", DSN: cfg.DatabaseURL, MaxConns: cfg.DatabaseMaxConns}); err != nil {
+[[- else]]
 		if db, err = store.Open(ctx, store.Config{Driver: "[[.Store]]", DataDir: cfg.DataDir, Name: "[[.Name]]"}); err != nil {
+[[- end]]
 			return err
 		}
 		return migrations.Run(ctx, db, roles)

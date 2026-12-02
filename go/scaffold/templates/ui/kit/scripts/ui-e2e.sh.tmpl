@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Starts the API with three fresh accounts and the built UI, runs the UI's end-to-end tests, then stops the API for
-# the api-down project. `visual [args]` runs the visual tests instead. Needs Go, pnpm and ui/ installed.
+# the api-down project. `visual [args]` runs the visual tests instead. Needs Go, pnpm and ui/ installed[[if .Postgres]], and
+# Docker for the database[[end]].
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 WORK="$(mktemp -d)"
 API_PID=""
 UI_PID=""
+[[- if .Postgres]]
+DATABASE=""
+[[- end]]
 API_URL="http://127.0.0.1:8080"
 export E2E_ORIGIN="http://localhost:${E2E_UI_PORT:-13000}"
 
@@ -14,6 +18,9 @@ cleanup() {
   local code=$?
   [ -z "$UI_PID" ] || kill "$UI_PID" 2>/dev/null || true
   [ -z "$API_PID" ] || kill "$API_PID" 2>/dev/null || true
+[[- if .Postgres]]
+  [ -z "$DATABASE" ] || docker rm -f "$DATABASE" >/dev/null 2>&1 || true
+[[- end]]
   if [ "$code" -ne 0 ]; then
     for log in "$WORK"/*.log; do [ -f "$log" ] && { echo "== $log" >&2; tail -n 50 "$log" >&2; }; done
   fi
@@ -34,8 +41,21 @@ wait_for() {
 }
 
 go build -o "$WORK/api" ./api/cmd/[[.Name]]-api
+[[- if .Postgres]]
+DATABASE="[[.Name]]-e2e-db-$(random 6)"
+DATABASE_SECRET="$(random 24)"
+docker run -d --name "$DATABASE" -p 127.0.0.1::5432 -e POSTGRES_USER=e2e -e POSTGRES_DB=e2e \
+  -e "POSTGRES_PASSWORD=${DATABASE_SECRET}" [[.PostgresImage]] >/dev/null
+# Over TCP: the image's first-start server listens on its socket only, and is not the one that stays.
+ready() { docker exec "$DATABASE" pg_isready -q -h 127.0.0.1 -U e2e -d e2e; }
+for _ in $(seq 1 60); do ready && break; sleep 1; done
+ready || { echo "PostgreSQL not ready within 60 s" >&2; exit 1; }
+address="$(docker port "$DATABASE" 5432/tcp | head -n 1)"
+export DATABASE_URL="postgres://e2e:${DATABASE_SECRET}@${address}/e2e?sslmode=disable"
+[[- else]]
 export DATA_DIR="$WORK/data"
 mkdir "$DATA_DIR"
+[[- end]]
 E2E_USERNAME="e2e-$(random 4)"
 E2E_PASSWORD="$(random 16)"
 E2E_CHANGER_USERNAME="e2e-$(random 4)"

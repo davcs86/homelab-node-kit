@@ -53,11 +53,11 @@ type ACL struct {
 
 // The values this kit version generates. Known values that are not available yet are refused by name.
 var (
-	AvailableStores          = []string{"sqlite"}
+	AvailableStores          = []string{"sqlite", "postgres"}
 	AvailableIdentitySources = []string{"local"}
 
 	plannedParts   []string
-	plannedStores  = []string{"postgres"}
+	plannedStores  []string
 	plannedSources = []string{"ldap", "sso"}
 	serviceAuths   = []string{"token"}
 	exposures      = []string{"private", "public"}

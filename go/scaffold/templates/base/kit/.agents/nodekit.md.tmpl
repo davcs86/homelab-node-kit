@@ -10,7 +10,7 @@
 | `proto/[[.Pkg]]/v1/` | Contracts; every RPC names its access: a permission, `public`, `service` or `authenticated` | you |
 | `gen/` | Code generated from the contracts; never edit, regenerate | generated |
 | `api/internal/service/` | One implementation per RPC | you |
-| `api/internal/store/` | Queries; migrations in `migrations/NNNN_name.sql`, applied in order, never edited once merged | you |
+| `api/internal/store/` | Queries[[if .Postgres]] in PostgreSQL's dialect[[end]]; migrations in `migrations/NNNN_name.sql`, applied in order, never edited once merged | you |
 | `api/acl/roles.yaml` | Roles and their permissions; applied to the database at every start | you |
 | `api/cmd/[[.Name]]-api/` | Entry point wiring: `serve`, `admin <verb>`, `migrate` | kit |
 | `edge-tenant.yml` | Manifest for the edge platform; `nodekit check` requires the entries your parts need | you |
@@ -76,5 +76,22 @@
   for: under `provision`, any client of the configured issuer that obtains a token for this service with the
   required scope creates an account on first use, with no cap or rate limit; set `existing` to refuse that, and
   create or link accounts with `admin create-external` and `admin link` (a linked user's assigned roles stop applying).
+[[- if .Postgres]]
+- The store is PostgreSQL. The API connects through `DATABASE_URL`, the connection string: a secret, declared in
+  `edge-tenant.yml` as the owner-supplied `database_url`, never written anywhere else, and requiring TLS
+  (`sslmode=verify-full`). Until the platform's manifest has a `database` block, the platform owner creates this
+  service's database and role on the server by hand and sets that secret; nothing in this repository creates them.
+  The manifest declares no volume and no `backup` entry: the data lives on the server, whose backups are not this
+  manifest's.
+- Connections may pass through PgBouncer in transaction mode, and the pool holds at most `DATABASE_MAX_CONNS`
+  connections (default 4; stay within the role's connection limit). Keep no session state: no `SET` outside a
+  transaction, no session advisory lock, no `PREPARE`, `LISTEN` or temporary table that outlives a transaction. To
+  serialise work, take a lock that ends with the transaction (`store.DB.LockTx`).
+- Queries use `$1` parameters. Never rely on the server's collation for ordering or uniqueness: the kit's tables
+  compare text bytewise (`COLLATE "C"`); say so in yours where it matters.
+- `go test` needs a PostgreSQL server whose role may create databases, named by `NODEKIT_TEST_POSTGRES` (CI runs
+  one); without it the database tests skip, and under CI they fail. `scripts/smoke.sh`[[if .HasUI]] and `pnpm test:e2e`[[end]]
+  start their own database from the platform's pinned image, with Docker.
+[[- end]]
 - Before pushing, run `gofmt -l .`, `go vet ./...`, `go test -race ./...`, `go tool nodekit check` and
   `scripts/edge-manifest-test.sh`[[if .HasUI]]; in `ui/`, `pnpm check` and `pnpm test:e2e`[[end]].
