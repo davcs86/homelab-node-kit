@@ -1,0 +1,21 @@
+[
+  {
+    "name": "list_reports",
+    "description": "List the reports the caller may see, newest first.",
+    "method": "/ref.v1.ReportService/ListReports",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "description": "Maximum number of reports to return.",
+          "type": "integer"
+        },
+        "titleContains": {
+          "description": "Only reports whose title contains this text.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  }
+]

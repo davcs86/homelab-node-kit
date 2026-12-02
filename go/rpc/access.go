@@ -1,0 +1,13 @@
+// Package rpc holds what the Connect interceptor chain needs to authorize a call.
+package rpc
+
+// MethodAccess is the generated access rule of one RPC, keyed by its Connect procedure.
+// Exactly one of Permission, Public and Service is set.
+type MethodAccess struct {
+	Permission    string
+	Public        bool
+	Service       bool
+	ResourceType  string
+	ResourceField string
+	MCPTool       bool
+}
