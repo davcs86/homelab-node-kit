@@ -159,8 +159,14 @@ func TestPgBouncerIsPinnedOnce(t *testing.T) {
 	const version = "1.26.0-4.pgdg13+1"
 	root := filepath.Join(kitPath, "..")
 	dockerfile := read(t, root, "testdata/pgbouncer/Dockerfile")
-	if !regexp.MustCompile(`(?m)^FROM debian:13\.[0-9]+-slim@sha256:[0-9a-f]{64}$`).MatchString(dockerfile) {
-		t.Error("the PgBouncer image's base is not a digest-pinned Debian 13")
+	froms := regexp.MustCompile(`(?m)^FROM (\S+)`).FindAllStringSubmatch(dockerfile, -1)
+	base := regexp.MustCompile(`^debian:13\.[0-9]+-slim@sha256:[0-9a-f]{64}$`)
+	if len(froms) != 2 || froms[0][1] != froms[1][1] || !base.MatchString(froms[0][1]) {
+		t.Errorf("the PgBouncer image's stages are not one digest-pinned Debian 13: %v", froms)
+	}
+	const fingerprint = "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8"
+	if !strings.Contains(dockerfile, `awk -F: '/^fpr/{print $10; exit}')" = `+fingerprint) {
+		t.Error("the image build does not check the PGDG key's fingerprint")
 	}
 	if strings.Count(dockerfile, "pgbouncer="+version) != 1 || strings.Count(dockerfile, "pgbouncer=") != 1 {
 		t.Errorf("the Dockerfile does not install exactly pgbouncer=%s", version)
