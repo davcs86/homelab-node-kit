@@ -2,6 +2,7 @@
 # nodekit_users:read and nodekit_users:manage, which open user administration.
 roles:
   admin: [item:read, item:write, nodekit_users:read, nodekit_users:manage]
+  member: [item:read]
 # Scopes a personal access token can carry, each a set of permissions.
 scopes:
   items.read: [item:read]

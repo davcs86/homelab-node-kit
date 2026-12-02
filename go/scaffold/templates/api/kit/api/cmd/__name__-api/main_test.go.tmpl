@@ -208,6 +208,39 @@ func TestNoRoleGroupIsRefusedAndCreatesNothing(t *testing.T) {
 	}
 }
 
+func TestAdminCreatesNoPasswordWithoutPasswordSignIn(t *testing.T) {
+[[- if .Postgres]]
+	database := storetest.Config(t, "postgres").DSN
+[[- end]]
+	getenv := func(k string) string {
+		return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]], "AUTH_MODE": "oidc"}[k]
+	}
+	err := run(context.Background(), []string{"admin", "create", "tester", "--role", "admin"}, getenv,
+		strings.NewReader("a test password, long enough\n"), io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "password sign-in is off") {
+		t.Fatalf("err %v, want a refusal naming why", err)
+	}
+}
+[[- if .HasMCP]]
+
+// TestServeRefusesTwoIssuers checks before anything else serve checks: the short internal token is never reached.
+func TestServeRefusesTwoIssuers(t *testing.T) {
+[[- if .Postgres]]
+	database := storetest.Config(t, "postgres").DSN
+[[- end]]
+	getenv := func(k string) string {
+		return map[string]string{[[if .Postgres]]"DATABASE_URL": database[[else]]"DATA_DIR": t.TempDir()[[end]],
+			"INTERNAL_API_TOKEN": "short", "OIDC_ISSUER": testIssuer, "MCP_OAUTH_ISSUER": testIssuer + "/other",
+			"MCP_OAUTH_RESOURCE": "https://[[.Name]].example.test/mcp"}[k]
+	}
+	err := run(context.Background(), []string{"serve"}, getenv, nil, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "OIDC_ISSUER") || !strings.Contains(err.Error(), "MCP_OAUTH_ISSUER") ||
+		strings.Contains(err.Error(), testIssuer) {
+		t.Fatalf("err %v, want one naming both settings without their values", err)
+	}
+}
+[[- end]]
+
 func TestServeNeedsOIDCIssuerUnlessLocal(t *testing.T) {
 [[- if .Postgres]]
 	database := storetest.Config(t, "postgres").DSN

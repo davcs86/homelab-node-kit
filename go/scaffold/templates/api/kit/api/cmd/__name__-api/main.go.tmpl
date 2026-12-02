@@ -62,11 +62,8 @@ const (
 )
 [[- end]]
 
-[[- if .HasMCP]]
-
 // identitySources are the sources compiled in, from nodekit.yaml.
 var identitySources = []string{[[range $i, $s := .Identity]][[if $i]], [[end]]"[[$s]]"[[end]]}
-[[- end]]
 
 // authModes are the AUTH_MODE values the compiled-in sources allow: local (passwords), oidc (single sign-on), both.
 var authModes = []string{[[range $i, $s := .AuthModes]][[if $i]], [[end]]"[[$s]]"[[end]]}
@@ -150,6 +147,18 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 			if err := config.Load(getenv, &s); err != nil {
 				return nil, err
 			}
+[[- if .HasMCP]]
+			var ms mcp.Settings
+			if err := config.Load(getenv, &ms); err != nil {
+				return nil, err
+			}
+[[- end]]
+[[- if and .HasSSO .HasMCP]]
+			// A user is found by (issuer, subject): two issuers would make web users strangers on MCP.
+			if cfg.OIDCIssuer != "" && ms.OAuthIssuer != "" && cfg.OIDCIssuer != ms.OAuthIssuer {
+				return nil, errors.New("config: OIDC_ISSUER and MCP_OAUTH_ISSUER must name the same issuer")
+			}
+[[- end]]
 [[- if .HasSSO]]
 			var signIn []sessionsvc.Option
 			if cfg.AuthMode != sessionsvc.AuthModeLocal {
@@ -168,10 +177,6 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 				return nil, err
 			}
 			servers := []*http.Server{{Addr: listenAddr, Handler: h, ReadHeaderTimeout: readHeaderTimeout}}[[if .HasMCP]]
-			var ms mcp.Settings
-			if err := config.Load(getenv, &ms); err != nil {
-				return nil, err
-			}
 			m, err := newMCPHandler(db, roles, svc, ms, accounts, log)
 			if err != nil {
 				return nil, err
@@ -186,7 +191,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 			if err := open(ctx); err != nil {
 				return err
 			}
-			return admincli.Run(ctx, admincli.Env{DB: db, Roles: roles, Stdin: stdin, Stdout: stdout, Stderr: stderr}, args)
+			return admincli.Run(ctx, admincli.Env{DB: db, Roles: roles, Stdin: stdin, Stdout: stdout, Stderr: stderr,
+				Sources: identitySources, AuthMode: cfg.AuthMode}, args)
 		},
 		Migrate: open,
 	})

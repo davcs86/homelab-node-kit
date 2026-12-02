@@ -9,19 +9,30 @@ import type { [[if .HasLocal]]Actions[[end]][[if and .HasLocal .HasSSO]], [[end]
 
 // Each reason the single sign-on callback sends back here, as the person reads it.
 const SSO_MESSAGES: Record<string, string> = {
-	link_required:
-		'An account with this username already exists. Sign in with its password, then link single sign-on on your account page.',
-	no_access: 'This account may not sign in here.',
+	no_access: 'This account may not sign in here: it holds no role here, or it is disabled.',
 	unavailable: 'Single sign-on is not available right now, try again later',
 	session_ended: 'Your session ended, sign in again',
+	retry: 'That sign-in was interrupted or replaced by another one. Sign in again.',
 	failed: 'Single sign-on failed, try again'
 };
 
+// A colliding username can be linked only by its owner signing in with the password, or else by an operator.
+const linkRequired = (password: boolean) =>
+	password
+		? 'An account with this username already exists. Sign in with its password, then link single sign-on on your account page.'
+		: 'An account with this username already exists. Ask an administrator to link your single sign-on account to it.';
+
 export const load: PageServerLoad = ({ url }) => {
+	const { offer } = server();
 	const reason = url.searchParams.get('sso');
 	return {
-		offer: server().offer,
-		message: reason === null ? undefined : (SSO_MESSAGES[reason] ?? SSO_MESSAGES.failed)
+		offer,
+		message:
+			reason === null
+				? undefined
+				: reason === 'link_required'
+					? linkRequired(offer.password)
+					: (SSO_MESSAGES[reason] ?? SSO_MESSAGES.failed)
 	};
 };
 [[- end]]

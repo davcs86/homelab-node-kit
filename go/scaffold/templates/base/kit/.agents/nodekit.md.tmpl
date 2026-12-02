@@ -76,8 +76,13 @@
   OIDC client), as `Authorization: Bearer <token>`. It must carry the scopes `[[.Name]]` and `groups`: the
   protected-resource metadata and the challenge list both, so a client that discovers them asks for them. Its roles
   are its `groups` claim's `[[.Name]]-<role>` groups, narrowed to its scopes; the provider answers no userinfo for
-  an MCP client. Personal access tokens are accepted too only with `MCP_ACCEPT_ACCESS_TOKENS=true`. The internal
-  token is refused on the MCP listener, and no MCP caller can reach user administration or tokens.
+  an MCP client. The platform's provider puts no username in an MCP access token, so MCP never creates an
+  account there: a person signs in once through the web app first (or an operator runs `admin create-external`);
+  until then MCP answers 403 naming that remedy. A provider that does put `preferred_username` in the access token
+  gets an account on first MCP use. Personal access tokens are accepted too only with
+  `MCP_ACCEPT_ACCESS_TOKENS=true`. `OIDC_ISSUER` and `MCP_OAUTH_ISSUER` must be the same issuer; the API refuses
+  to start otherwise. The internal token is refused on the MCP listener, and no MCP caller can reach user
+  administration or tokens.
 [[- else]]
 - MCP clients send a personal access token as `Authorization: Bearer <token>`. A person creates one[[if .HasUI]] on
   `/account/tokens`[[end]] or an operator with `[[.Name]]-api admin token create`; it acts as that person, with their
@@ -87,8 +92,8 @@
 [[- end]]
 - `external_accounts` in `nodekit.yaml` (default `provision`) governs people an external identity source vouches
   for: under `provision`, a person the configured issuer puts in a group `[[.Name]]-<role>` (a role in
-  `api/acl/roles.yaml`) gets an account on first use, with no cap or rate limit; a person in no such group is refused
-  and nothing is written. Set `existing` to refuse first use, and create or link accounts with
+  `api/acl/roles.yaml`) gets an account at their first sign-in that names them, with no cap or rate limit; a person in
+  no such group is refused and nothing is written. Set `existing` to refuse first use, and create or link accounts with
   `admin create-external` and `admin link`. A linked user's roles come from those groups only, never from assignments.
 [[- if .HasSSO]]
 - Single sign-on: `AUTH_MODE` chooses among [[range $i, $m := .AuthModes]][[if $i]], [[end]]`[[$m]]`[[end]] (default
@@ -99,9 +104,10 @@
   `<origin>/auth/callback`) and hands the person it proved to `CreateOIDCSession`; the API trusts its `OIDC_ISSUER` only.
 [[- end]]
 - Roles come from the provider's groups `[[.Name]]-<role>` only, re-read at every sign-in through it: after a group
-  is added or removed, every session of that person keeps the roles of their last sign-in until they sign in again;
-  nothing syncs in the background. Disabling a user here refuses their sign-in whatever their groups. The provider
-  also admits only people in the group `[[.Name]]`; the kit does nothing about that group.
+  is added or removed, every session and personal access token of that person keeps the roles of their last sign-in
+  until they sign in again or are disabled here; nothing syncs in the background. A sign-in that finds no role group
+  is refused and clears the roles recorded before. Disabling a user here refuses their sign-in whatever their groups.
+  The provider also admits only people in the group `[[.Name]]`; the kit does nothing about that group.
 - Every role in `api/acl/roles.yaml` must be a valid group name: matching `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` and at
   most 32 characters (no `_` or `.`); `nodekit check` fails otherwise.
 [[- if .HasLocal]]
@@ -111,7 +117,9 @@
 [[- end]]
 - The lock-out guard counts a directory user as a manager when the groups of their last sign-in gave a role holding
   `nodekit_users:manage`; it never refuses a sign-in, so a manager who loses the group stops counting at their next
-  sign-in.
+  sign-in. Where nobody signs in with a password (`AUTH_MODE` `oidc`), a local user's assigned roles count for
+  nothing, and `admin create` and `admin reset-password` are refused; `create-external`, `link`, `enable` and
+  `disable` still work.
 [[- if .RoleGroups]]
 - `edge-tenant.yml` lists the roles under `roles` and sets `groups: true` on its OIDC clients: the platform then
   creates each group `[[.Name]]-<role>` and releases the `groups` claim. Keep `roles` equal to `api/acl/roles.yaml`'s

@@ -13,8 +13,9 @@ import {
 	ssoSignIn
 } from './env';
 
-const ADMIN = roleGroup('admin');
-const oidcCookie = '__Secure-[[.Name]]_oidc';
+// People this file signs in hold a role without user administration, so it adds no administrator.
+const MEMBER = roleGroup('member');
+const oidcCookie = '__Host-[[.Name]]_oidc';
 
 const session = async (page: Page) =>
 	(await page.context().cookies()).find((c) => c.name === sessionCookie)?.value;
@@ -27,20 +28,19 @@ async function startAtLogin(page: Page) {
 test('the provider signs a person in, with a session token the browser did not hold', async ({
 	page
 }) => {
-	await page.context().addCookies([
-		{ name: sessionCookie, value: 'planted-elsewhere', domain: 'localhost', path: '/', secure: true }
-	]);
-	const who = ssoPerson(ADMIN);
+	const planted = { name: sessionCookie, value: 'planted-elsewhere', path: '/', secure: true };
+	await page.context().addCookies([{ ...planted, domain: new URL(origin).hostname }]);
+	const who = ssoPerson(MEMBER);
 	await ssoSignIn(page, who);
 	await expect(page.getByText(`Signed in as ${who.username}`)).toBeVisible();
 	expect(await session(page)).not.toBe('planted-elsewhere');
 });
 
 test('a person in none of this tenant\'s role groups is refused, with no session', async ({ page }) => {
-	await atProvider(ssoPerson(`other-${ADMIN}`, '[[.Name]]'));
+	await atProvider(ssoPerson(`other-${MEMBER}`, '[[.Name]]'));
 	await startAtLogin(page);
 	await expect(page).toHaveURL('/login?sso=no_access');
-	await expect(page.getByText('This account may not sign in here.')).toBeVisible();
+	await expect(page.getByText('This account may not sign in here')).toBeVisible();
 	expect(await session(page)).toBeUndefined();
 });
 
@@ -51,7 +51,7 @@ test('a callback is spent at its first use: replaying it signs nobody in', async
 			captured = r.allHeaders().then((h) => ({ url: r.url(), cookie: h.cookie ?? '' }));
 		}
 	});
-	await ssoSignIn(page, ssoPerson(ADMIN));
+	await ssoSignIn(page, ssoPerson(MEMBER));
 	const replay = await captured;
 	expect(replay?.cookie).toContain(oidcCookie);
 	const res = await page.request.get(replay!.url, {
@@ -59,12 +59,19 @@ test('a callback is spent at its first use: replaying it signs nobody in', async
 		maxRedirects: 0
 	});
 	expect(res.status()).toBe(303);
-	expect(res.headers().location).toBe('/login?sso=failed');
+	expect(res.headers().location).toBe('/login?sso=retry');
 	expect(res.headers()['set-cookie'] ?? '').not.toContain(`${sessionCookie}=`);
 });
 
+test('a stray navigation to the callback, with no sign-in under way, asks to sign in again', async ({ page }) => {
+	await page.goto('/auth/callback?code=forged&state=forged');
+	await expect(page).toHaveURL('/login?sso=retry');
+	await expect(page.getByText('That sign-in was interrupted or replaced by another one. Sign in again.')).toBeVisible();
+	expect(await session(page)).toBeUndefined();
+});
+
 test('a cross-origin POST starts no sign-in and no link, even with the session', async ({ page }) => {
-	await ssoSignIn(page, ssoPerson(ADMIN));
+	await ssoSignIn(page, ssoPerson(MEMBER));
 	// SvelteKit refuses a cross-site form post itself; the origin guard refuses every other shape.
 	for (const path of ['/auth/login', '/auth/link']) {
 		for (const body of [{ form: {} }, { data: {} }]) {
@@ -85,7 +92,7 @@ test('a cross-origin POST starts no sign-in and no link, even with the session',
 [[- if .HasLocal]]
 
 test('a first sign-in under a local username creates nothing and asks to link', async ({ page }) => {
-	await atProvider({ ...ssoPerson(ADMIN), username: member.username.toUpperCase() });
+	await atProvider({ ...ssoPerson(MEMBER), username: member.username.toUpperCase() });
 	await startAtLogin(page);
 	await expect(page).toHaveURL('/login?sso=link_required');
 	await expect(page.getByText('An account with this username already exists.')).toBeVisible();
@@ -97,7 +104,7 @@ test('linking asks the provider for a fresh sign-in and attaches it to the signe
 }) => {
 	await signIn(page, linker);
 	const before = await session(page);
-	const who = ssoPerson(ADMIN);
+	const who = ssoPerson(MEMBER);
 	await atProvider(who);
 	await page.goto('/account');
 	await page.getByRole('button', { name: 'Link single sign-on' }).click();

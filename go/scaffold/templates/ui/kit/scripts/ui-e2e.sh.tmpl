@@ -107,8 +107,8 @@ TOKEN="$(random 24)"
 export OIDC_ISSUER="$E2E_OIDC_ISSUER"
 [[- end]]
 [[- if and .HasSSO .HasMCP]]
-# The MCP listener is not under test here; it only needs settings it accepts.
-export MCP_OAUTH_ISSUER="https://${E2E_OIDC_CLIENT_ID}.invalid" MCP_OAUTH_RESOURCE="https://${E2E_OIDC_CLIENT_ID}.invalid/mcp"
+# The MCP listener is not under test here; it needs the one issuer and a resource it accepts.
+export MCP_OAUTH_ISSUER="$E2E_OIDC_ISSUER" MCP_OAUTH_RESOURCE="https://${E2E_OIDC_CLIENT_ID}.invalid/mcp"
 [[- end]]
 INTERNAL_API_TOKEN="$TOKEN" "$WORK/api" serve >"$WORK/api.log" 2>&1 &
 API_PID=$!

@@ -87,7 +87,13 @@ func assertRoleGroups(t *testing.T, files map[string][]byte, keys bool) {
 	if len(m.OIDC) != 2 {
 		t.Fatalf("oidc clients %v, want a web and an mcp client", m.OIDC)
 	}
-	notes := string(files[".agents/nodekit.md"])
+	notes := strings.Join(strings.Fields(string(files[".agents/nodekit.md"])), " ")
+	for _, p := range []string{"MCP never creates an account there", "signs in once through the web app first",
+		"gets an account on first MCP use", "until then MCP answers 403 naming that remedy"} {
+		if !strings.Contains(notes, p) {
+			t.Errorf("the notes do not say %q", p)
+		}
+	}
 	if keys {
 		if m.Roles == nil || !slices.Equal(*m.Roles, generatedRoles()) {
 			t.Errorf("roles %v, want %v", m.Roles, generatedRoles())
@@ -120,6 +126,44 @@ func assertRoleGroups(t *testing.T, files map[string][]byte, keys bool) {
 func TestSSOManifestFollowsTheVendoredSchema(t *testing.T) {
 	for name, config := range ssoConfigs {
 		t.Run(name, func(t *testing.T) { assertRoleGroups(t, rendered(t, config), schemaHasRoleGroups()) })
+	}
+}
+
+// TestVendoredSchemaDefinesRoleGroups pins, apart from schemaHasRoleGroups, what the copy recorded in
+// edgeschema/SOURCE (homelab-edge bf8e5f1) holds, so a change of shape cannot make detector and test agree on "none".
+func TestVendoredSchemaDefinesRoleGroups(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("edgeschema", "SOURCE"))
+	if err != nil || !strings.Contains(string(source), "at commit bf8e5f1.") {
+		t.Fatalf("edgeschema/SOURCE records another commit (%v): check the new copy and update this pin", err)
+	}
+	var s struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Defs       map[string]struct {
+			OneOf []struct {
+				Properties map[string]struct {
+					Type  string `json:"type"`
+					Const string `json:"const"`
+				} `json:"properties"`
+			} `json:"oneOf"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(vendoredSchemaJSON, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Properties["roles"] == nil {
+		t.Error("no top-level roles")
+	}
+	kinds := map[string]bool{}
+	for _, c := range s.Defs["oidc_client"].OneOf {
+		if c.Properties["groups"].Type == "boolean" {
+			kinds[c.Properties["client"].Const] = true
+		}
+	}
+	if !kinds["web"] || !kinds["mcp"] {
+		t.Errorf("groups: boolean on clients %v, want web and mcp", kinds)
+	}
+	if !schemaHasRoleGroups() {
+		t.Error("the detector does not see what the schema defines")
 	}
 }
 
