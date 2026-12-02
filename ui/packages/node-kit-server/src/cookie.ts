@@ -1,7 +1,7 @@
 import type { Cookies } from '@sveltejs/kit';
 
 const ATTRIBUTES = { path: '/', httpOnly: true, secure: true, sameSite: 'lax' } as const;
-// Twin of the API's session token (go/session): 32 bytes, base64url without padding.
+// Twin of go/session's token: 32 bytes, base64url without padding; testdata/session-tokens.json holds both.
 const SESSION_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 /** The session cookie, `__Secure-<appName>_session`; it expires when the API's session does. */

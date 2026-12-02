@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { sessionCookie } from '../src/index.js';
 import { SESSION_TOKEN as TOKEN, fakeEvent } from './stub-api.js';
@@ -30,6 +31,23 @@ describe('sessionCookie', () => {
 		for (const value of [`${TOKEN}\r\nx`, `${TOKEN.slice(1)}é`, `${TOKEN.slice(1)} `, 'short']) {
 			const { event } = fakeEvent({ cookies: { '__Secure-reports_session': value } });
 			expect(sessionCookie.read(event.cookies, 'reports')).toBeUndefined();
+		}
+	});
+
+	it('reads exactly the tokens the API issues, as the shared fixture lists them', () => {
+		// The same file holds go/session to this format.
+		const fixture = JSON.parse(
+			readFileSync(new URL('../../../../testdata/session-tokens.json', import.meta.url), 'utf8')
+		) as { valid: string[]; invalid: { case: string; token: string }[] };
+		expect(fixture.valid.length).toBeGreaterThan(0);
+		expect(fixture.invalid.length).toBeGreaterThan(0);
+		for (const token of fixture.valid) {
+			const { event } = fakeEvent({ cookies: { '__Secure-reports_session': token } });
+			expect(sessionCookie.read(event.cookies, 'reports'), token).toBe(token);
+		}
+		for (const { case: name, token } of fixture.invalid) {
+			const { event } = fakeEvent({ cookies: { '__Secure-reports_session': token } });
+			expect(sessionCookie.read(event.cookies, 'reports'), name).toBeUndefined();
 		}
 	});
 });

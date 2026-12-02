@@ -48,7 +48,11 @@ func hashOf(token string) string {
 }
 
 // wellFormed rejects anything that newToken could not have produced before it reaches the database.
+// The length check matters: the decoder skips CR and LF.
 func wellFormed(token string) bool {
+	if len(token) != base64.RawURLEncoding.EncodedLen(tokenBytes) {
+		return false
+	}
 	b, err := decode(token)
 	return err == nil && len(b) == tokenBytes
 }
