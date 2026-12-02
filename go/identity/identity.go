@@ -227,10 +227,8 @@ type Admitted struct {
 	Created bool
 }
 
-// Admit returns the enabled holder of the admission's identity when it has at least one role, else, under
-// ProvisionAccounts and with at least one role, creates one with no password in one write transaction. Otherwise it
-// refuses: a disabled holder is ErrDisabled, no role ErrNoRole (a holder's recorded roles are cleared, nothing else
-// written), ExistingAccounts ErrNotLinked, another user's username ErrLinkRequired.
+// Admit lets in the enabled holder of the identity, or creates one under ProvisionAccounts, given a role. Refusals write
+// nothing but a holder's cleared roles: ErrNoRole (with the holder's id), ErrDisabled, ErrNotLinked, ErrLinkRequired.
 func Admit(ctx context.Context, db *store.DB, a Admission) (Admitted, error) {
 	res := a.Result
 	if res.Issuer == "" || res.Subject == "" || res.Issuer == LocalIssuer {
@@ -291,7 +289,7 @@ func Admit(ctx context.Context, db *store.DB, a Admission) (Admitted, error) {
 		}
 	}
 	if err == nil && noRole {
-		err = ErrNoRole
+		return Admitted{ID: out.ID, Username: out.Username}, ErrNoRole
 	}
 	if err != nil {
 		return Admitted{}, err

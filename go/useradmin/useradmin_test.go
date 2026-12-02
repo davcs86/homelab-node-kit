@@ -406,9 +406,8 @@ func TestLinkSignedIn(t *testing.T) {
 	}
 }
 
-// TestWithoutLocalSignInOnlyDirectoryManagersCount: when nobody can sign in with a password, a local user's assigned
-// managing role counts for nothing, so the last directory administrator cannot be disabled while only such a local
-// user remains; a second directory administrator lets it.
+// TestWithoutLocalSignInOnlyDirectoryManagersCount: without password sign-in a local manager counts for nothing, so
+// the last directory administrator cannot be disabled; a second one lets it.
 func TestWithoutLocalSignInOnlyDirectoryManagersCount(t *testing.T) {
 	db, rs := kittest.OpenWith(t, kittest.AdminRolesYAML)
 	ctx := context.Background()
@@ -431,5 +430,26 @@ func TestWithoutLocalSignInOnlyDirectoryManagersCount(t *testing.T) {
 	}
 	if err := both.SetDisabled(ctx, host, dn, true); err != nil {
 		t.Fatalf("with password sign-in, the local administrator remains: %v", err)
+	}
+}
+
+// TestRefusedHolderIsAuditedByID: a holder refused for holding no role group is named in the audit line.
+func TestRefusedHolderIsAuditedByID(t *testing.T) {
+	db, rs := kittest.OpenWith(t, kittest.AdminRolesYAML)
+	var logs bytes.Buffer
+	admin := useradmin.New(db, rs, slog.New(slog.NewJSONHandler(&logs, nil)))
+	id := signIn(t, admin, "dm", "t-reader")
+	logs.Reset()
+	_, err := admin.Admit(context.Background(), identity.Result{Issuer: "https://sso.example.test", Subject: "dm", Username: "dm",
+		Groups: []string{"u-reader"}}, "t-", identity.ProvisionAccounts, true)
+	if !errors.Is(err, identity.ErrNoRole) {
+		t.Fatalf("err %v, want ErrNoRole", err)
+	}
+	var l auditLine
+	if err := json.Unmarshal(logs.Bytes(), &l); err != nil {
+		t.Fatalf("%v: %q", err, logs.String())
+	}
+	if l.Action != "ProvisionUser" || l.Target != id || l.Outcome != "no_role" {
+		t.Fatalf("audit line %+v, want ProvisionUser of %s refused no_role", l, id)
 	}
 }
