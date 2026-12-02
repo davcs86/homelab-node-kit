@@ -8,10 +8,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -31,24 +34,54 @@ func open(dsn string, maxConns int) error {
 	return err
 }
 
-// TestPlaintextIsRefusedUnlessEveryHostIsLoopback: a remote host must get TLS on every attempt.
-func TestPlaintextIsRefusedUnlessEveryHostIsLoopback(t *testing.T) {
+// caFile writes a PEM certificate to a file and returns its path.
+func caFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	der := selfSigned(t).Certificate[0]
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestRemoteHostsMustVerifyTheServer: an attempt to a host that is not loopback or a Unix socket must verify
+// the server's certificate chain (verify-ca, or require with a CA file, which pgx makes verify-ca) and, for
+// verify-full, its name. Loopback and sockets may use any mode.
+func TestRemoteHostsMustVerifyTheServer(t *testing.T) {
+	ca := caFile(t)
 	const creds = "postgres://role-x:secret-x@"
+	remote := creds + "db.example.test:5432/db_x?connect_timeout=1"
+	remotes := creds + "db1.example.test:5432,db2.example.test:5432/db_x?connect_timeout=1"
 	for _, c := range []struct {
 		dsn     string
 		refused bool
 	}{
-		{creds + "db.example.test:5432/db_x?sslmode=disable", true},
-		{creds + "db.example.test:5432/db_x?sslmode=allow", true},
-		{creds + "db.example.test:5432/db_x?sslmode=prefer", true},
-		{creds + "db.example.test:5432/db_x", true},
+		{remote + "&sslmode=disable", true},
+		{remote + "&sslmode=allow", true},
+		{remote + "&sslmode=prefer", true},
+		{remote, true},
+		{remote + "&sslmode=require", true},
+		{remote + "&sslmode=verify-ca", false},
+		{remote + "&sslmode=verify-full", false},
+		{remote + "&sslmode=disable&sslrootcert=" + ca, true},
+		{remote + "&sslmode=allow&sslrootcert=" + ca, true},
+		{remote + "&sslmode=prefer&sslrootcert=" + ca, true},
+		{remote + "&sslrootcert=" + ca, true},
+		{remote + "&sslmode=require&sslrootcert=" + ca, false},
+		{remote + "&sslmode=verify-ca&sslrootcert=" + ca, false},
+		{remote + "&sslmode=verify-full&sslrootcert=" + ca, false},
+		// pgx turns sslrootcert=system into verify-full against the system's roots, whatever sslmode says.
+		{remote + "&sslmode=disable&sslrootcert=system", false},
+		{remotes + "&sslmode=verify-full&sslrootcert=" + ca, false},
+		{remotes + "&sslmode=prefer&sslrootcert=" + ca, true},
+		{remotes + "&sslmode=require", true},
 		{creds + "localhost:5432/db_x?sslmode=disable", true},
 		{creds + "127.0.0.1:1,db.example.test:5432/db_x?sslmode=disable", true},
-		{creds + "db.example.test:5432/db_x?sslmode=require&connect_timeout=1", false},
-		{creds + "db.example.test:5432/db_x?sslmode=verify-ca&connect_timeout=1", false},
-		{creds + "db.example.test:5432/db_x?sslmode=verify-full&connect_timeout=1", false},
+		{creds + "127.0.0.1:1,db.example.test:5432/db_x?sslmode=require", true},
 		{creds + "127.0.0.1:1/db_x?sslmode=disable", false},
 		{creds + "127.0.0.1:1/db_x?sslmode=prefer", false},
+		{creds + "127.0.0.1:1/db_x?sslmode=require", false},
 		{creds + "127.0.0.1:1/db_x", false},
 		{creds + "[::1]:1/db_x?sslmode=disable", false},
 		{creds + "127.0.0.1:1,[::1]:1/db_x?sslmode=allow", false},
@@ -61,13 +94,34 @@ func TestPlaintextIsRefusedUnlessEveryHostIsLoopback(t *testing.T) {
 		if got := errors.Is(err, store.ErrConnectionString); got != c.refused {
 			t.Errorf("%s: refused %t, want %t: %v", c.dsn, got, c.refused, err)
 		}
-		if c.refused && !strings.Contains(err.Error(), "sslmode") {
-			t.Errorf("%s: refusal %q does not name sslmode", c.dsn, err)
+		if c.refused && (!strings.Contains(err.Error(), "sslmode") || !strings.Contains(err.Error(), "verify-full or verify-ca")) {
+			t.Errorf("%s: refusal %q does not name sslmode and the accepted modes", c.dsn, err)
 		}
-		for _, v := range []string{"role-x", "secret-x", "db_x", "db.example.test"} {
+		for _, v := range []string{"role-x", "secret-x", "db_x", "example.test", ca} {
 			if strings.Contains(err.Error(), v) {
 				t.Errorf("%s: error %q holds %q", c.dsn, err, v)
 			}
+		}
+	}
+}
+
+// TestAnUnreadableCAFileIsRefusedAsSuch: the refusal says what is wrong with the file and never names it.
+func TestAnUnreadableCAFileIsRefusedAsSuch(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-ca.pem")
+	notPEM := filepath.Join(t.TempDir(), "not-a-ca.pem")
+	if err := os.WriteFile(notPEM, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		missing: "the CA file named by sslrootcert cannot be read",
+		notPEM:  "the CA file named by sslrootcert holds no PEM certificate",
+	} {
+		err := open("postgres://role-x@db.example.test:5432/db_x?sslmode=verify-full&sslrootcert="+path, 0)
+		if !errors.Is(err, store.ErrConnectionString) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want a refusal saying %q", filepath.Base(path), err, want)
+		}
+		if err != nil && strings.Contains(err.Error(), filepath.Base(path)) {
+			t.Errorf("error %q names the file", err)
 		}
 	}
 }

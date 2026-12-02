@@ -60,10 +60,16 @@ func open(ctx context.Context, cfg store.Config) (*sql.DB, *sql.DB, error) {
 
 func connect(ctx context.Context, dsn string, maxConns int) (*sql.DB, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
-	if dsn == "" || err != nil {
+	// Matched on pgconn's own words: its errors quote the file's path, which must not reach ours.
+	switch {
+	case err != nil && strings.Contains(err.Error(), "unable to read CA file"):
+		return nil, fmt.Errorf("%w: the CA file named by sslrootcert cannot be read", store.ErrConnectionString)
+	case err != nil && strings.Contains(err.Error(), "unable to add CA to cert pool"):
+		return nil, fmt.Errorf("%w: the CA file named by sslrootcert holds no PEM certificate", store.ErrConnectionString)
+	case dsn == "" || err != nil:
 		return nil, fmt.Errorf("%w: it is empty or does not parse", store.ErrConnectionString)
 	}
-	if err := requireTLS(cfg.ConnConfig.Config); err != nil {
+	if err := requireVerifiedTLS(cfg.ConnConfig.Config); err != nil {
 		return nil, err
 	}
 	// Exec sends each statement as one unnamed parse-bind-execute: nothing outlives a transaction.
@@ -83,19 +89,25 @@ func connect(ctx context.Context, dsn string, maxConns int) (*sql.DB, error) {
 	return db, nil
 }
 
-// requireTLS refuses a configuration under which any attempt could be plaintext, unless every host is a
-// loopback address or a Unix socket. pgx tries cfg, then each fallback.
-func requireTLS(cfg pgconn.Config) error {
-	plaintext, local := cfg.TLSConfig == nil, loopback(cfg.Host)
+// requireVerifiedTLS refuses a configuration under which any attempt (cfg, then each fallback) would not verify
+// the server's certificate, unless every host is a loopback address or a Unix socket.
+func requireVerifiedTLS(cfg pgconn.Config) error {
+	unverified, local := !verifies(cfg.TLSConfig), loopback(cfg.Host)
 	for _, f := range cfg.Fallbacks {
-		plaintext = plaintext || f.TLSConfig == nil
+		unverified = unverified || !verifies(f.TLSConfig)
 		local = local && loopback(f.Host)
 	}
-	if plaintext && !local {
-		return fmt.Errorf("%w: its sslmode allows plaintext to a host that is not a loopback address or a Unix socket;"+
-			" use sslmode=verify-full", store.ErrConnectionString)
+	if unverified && !local {
+		return fmt.Errorf("%w: for a host that is not a loopback address or a Unix socket, sslmode must be"+
+			" verify-full or verify-ca, which verify the server's certificate", store.ErrConnectionString)
 	}
 	return nil
+}
+
+// verifies is true for pgx's verify-full (Go's own chain and name check) and verify-ca (chain only, in
+// VerifyPeerCertificate); plaintext, allow, prefer and require without a CA file skip verification.
+func verifies(c *tls.Config) bool {
+	return c != nil && (!c.InsecureSkipVerify || c.VerifyPeerCertificate != nil)
 }
 
 // loopback is true for a loopback IP address or a Unix socket directory; a name, even localhost, is not.
