@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -140,25 +141,23 @@ func rowsOf(t *testing.T, db *store.DB, q string, args ...any) [][]string {
 	return out
 }
 
-// checks returns the expression of each CHECK in a CREATE TABLE statement.
+// checks returns the expression of each CHECK in a CREATE TABLE statement; an unterminated one is dropped.
 func checks(sql string) []string {
 	var out []string
-	for rest := sql; ; {
-		_, after, ok := strings.Cut(rest, "CHECK (")
-		if !ok {
-			return out
-		}
+	for _, at := range checkStart.FindAllStringIndex(sql, -1) {
 		depth := 1
-		for i, r := range after {
+		for i, r := range sql[at[1]:] {
 			depth += map[rune]int{'(': 1, ')': -1}[r]
 			if depth == 0 {
-				out = append(out, after[:i])
-				rest = after[i:]
+				out = append(out, sql[at[1]:at[1]+i])
 				break
 			}
 		}
 	}
+	return out
 }
+
+var checkStart = regexp.MustCompile(`\bCHECK\s*\(`)
 
 // expr normalises a PostgreSQL expression to SQLite's spelling: no casts, no outer parentheses.
 func expr(e string) string {
@@ -319,6 +318,19 @@ func TestUsernameRulePerDialect(t *testing.T) {
 				AND collation_name IS DISTINCT FROM 'C'`) {
 				t.Errorf("postgres: text column not bytewise: %s", c[0])
 			}
+		}
+	}
+}
+
+func TestChecksParser(t *testing.T) {
+	for sql, want := range map[string][]string{
+		"CREATE TABLE t (a INTEGER CHECK (a IN (0, 1)), b TEXT CHECK(b <> ''))": {"a IN (0, 1)", "b <> ''"},
+		"CREATE TABLE t (a INTEGER CHECK (a > (1)) STRICT":                      {"a > (1)"},
+		"CREATE TABLE t (a INTEGER CHECK (a > 0":                                nil,
+		"CREATE TABLE t (a INTEGER)":                                            nil,
+	} {
+		if got := checks(sql); !slices.Equal(got, want) {
+			t.Errorf("checks(%q) = %q, want %q", sql, got, want)
 		}
 	}
 }
