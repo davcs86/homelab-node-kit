@@ -1,0 +1,265 @@
+package scaffold
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+)
+
+var uiConfig = strings.Replace(baseConfig, "parts: [api]", "parts: [api, ui]", 1)
+
+// uiPaths are files the UI part must generate, kit-owned and tenant-owned.
+var uiPaths = []string{
+	"ui/Dockerfile", "ui/vite.config.ts", "ui/tsconfig.json", "ui/src/hooks.server.ts", "ui/src/env.ts",
+	"ui/src/lib/server/api.ts", "ui/src/routes/login/+page.svelte", "ui/src/routes/logout/+server.ts",
+	"ui/src/routes/(app)/account/+page.svelte", "ui/src/routes/healthz/+server.ts",
+	"ui/src/routes/healthz/api/+server.ts", "ui/playwright.config.ts", "ui/playwright.visual.config.ts",
+	"ui/e2e/auth.spec.ts", "ui/package.json", "ui/src/app.html", "ui/src/routes/(app)/+page.svelte",
+	"ui/src/lib/gen/reports/v1/reports_pb.ts", "scripts/ui-e2e.sh", "scripts/ui-smoke.sh",
+}
+
+func manifestOf(t *testing.T, dir string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, ManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestUIPartGeneratesTheUI(t *testing.T) {
+	dir := newRepo(t, uiConfig)
+	tree := snapshot(t, dir)
+	for _, p := range uiPaths {
+		if _, ok := tree[filepath.FromSlash(p)]; !ok {
+			t.Errorf("parts [api, ui] did not generate %s", p)
+		}
+	}
+	if !strings.Contains(tree["buf.gen.yaml"].data, "protoc-gen-es") {
+		t.Error("buf.gen.yaml does not generate TypeScript for the UI")
+	}
+	pkg := tree[filepath.FromSlash(UIPackageFile)].data
+	for _, name := range []string{"@hom3lab/node-kit-server", "@hom3lab/node-kit-ui"} {
+		if !strings.Contains(pkg, `"`+name+`": "0.0.0"`) {
+			t.Errorf("%s does not pin %s at the kit version 0.0.0", UIPackageFile, name)
+		}
+	}
+	for _, forbidden := range []string{"overrides", "file:", "link:", "workspace:", kitPath} {
+		if strings.Contains(pkg, forbidden) {
+			t.Errorf("%s holds %q: the generated UI installs the published packages only", UIPackageFile, forbidden)
+		}
+	}
+
+	m := manifestOf(t, dir)
+	routes, _ := m["routes"].(map[string]any)
+	if len(routes) != 1 || routes["ui"] == nil {
+		t.Fatalf("routes %v, want the ui route only", routes)
+	}
+	if svc := routes["ui"].(map[string]any)["service"]; svc != "ui" {
+		t.Fatalf("the ui route goes to service %v", svc)
+	}
+	ui, _ := m["services"].(map[string]any)["ui"].(map[string]any)
+	env, _ := ui["env"].(map[string]any)
+	for k, v := range map[string]string{
+		"INTERNAL_API_TOKEN": "${secret.internal_api_token}",
+		"API_BASE_URL":       "http://${service.api.host}:8080",
+		"ORIGIN":             "${route.ui.origin}",
+	} {
+		if env[k] != v {
+			t.Errorf("services.ui.env.%s = %v, want %s", k, env[k], v)
+		}
+	}
+	if images, _ := m["images"].(map[string]any); images["ui"] == nil {
+		t.Error("the manifest has no ui image")
+	}
+	if err := CheckManifest(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAPIOnlyGeneratesNoUI(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	for p := range snapshot(t, dir) {
+		if strings.HasPrefix(p, "ui"+string(filepath.Separator)) || strings.HasPrefix(p, filepath.Join("scripts", "ui-")) {
+			t.Errorf("parts [api] generated %s", p)
+		}
+	}
+	m := manifestOf(t, dir)
+	if m["routes"] != nil {
+		t.Errorf("an API-only manifest has routes: %v", m["routes"])
+	}
+	if m["services"].(map[string]any)["ui"] != nil || m["images"].(map[string]any)["ui"] != nil {
+		t.Error("an API-only manifest has a ui service or image")
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "buf.gen.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte("protoc-gen-es")) {
+		t.Error("an API-only buf.gen.yaml generates TypeScript")
+	}
+}
+
+func TestAddUIMatchesNew(t *testing.T) {
+	added := newRepo(t, baseConfig)
+	var out bytes.Buffer
+	if err := Add(context.Background(), added, "ui", &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "${route.ui.origin}") {
+		t.Fatalf("add ui did not print the ui manifest entries:\n%s", out.String())
+	}
+	fresh := newRepo(t, uiConfig)
+	want, got := snapshot(t, fresh), snapshot(t, added)
+	// add never edits the tenant's manifest; it prints what to merge.
+	delete(want, ManifestFile)
+	delete(got, ManifestFile)
+	if d := diffTrees(want, got); len(d) > 0 {
+		t.Fatalf("add ui and new with [api, ui] differ:\n%s", strings.Join(d, "\n"))
+	}
+
+	problems, err := Check(added)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []string{"images.ui", "routes.ui", "services.ui"} {
+		if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, entry) }) {
+			t.Errorf("before the merge, problems %v do not name %s", problems, entry)
+		}
+	}
+	manifest, err := os.ReadFile(filepath.Join(fresh, ManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(added, ManifestFile), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if problems, err := Check(added); err != nil || len(problems) > 0 {
+		t.Fatalf("after the merge: problems %v, err %v", problems, err)
+	}
+}
+
+func TestCheckCoversUIFiles(t *testing.T) {
+	dir := newRepo(t, uiConfig)
+	tenantFile := filepath.Join(dir, "ui", "src", "routes", "(app)", "+page.svelte")
+	appendTo(t, tenantFile, "\n<p>A tenant edit.</p>\n")
+	if problems, err := Check(dir); err != nil || len(problems) > 0 {
+		t.Fatalf("after a tenant edit: problems %v, err %v", problems, err)
+	}
+	for _, kitFile := range []string{
+		filepath.Join("ui", "src", "hooks.server.ts"),
+		filepath.Join("ui", "src", "routes", "login", "+page.svelte"),
+		filepath.Join("ui", "Dockerfile"),
+	} {
+		full := filepath.Join(dir, kitFile)
+		before, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		appendTo(t, full, "\n")
+		problems, err := Check(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, kitFile) }) {
+			t.Errorf("problems %v do not name %s", problems, kitFile)
+		}
+		if err := os.WriteFile(full, before, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pkg := filepath.Join(dir, filepath.FromSlash(UIPackageFile))
+	b, err := os.ReadFile(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pkg, bytes.Replace(b, []byte(`"@hom3lab/node-kit-ui": "0.0.0"`), []byte(`"@hom3lab/node-kit-ui": "^0.0.0"`), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	problems, err := Check(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "@hom3lab/node-kit-ui") }) {
+		t.Fatalf("problems %v do not name the unpinned kit package", problems)
+	}
+}
+
+func TestUpgradeMovesTheUIKitPackages(t *testing.T) {
+	dir := newRepo(t, uiConfig)
+	if err := Upgrade(context.Background(), dir, "v0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(UIPackageFile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"@hom3lab/node-kit-server", "@hom3lab/node-kit-ui"} {
+		if !bytes.Contains(b, []byte(`"`+name+`": "0.0.1"`)) {
+			t.Errorf("after upgrade, %s does not pin %s at 0.0.1:\n%s", UIPackageFile, name, b)
+		}
+	}
+	if problems, err := Check(dir); err != nil || len(problems) > 0 {
+		t.Fatalf("after upgrade: problems %v, err %v", problems, err)
+	}
+}
+
+// TestRuntimeBasesAreTheKitPins: every generated Dockerfile's final stage runs on the kit's pinned base.
+func TestRuntimeBasesAreTheKitPins(t *testing.T) {
+	want := map[string]string{"api/Dockerfile": apiRuntimeImage, "ui/Dockerfile": uiRuntimeImage}
+	seen := map[string]bool{}
+	for name, dir := range generatedRepos(t) {
+		for p, image := range want {
+			b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
+			if os.IsNotExist(err) {
+				continue
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			seen[p] = true
+			if got := runtimeBase(b); got != image {
+				t.Errorf("%s: %s runs on %q, want the kit's %q", name, p, got, image)
+			}
+		}
+	}
+	for p := range want {
+		if !seen[p] {
+			t.Errorf("no covering configuration generates %s", p)
+		}
+	}
+	for _, image := range []string{apiRuntimeImage, uiRuntimeImage} {
+		if !strings.Contains(image, "@sha256:") {
+			t.Errorf("%s is not pinned by digest", image)
+		}
+	}
+	// The UI runs on the Node the codegen image pins.
+	codegen, err := os.ReadFile(filepath.Join(kitPath, "..", "codegen", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(codegen, []byte("\nFROM "+uiRuntimeImage+"\n")) {
+		t.Errorf("codegen/Dockerfile does not use %s", uiRuntimeImage)
+	}
+}
+
+// runtimeBase is the image of a Dockerfile's last FROM line.
+func runtimeBase(dockerfile []byte) string {
+	base := ""
+	for _, line := range strings.Split(string(dockerfile), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && strings.EqualFold(f[0], "FROM") {
+			base = f[1]
+		}
+	}
+	return base
+}

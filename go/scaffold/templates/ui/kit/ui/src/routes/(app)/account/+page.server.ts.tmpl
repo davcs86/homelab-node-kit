@@ -1,0 +1,29 @@
+import { fail } from '@sveltejs/kit';
+import { toHttpError } from '@hom3lab/node-kit-server';
+import { server } from '../../../lib/server/api.js';
+import type { Actions } from './$types';
+
+export const actions: Actions = {
+	default: async (event) => {
+		const form = await event.request.formData();
+		const current = form.get('current');
+		const next = form.get('next');
+		if (typeof current !== 'string' || !current || typeof next !== 'string' || !next) {
+			return fail(400, { message: 'Enter your current and your new password' });
+		}
+		try {
+			await server()
+				.api.forRequest(event)
+				.session.changePassword({ currentPassword: current, newPassword: next });
+		} catch (e) {
+			const err = toHttpError(e);
+			// The API answers a wrong current password and a refused new one with invalid_argument.
+			const message =
+				err.status === 400
+					? 'The current password is wrong, or the new one is not allowed'
+					: err.body.message;
+			return fail(err.status, { message });
+		}
+		return { saved: true };
+	}
+};

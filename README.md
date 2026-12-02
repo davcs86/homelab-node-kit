@@ -19,6 +19,9 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `go/cmd/nodekit/`, `go/scaffold/` | The scaffolder: `nodekit new`, `add`, `check`, `upgrade`, `gen`; templates under `go/scaffold/templates/`, the edge manifest schema vendored under `go/scaffold/edgeschema/` |
 | `ui/packages/node-kit-server/` | `@hom3lab/node-kit-server`, the SvelteKit server side of a tenant UI: environment, origin check, session cookie, the typed Connect client, sign-in and health routes; its generated code is committed under `src/gen/` |
 | `testdata/configs/` | The covering set of `nodekit.yaml` files that CI generates tenants from |
+| `testdata/session-tokens.json` | Valid and invalid session tokens; `go/session` and `node-kit-server` are both tested against it |
+| `scripts/generated-ui-smoke.sh` | Builds and tests a generated tenant's UI against this checkout's UI packages (packed, through pnpm overrides in that copy only) |
+| `skills/add-screen/` | How an agent adds a screen to a generated UI |
 
 A method without an `access` option fails code generation.
 
@@ -31,9 +34,10 @@ go vet ./...
 go test -race ./...
 ```
 
-The scaffold tests generate and test real tenant repositories: they need `buf`, `protoc-gen-go` and
-`protoc-gen-connect-go` on `PATH` at the versions in `codegen/Dockerfile`, and network access for Go modules
-and the protovalidate dependency.
+The scaffold tests generate and test real tenant repositories: they need `buf`, `protoc-gen-go`,
+`protoc-gen-connect-go` and `protoc-gen-es` on `PATH` at the versions in `codegen/Dockerfile` (`protoc-gen-es`:
+`npm ci --prefix codegen`, then `codegen/node_modules/.bin`), and network access for Go modules and the
+protovalidate dependency.
 
 The UI packages (from `ui/`, Node 24 and pnpm):
 
@@ -50,7 +54,7 @@ go -C go run ./cmd/nodekit new --config ../testdata/configs/api-local.yaml --kit
 
 `nodekit.yaml` names the tenant's `repository` (for example `github.com/<owner>/<name>`, also its Go module path
 unless `module` is given) and `image.registry` (for example `ghcr.io/<owner>`; the API image is
-`<registry>/<name>-api`). `--kit-path` points the tenant's `go.mod` at this checkout until the kit is released. `nodekit new` ends by running
+`<registry>/<name>-api`, the UI image `<registry>/<name>-ui`). `--kit-path` points the tenant's `go.mod` at this checkout until the kit is released. `nodekit new` ends by running
 `nodekit gen`, which uses the codegen image `ghcr.io/davcs86/homelab-node-kit/codegen:<kit>`; set
 `NODEKIT_CODEGEN=local` to use `buf` and the plugins on `PATH` instead. Inside a tenant the scaffolder runs as
 `go tool nodekit`, pinned by the tenant's `go.mod`. Files whose first line (second after a shebang) is
@@ -60,6 +64,15 @@ rules for agents live in the kit-owned `.agents/nodekit.md`. `add` prints the ma
 `check` fails until `edge-tenant.yml` holds the entries of every configured part. A generated API serves
 the kit's `SessionService` beside its own service, through the same chain; `AUTH_MODE` decides whether password
 sign-in is open.
+
+With `ui` in `parts` (`nodekit new`, or `nodekit add ui` later), the tenant gets a SvelteKit app in `ui/` on
+`@hom3lab/node-kit-server` and `@hom3lab/node-kit-ui`, pinned in `ui/package.json` at the kit version (`check`
+holds them there, `upgrade` moves them): sign-in, sign-out, account and home pages, `/healthz` and `/healthz/api`,
+its end-to-end and visual-test setup (`scripts/ui-e2e.sh`), an image (`ui/Dockerfile`, `scripts/ui-smoke.sh`),
+TypeScript for the tenant's contracts in `ui/src/lib/gen/`, and the manifest's `ui` image, route and service. The
+UI is the only routed service; the API stays unpublished. `ui/pnpm-lock.yaml` is the tenant's, written by its first
+`pnpm install`. Until the packages are published, run `scripts/generated-ui-smoke.sh <tenant>` to install them
+from this checkout.
 
 ## Code generation
 

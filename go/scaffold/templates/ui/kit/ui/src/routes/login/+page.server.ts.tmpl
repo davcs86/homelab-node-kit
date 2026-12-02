@@ -1,0 +1,24 @@
+import { fail, isHttpError, redirect } from '@sveltejs/kit';
+import { auth } from '@hom3lab/node-kit-server';
+import { server } from '../../lib/server/api.js';
+import type { Actions } from './$types';
+
+export const actions: Actions = {
+	default: async (event) => {
+		const form = await event.request.formData();
+		const username = form.get('username');
+		const password = form.get('password');
+		if (typeof username !== 'string' || !username || typeof password !== 'string' || !password) {
+			return fail(400, { message: 'Enter your username and password' });
+		}
+		try {
+			await auth.signIn(event, server().api, { username, password });
+		} catch (err) {
+			if (!isHttpError(err)) throw err;
+			const message =
+				err.status === 401 ? 'The username or password is not right' : err.body.message;
+			return fail(err.status, { message });
+		}
+		redirect(303, '/');
+	}
+};

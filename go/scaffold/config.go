@@ -30,7 +30,7 @@ type Config struct {
 	Exposure    string   `yaml:"exposure"`
 }
 
-// Image says where the tenant's images are pushed: <registry>/<name>-api.
+// Image says where the tenant's images are pushed: <registry>/<name>-api and <registry>/<name>-ui.
 type Image struct {
 	Registry string `yaml:"registry"`
 }
@@ -53,7 +53,7 @@ var (
 	AvailableStores          = []string{"sqlite"}
 	AvailableIdentitySources = []string{"local"}
 
-	plannedParts   = []string{"ui", "mcp"}
+	plannedParts   = []string{"mcp"}
 	plannedStores  = []string{"postgres"}
 	plannedSources = []string{"ldap", "sso"}
 	serviceAuths   = []string{"token"}

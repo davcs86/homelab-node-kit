@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Starts the API with two fresh accounts and the built UI, runs the UI's end-to-end tests, then stops the API for
+# the api-down project. `visual [args]` runs the visual tests instead. Needs Go, pnpm and ui/ installed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+WORK="$(mktemp -d)"
+API_PID=""
+UI_PID=""
+API_URL="http://127.0.0.1:8080"
+export E2E_ORIGIN="http://localhost:${E2E_UI_PORT:-13000}"
+
+cleanup() {
+  local code=$?
+  [ -z "$UI_PID" ] || kill "$UI_PID" 2>/dev/null || true
+  [ -z "$API_PID" ] || kill "$API_PID" 2>/dev/null || true
+  if [ "$code" -ne 0 ]; then
+    for log in "$WORK"/*.log; do [ -f "$log" ] && { echo "== $log" >&2; tail -n 50 "$log" >&2; }; done
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+random() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+
+wait_for() {
+  local _
+  for _ in $(seq 1 60); do
+    if curl -fsS "$1" >/dev/null 2>&1; then return 0; fi
+    sleep 0.5
+  done
+  echo "no 200 from $1 within 30 s" >&2
+  return 1
+}
+
+go build -o "$WORK/api" ./api/cmd/[[.Name]]-api
+export DATA_DIR="$WORK/data"
+mkdir "$DATA_DIR"
+E2E_USERNAME="e2e-$(random 4)"
+E2E_PASSWORD="$(random 16)"
+E2E_CHANGER_USERNAME="e2e-$(random 4)"
+E2E_CHANGER_PASSWORD="$(random 16)"
+export E2E_USERNAME E2E_PASSWORD E2E_CHANGER_USERNAME E2E_CHANGER_PASSWORD
+printf '%s\n' "$E2E_PASSWORD" | "$WORK/api" admin create "$E2E_USERNAME" --role admin >/dev/null
+printf '%s\n' "$E2E_CHANGER_PASSWORD" | "$WORK/api" admin create "$E2E_CHANGER_USERNAME" --role admin >/dev/null
+
+TOKEN="$(random 24)"
+INTERNAL_API_TOKEN="$TOKEN" "$WORK/api" serve >"$WORK/api.log" 2>&1 &
+API_PID=$!
+wait_for "$API_URL/healthz"
+
+(cd ui && pnpm build) >"$WORK/build.log" 2>&1
+PORT="${E2E_UI_PORT:-13000}" ORIGIN="$E2E_ORIGIN" API_BASE_URL="$API_URL" INTERNAL_API_TOKEN="$TOKEN" \
+  node ui/build >"$WORK/ui.log" 2>&1 &
+UI_PID=$!
+wait_for "$E2E_ORIGIN/healthz"
+
+cd ui
+if [ "${1:-}" = visual ]; then
+  shift
+  pnpm exec playwright test -c playwright.visual.config.ts --trace off "$@"
+  exit
+fi
+pnpm exec playwright test --project api-up --trace off "$@"
+# Arguments select tests; the api-down project runs only in a full run.
+[ "$#" -eq 0 ] || exit 0
+kill "$API_PID"
+wait "$API_PID" 2>/dev/null || true
+API_PID=""
+pnpm exec playwright test --project api-down --trace off

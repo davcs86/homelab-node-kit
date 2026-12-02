@@ -1,0 +1,21 @@
+import { defineConfig } from '@playwright/test';
+
+// scripts/ui-e2e.sh starts the API and the UI and sets these.
+const baseURL = process.env.E2E_ORIGIN;
+const executablePath = process.env.PW_CHROMIUM;
+
+export default defineConfig({
+	testDir: 'e2e',
+	testIgnore: 'visual/**',
+	workers: 1,
+	retries: 0,
+	use: {
+		baseURL,
+		reducedMotion: 'reduce',
+		launchOptions: executablePath ? { executablePath } : {}
+	},
+	projects: [
+		{ name: 'api-up', testIgnore: ['visual/**', 'api-down.spec.ts'] },
+		{ name: 'api-down', testMatch: 'api-down.spec.ts' }
+	]
+});

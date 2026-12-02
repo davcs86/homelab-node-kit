@@ -1,0 +1,39 @@
+<script lang="ts">
+	import { applyAction, deserialize } from '$app/forms';
+	import { AccountScreen } from '@hom3lab/node-kit-ui';
+	import { appName } from '../../../lib/app.js';
+
+	let { data } = $props();
+	let busy = $state(false);
+	let saved = $state(false);
+	let error = $state<string>();
+
+	async function changePassword(change: { current: string; next: string }) {
+		busy = true;
+		saved = false;
+		error = undefined;
+		try {
+			const body = new FormData();
+			body.set('current', change.current);
+			body.set('next', change.next);
+			const res = await fetch('/account', {
+				method: 'POST',
+				body,
+				headers: { 'x-sveltekit-action': 'true' }
+			});
+			const result = deserialize<{ saved: boolean }, { message?: string }>(await res.text());
+			if (result.type === 'success') saved = true;
+			else if (result.type === 'failure') error = result.data?.message ?? 'The change failed';
+			else if (result.type === 'error') error = 'Something went wrong, try again';
+			else await applyAction(result);
+		} catch {
+			error = 'The app cannot be reached, try again';
+		} finally {
+			busy = false;
+		}
+	}
+</script>
+
+<svelte:head><title>Account · {appName}</title></svelte:head>
+
+<AccountScreen user={data.user} {busy} {saved} {error} onChangePassword={changePassword} />

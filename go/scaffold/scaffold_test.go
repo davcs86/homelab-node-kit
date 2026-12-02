@@ -19,8 +19,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// The scaffold tests generate real repositories: they need buf, protoc-gen-go and
-// protoc-gen-connect-go on PATH (see README), and build protoc-gen-nodekit themselves.
+// The scaffold tests generate real repositories: they need buf, protoc-gen-go, protoc-gen-connect-go
+// and protoc-gen-es on PATH (see README), and build protoc-gen-nodekit themselves.
 var kitPath string
 
 func TestMain(m *testing.M) {
@@ -49,7 +49,7 @@ func setup(m *testing.M) (int, error) {
 	}
 	os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	os.Setenv(CodegenEnv, "local")
-	for _, tool := range []string{"buf", "protoc-gen-go", "protoc-gen-connect-go"} {
+	for _, tool := range []string{"buf", "protoc-gen-go", "protoc-gen-connect-go", "protoc-gen-es"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			return 0, fmt.Errorf("the scaffold tests need %s on PATH", tool)
 		}
@@ -252,10 +252,15 @@ var (
 	passwordLiteral = regexp.MustCompile(`(?i)password\s*[:=]\s*["'][^"'\s]+["']`)
 )
 
+// thirdParty is code generated from another module's contracts (protovalidate's, for the UI); its comments are not ours.
+func thirdParty(p string) bool {
+	return strings.HasPrefix(filepath.ToSlash(p), "ui/src/lib/gen/buf/")
+}
+
 func TestNoIdentityLiteral(t *testing.T) {
 	for name, dir := range generatedRepos(t) {
 		for p, e := range snapshot(t, dir) {
-			if strings.HasSuffix(p, "_test.go") || p == "go.sum" || e.mode == fs.ModeSymlink {
+			if strings.HasSuffix(p, "_test.go") || p == "go.sum" || e.mode == fs.ModeSymlink || thirdParty(p) {
 				continue
 			}
 			if m := emailLiteral.FindString(e.data); m != "" {
@@ -410,7 +415,7 @@ func TestAddNeverTouchesTenantFiles(t *testing.T) {
 func TestAddRefusesUnavailablePart(t *testing.T) {
 	dir := newRepo(t, baseConfig)
 	before := snapshot(t, dir)
-	for _, part := range []string{"ui", "mcp"} {
+	for _, part := range []string{"mcp"} {
 		err := Add(context.Background(), dir, part, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "not available in this kit version") {
 			t.Errorf("add %s: err %v", part, err)
@@ -568,8 +573,12 @@ func TestNoOwnerLiteral(t *testing.T) {
 			}
 		}
 		for p, e := range snapshot(t, dir) {
-			if p == "go.mod" || p == "go.sum" || e.mode == fs.ModeSymlink {
+			if p == "go.mod" || p == "go.sum" || e.mode == fs.ModeSymlink || thirdParty(p) {
 				continue
+			}
+			// Only go.mod may point at the kit checkout (--kit-path); the UI installs published packages.
+			if strings.Contains(e.data, kitPath) {
+				t.Errorf("%s: %s names the kit checkout %s", name, p, kitPath)
 			}
 			text := strings.ReplaceAll(strings.ReplaceAll(e.data, KitModule, ""), codegenRepository, "")
 			if strings.Contains(text, kitOwner) {
@@ -661,7 +670,6 @@ func TestNewRefusesExistingFiles(t *testing.T) {
 func TestRefusesUnknownChoice(t *testing.T) {
 	cases := []struct{ from, to, want string }{
 		{"parts: [api]", "parts: [api, web]", `unknown part "web"`},
-		{"parts: [api]", "parts: [api, ui]", `part "ui" is not available in this kit version`},
 		{"parts: [api]", "parts: [api, mcp]", `part "mcp" is not available in this kit version`},
 		{"parts: [api]", "parts: []", "parts must contain api"},
 		{"store: sqlite", "store: mysql", `unknown store "mysql"`},

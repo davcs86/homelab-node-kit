@@ -1,0 +1,27 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test } from '@playwright/test';
+import { origin, person, signIn } from './env';
+
+for (const theme of ['light', 'dark'] as const) {
+	test.describe(`${theme} theme`, () => {
+		test.use({ colorScheme: theme });
+		test.beforeEach(async ({ context }) => {
+			await context.addCookies([{ name: 'nodekit_theme', value: theme, url: origin }]);
+		});
+
+		test('/login passes axe', async ({ page }) => {
+			await page.goto('/login');
+			await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+			expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+		});
+
+		for (const path of ['/', '/account']) {
+			test(`${path} passes axe`, async ({ page }) => {
+				await signIn(page, person);
+				await page.goto(path);
+				await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+				expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+			});
+		}
+	});
+}

@@ -13,3 +13,9 @@ plugins:
   - local: protoc-gen-nodekit
     out: .
     opt: module=[[.ModulePath]]
+[[- if .HasUI]]
+  - local: protoc-gen-es
+    out: ui/src/lib/gen
+    opt: [target=ts, import_extension=js]
+    include_imports: true
+[[- end]]

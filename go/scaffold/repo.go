@@ -3,6 +3,7 @@ package scaffold
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -153,7 +154,7 @@ func readConfig(dir string) (Config, error) {
 }
 
 // Check returns one line per kit-owned file that differs from what nodekit.yaml generates, per entry a
-// part needs that edge-tenant.yml lacks, and when go.mod does not require the kit at nodekit.yaml's version.
+// part needs that edge-tenant.yml lacks, and when go.mod or ui/package.json pins another kit version.
 func Check(dir string) ([]string, error) {
 	cfg, err := readConfig(dir)
 	if err != nil {
@@ -177,6 +178,7 @@ func Check(dir string) ([]string, error) {
 		return nil, err
 	}
 	problems = append(problems, manifest...)
+	problems = append(problems, uiPinProblems(dir, cfg)...)
 	if v, err := requiredKit(dir); err != nil {
 		problems = append(problems, "go.mod: "+err.Error())
 	} else if v != cfg.Kit {
@@ -226,6 +228,55 @@ func requiredKit(dir string) (string, error) {
 		return "", fmt.Errorf("does not require %s", KitModule)
 	}
 	return string(m[1]), nil
+}
+
+// UIPackageFile is the UI's package manifest; it pins the kit's npm packages at the kit version.
+const UIPackageFile = "ui/package.json"
+
+var kitPackagePin = regexp.MustCompile(`("@hom3lab/node-kit-(?:server|ui)"\s*:\s*")([^"]*)(")`)
+
+// uiPinProblems names each kit package ui/package.json does not pin at nodekit.yaml's kit version.
+func uiPinProblems(dir string, cfg Config) []string {
+	if !slices.Contains(cfg.Parts, "ui") {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(UIPackageFile)))
+	if err != nil {
+		return []string{UIPackageFile + ": " + err.Error()}
+	}
+	var pkg struct {
+		Dependencies, DevDependencies map[string]string
+	}
+	if err := json.Unmarshal(b, &pkg); err != nil {
+		return []string{UIPackageFile + ": " + err.Error()}
+	}
+	var problems []string
+	for _, name := range []string{"@hom3lab/node-kit-server", "@hom3lab/node-kit-ui"} {
+		v, ok := pkg.DevDependencies[name]
+		if !ok {
+			v = pkg.Dependencies[name]
+		}
+		if v != npmVersion(cfg.Kit) {
+			problems = append(problems, fmt.Sprintf("%s: %s is %q, %s says kit %s", UIPackageFile, name, v, ConfigFile, cfg.Kit))
+		}
+	}
+	return problems
+}
+
+// pinUIPackages sets the kit packages in an existing ui/package.json to the kit version.
+func pinUIPackages(dir string, cfg Config) error {
+	p := filepath.Join(dir, filepath.FromSlash(UIPackageFile))
+	b, err := os.ReadFile(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	pinned := kitPackagePin.ReplaceAll(b, []byte("${1}"+npmVersion(cfg.Kit)+"${3}"))
+	if bytes.Equal(pinned, b) {
+		return nil
+	}
+	return os.WriteFile(p, pinned, 0o644)
 }
 
 // unedited refuses when a kit-owned file differs from the hash nodekit.sum recorded when it was written.
@@ -305,7 +356,8 @@ func Add(ctx context.Context, dir, part string, out io.Writer) error {
 	return err
 }
 
-// Upgrade moves the repository to kit version: nodekit.yaml, go.mod and every kit-owned file.
+// Upgrade moves the repository to kit version: nodekit.yaml, go.mod, the kit packages ui/package.json pins
+// and every kit-owned file.
 // It changes nothing when a kit-owned file was edited.
 func Upgrade(ctx context.Context, dir, version string) error {
 	if !versionPattern.MatchString(version) {
@@ -376,6 +428,11 @@ func update(ctx context.Context, dir string, edit func(*yaml.Node) error) error 
 	if err := write(dir, files, false); err != nil {
 		return err
 	}
+	if slices.Contains(cfg.Parts, "ui") {
+		if err := pinUIPackages(dir, cfg); err != nil {
+			return err
+		}
+	}
 	current := paths(files)
 	for _, p := range old {
 		if !slices.Contains(current, p) {
@@ -401,15 +458,25 @@ func mappingValue(doc *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-// Gen regenerates gen/ from proto/ with the kit's codegen image, or with buf from PATH when
+// genDirs are the directories buf.gen.yaml writes, which Gen empties first.
+func genDirs(cfg Config) []string {
+	if slices.Contains(cfg.Parts, "ui") {
+		return []string{"gen", "ui/src/lib/gen"}
+	}
+	return []string{"gen"}
+}
+
+// Gen regenerates genDirs from proto/ with the kit's codegen image, or with buf from PATH when
 // NODEKIT_CODEGEN=local.
 func Gen(ctx context.Context, dir string) error {
 	cfg, err := readConfig(dir)
 	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(filepath.Join(dir, "gen")); err != nil {
-		return err
+	for _, out := range genDirs(cfg) {
+		if err := os.RemoveAll(filepath.Join(dir, filepath.FromSlash(out))); err != nil {
+			return err
+		}
 	}
 	var cmd *exec.Cmd
 	switch mode := os.Getenv(CodegenEnv); mode {

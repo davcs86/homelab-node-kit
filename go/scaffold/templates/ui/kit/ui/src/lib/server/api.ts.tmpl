@@ -1,0 +1,31 @@
+import * as privateEnv from '$app/env/private';
+import { createApiClient, loadEnv, type ApiClient } from '@hom3lab/node-kit-server';
+import { appName } from '../app.js';
+
+type Env = { apiBaseUrl: string; internalApiToken: string; origin: string };
+
+const url = (value: string) => {
+	if (!/^https?:$/.test(new URL(value).protocol)) throw new Error('not http(s)');
+	return value;
+};
+
+let loaded: { env: Env; api: ApiClient } | undefined;
+
+/** The environment and the API client, read once, on first use. */
+export function server(): { env: Env; api: ApiClient } {
+	if (loaded) return loaded;
+	const env = loadEnv<Env>(
+		{
+			apiBaseUrl: { name: 'API_BASE_URL', parse: url },
+			internalApiToken: { name: 'INTERNAL_API_TOKEN', parse: String },
+			origin: { name: 'ORIGIN', parse: url }
+		},
+		privateEnv
+	);
+	const api = createApiClient({
+		baseUrl: env.apiBaseUrl,
+		internalToken: env.internalApiToken,
+		appName
+	});
+	return (loaded = { env, api });
+}

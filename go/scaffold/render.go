@@ -29,6 +29,15 @@ const goVersion = "1.27.4"
 // codegenRepository is the kit publisher's codegen image, tagged with the kit version.
 const codegenRepository = "ghcr.io/davcs86/homelab-node-kit/codegen"
 
+// The runtime bases of the generated images; every generated Dockerfile must use these.
+const (
+	apiRuntimeImage = "gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5"
+	uiRuntimeImage  = "node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4"
+)
+
+// uiPort is the UI's port, in its image and in the manifest.
+const uiPort = 3000
+
 // SumFile records the hash of every kit-owned file as nodekit last wrote it.
 const SumFile = "nodekit.sum"
 
@@ -63,7 +72,10 @@ type Part struct {
 
 var (
 	partsMu sync.RWMutex
-	parts   = map[string]Part{"api": {Files: templateFiles("api"), Manifest: templateManifest("api")}}
+	parts   = map[string]Part{
+		"api": {Files: templateFiles("api"), Manifest: templateManifest("api")},
+		"ui":  {Files: templateFiles("ui"), Manifest: templateManifest("ui")},
+	}
 )
 
 // RegisterPart makes a part available by name; registering a name twice panics.
@@ -88,6 +100,11 @@ type data struct {
 	KitModule               string
 	DefaultAuthMode         string
 	Header                  string
+	// HasUI is set when parts holds ui; KitPackageVersion is the kit's npm package version.
+	HasUI                           bool
+	UIImageRepo, KitPackageVersion  string
+	APIRuntimeImage, UIRuntimeImage string
+	UIPort                          int
 }
 
 func newData(cfg Config) data {
@@ -106,8 +123,18 @@ func newData(cfg Config) data {
 		KitModule:       KitModule,
 		DefaultAuthMode: cfg.Identity[0],
 		Header:          Header,
+
+		HasUI:             slices.Contains(cfg.Parts, "ui"),
+		UIImageRepo:       cfg.Image.Registry + "/" + cfg.Name + "-ui",
+		KitPackageVersion: npmVersion(cfg.Kit),
+		APIRuntimeImage:   apiRuntimeImage,
+		UIRuntimeImage:    uiRuntimeImage,
+		UIPort:            uiPort,
 	}
 }
+
+// npmVersion is the version of the kit's npm packages at kit version v.
+func npmVersion(v string) string { return strings.TrimPrefix(v, "v") }
 
 // CodegenImage is the kit's codegen image at version.
 func CodegenImage(version string) string {
@@ -222,9 +249,9 @@ func Render(cfg Config) ([]File, error) {
 func withHeader(p string, body []byte) ([]byte, error) {
 	var line string
 	switch ext := path.Ext(p); {
-	case ext == ".go" || ext == ".proto":
+	case ext == ".go" || ext == ".proto" || ext == ".ts" || path.Base(p) == "tsconfig.json":
 		line = "// " + Header
-	case ext == ".md":
+	case ext == ".md" || ext == ".svelte":
 		line = "<!-- " + Header + " -->"
 	case ext == ".sql":
 		line = "-- " + Header

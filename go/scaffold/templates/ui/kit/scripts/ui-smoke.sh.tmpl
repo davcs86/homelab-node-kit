@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Runs the UI image hardened as the edge runs it, without an API, and checks its user, filesystem and health.
+# Needs Linux, bash, curl and a Docker daemon.
+set -euo pipefail
+
+IMAGE="${1:?usage: ui-smoke.sh <ui-image>}"
+PORT="${SMOKE_UI_PORT:-13001}"
+NAME="[[.Name]]-ui-smoke-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+HARDENED=(--read-only --cap-drop ALL --security-opt no-new-privileges --memory 128m)
+
+cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
+pass() { echo "PASS $1"; }
+
+fail() {
+  echo "FAIL $1${2:+: $2}" >&2
+  docker logs "$NAME" >&2 || true
+  exit 1
+}
+
+status() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}$1"; }
+
+user="$(docker inspect --format '{{.Config.User}}' "$IMAGE")"
+[ "$user" = "10001:10001" ] || fail "image user" "got ${user}"
+pass "image runs as 10001:10001"
+
+# Port 9 has no API behind it: the UI must start and report it.
+docker run -d --name "$NAME" "${HARDENED[@]}" -p "127.0.0.1:${PORT}:[[.UIPort]]" \
+  -e INTERNAL_API_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+  -e API_BASE_URL=http://127.0.0.1:9 -e ORIGIN="http://localhost:${PORT}" "$IMAGE" >/dev/null
+for _ in $(seq 1 30); do
+  [ "$(status /healthz)" = 200 ] && break
+  sleep 1
+done
+[ "$(status /healthz)" = 200 ] || fail "/healthz" "no 200 within 30 s"
+pass "serves /healthz on a read-only root"
+
+uid="$(docker exec "$NAME" node -e 'process.stdout.write(String(process.getuid()))')"
+[ "$uid" = 10001 ] || fail "process user" "uid ${uid}"
+pass "the server process runs as uid 10001"
+
+if docker exec "$NAME" node -e 'require("fs").writeFileSync("/app/probe", "")' 2>/dev/null; then
+  fail "read-only root" "/app is writable"
+fi
+pass "the root filesystem is read-only"
+
+code="$(status /healthz/api)"
+[ "$code" != 200 ] || fail "/healthz/api" "200 without an API"
+pass "/healthz/api reports the missing API (${code})"
+
+code="$(status /login)"
+[ "$code" = 200 ] || fail "/login" "status ${code}"
+pass "/login renders"

@@ -58,11 +58,16 @@ jobs:
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
       - run: go vet ./...
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
       - name: Install buf and the plugins the scaffold tests generate with (the codegen image's versions)
         run: |
           go install github.com/bufbuild/buf/cmd/buf@v1.75.0
           go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
           go install connectrpc.com/connect/cmd/protoc-gen-connect-go@v1.21.1
+          npm ci --prefix ../codegen --ignore-scripts --no-audit --no-fund
+          echo "$GITHUB_WORKSPACE/codegen/node_modules/.bin" >> "$GITHUB_PATH"
       - run: go test -race ./...
 
   ui:
@@ -167,3 +172,20 @@ jobs:
       - name: Smoke test
         working-directory: ${{ runner.temp }}/tenant
         run: scripts/smoke.sh tenant-api:ci
+      - id: parts
+        run: echo "ui=$(test -d "$RUNNER_TEMP/tenant/ui" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.parts.outputs.ui == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
+      - name: "UI: build and exercise it against this checkout's kit packages"
+        if: steps.parts.outputs.ui == 'true'
+        run: |
+          corepack enable
+          scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant"
+      - name: "UI: the image builds and runs as uid 10001 on a read-only root"
+        if: steps.parts.outputs.ui == 'true'
+        working-directory: ${{ runner.temp }}/tenant
+        run: |
+          docker build -t tenant-ui:ci ui
+          scripts/ui-smoke.sh tenant-ui:ci
