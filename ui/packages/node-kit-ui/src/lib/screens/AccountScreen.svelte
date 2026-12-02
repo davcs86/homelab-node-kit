@@ -1,3 +1,13 @@
+<script lang="ts" module>
+	export type AccountScreenProps = {
+		user: { username: string; roles: string[] };
+		error?: string;
+		saved?: boolean;
+		busy?: boolean;
+		onChangePassword: (change: { current: string; next: string }) => void;
+	};
+</script>
+
 <script lang="ts">
 	import * as Alert from '../components/alert/index.js';
 	import { Badge } from '../components/badge/index.js';
@@ -8,19 +18,7 @@
 	import { PageHeader } from '../components/page-header/index.js';
 	import { Spinner } from '../components/spinner/index.js';
 
-	let {
-		user,
-		error,
-		saved = false,
-		busy = false,
-		onChangePassword
-	}: {
-		user: { username: string; roles: string[] };
-		error?: string;
-		saved?: boolean;
-		busy?: boolean;
-		onChangePassword: (change: { current: string; next: string }) => void;
-	} = $props();
+	let { user, error, saved = false, busy = false, onChangePassword }: AccountScreenProps = $props();
 
 	let current = $state('');
 	let next = $state('');

@@ -53,7 +53,7 @@
 							class="z-50 min-w-48 rounded-lg border bg-popover p-1 text-sm text-popover-foreground"
 						>
 							<DropdownMenu.Item
-								class="flex min-h-11 cursor-default items-center gap-2 rounded-md px-3 outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground"
+								class="flex min-h-11 cursor-default items-center gap-2 rounded-md px-3 -outline-offset-2 select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground"
 								onSelect={() => onSignOut?.()}
 							>
 								<LogOutIcon aria-hidden="true" class="size-4" />

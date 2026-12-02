@@ -93,7 +93,7 @@ describe('UsersScreen', () => {
 			password: 'pass-1',
 			roles: ['viewer']
 		});
-		await expect.element(dialog).not.toBeInTheDocument();
+		await expect.element(dialog).toBeVisible();
 	});
 
 	it('resets a password', async () => {
@@ -104,6 +104,7 @@ describe('UsersScreen', () => {
 		await expect
 			.element(dialog.getByLabelText('New password'))
 			.toHaveAttribute('autocomplete', 'new-password');
+		await expectNoAxeViolations();
 		await dialog.getByLabelText('New password').fill('pass-3');
 		await dialog.getByLabelText('Repeat the new password').fill('pass-3');
 		await dialog.getByRole('button', { name: 'Reset password' }).click();
@@ -127,6 +128,85 @@ describe('UsersScreen', () => {
 		await expect.element(screen.getByRole('status')).toHaveTextContent('Working');
 		await expect.element(screen.getByRole('button', { name: 'Disable test-admin' })).toBeDisabled();
 		await expect.element(screen.getByRole('button', { name: 'Add user' })).toBeDisabled();
+		await expectNoAxeViolations();
+	});
+
+	it('a failed create keeps the dialog open with every field; success closes and clears it', async () => {
+		const cb = callbacks();
+		const screen = await renderInMain(UsersScreen, { users, roles, ...cb });
+		await screen.getByRole('button', { name: 'Add user' }).click();
+		const dialog = screen.getByRole('dialog', { name: 'Add user' });
+		await dialog.getByLabelText('Username').fill('test-new');
+		await dialog.getByLabelText('Password', { exact: true }).fill('pass-1');
+		await dialog.getByLabelText('Repeat the password').fill('pass-1');
+		await dialog.getByRole('checkbox', { name: 'viewer' }).click();
+		await dialog.getByRole('button', { name: 'Create user' }).click();
+		expect(cb.onCreate).toHaveBeenCalledOnce();
+
+		await screen.rerender({ busy: true });
+		await expect.element(dialog.getByRole('button', { name: 'Create user' })).toBeDisabled();
+		await screen.rerender({ busy: false, error: 'That username is taken.' });
+		await expect.element(dialog).toBeVisible();
+		await expect.element(dialog.getByRole('alert')).toHaveTextContent('That username is taken.');
+		await expect.element(dialog.getByLabelText('Username')).toHaveValue('test-new');
+		await expect.element(dialog.getByLabelText('Password', { exact: true })).toHaveValue('pass-1');
+		await expect.element(dialog.getByLabelText('Repeat the password')).toHaveValue('pass-1');
+		await expect.element(dialog.getByRole('checkbox', { name: 'viewer' })).toBeChecked();
+		await expectNoAxeViolations();
+
+		await screen.rerender({ error: undefined, created: true });
+		await expect.element(dialog).not.toBeInTheDocument();
+		await screen.rerender({ created: false });
+		await screen.getByRole('button', { name: 'Add user' }).click();
+		const again = screen.getByRole('dialog', { name: 'Add user' });
+		await expect.element(again.getByLabelText('Username')).toHaveValue('');
+		await expect.element(again.getByLabelText('Password', { exact: true })).toHaveValue('');
+		await expect.element(again.getByRole('checkbox', { name: 'viewer' })).not.toBeChecked();
+	});
+
+	it('a failed reset keeps the dialog open with both passwords; success closes it', async () => {
+		const cb = callbacks();
+		const screen = await renderInMain(UsersScreen, { users, roles, ...cb });
+		await screen.getByRole('button', { name: 'Reset password for test-viewer' }).click();
+		const dialog = screen.getByRole('dialog', { name: 'Reset password for test-viewer' });
+		await dialog.getByLabelText('New password').fill('pass-3');
+		await dialog.getByLabelText('Repeat the new password').fill('pass-3');
+		await dialog.getByRole('button', { name: 'Reset password' }).click();
+		expect(cb.onResetPassword).toHaveBeenCalledOnce();
+
+		await screen.rerender({ error: 'The password is too short.' });
+		await expect.element(dialog).toBeVisible();
+		await expect.element(dialog.getByRole('alert')).toHaveTextContent('The password is too short.');
+		await expect.element(dialog.getByLabelText('New password')).toHaveValue('pass-3');
+		await expect.element(dialog.getByLabelText('Repeat the new password')).toHaveValue('pass-3');
+
+		await screen.rerender({ error: undefined, passwordReset: true });
+		await expect.element(dialog).not.toBeInTheDocument();
+	});
+
+	it('a role checkbox follows the users prop, not the click', async () => {
+		const cb = callbacks();
+		const screen = await renderInMain(UsersScreen, { users, roles, ...cb });
+		await screen.getByRole('button', { name: 'Edit roles for test-admin' }).click();
+		const dialog = screen.getByRole('dialog', { name: 'Roles for test-admin' });
+		const viewer = dialog.getByRole('checkbox', { name: 'viewer' });
+		await viewer.click();
+		await expect.element(viewer).not.toBeChecked();
+		await viewer.click();
+		expect(cb.onAssign).toHaveBeenCalledTimes(2);
+		expect(cb.onAssign).toHaveBeenNthCalledWith(2, { id: 'u1', role: 'viewer' });
+		expect(cb.onRevoke).not.toHaveBeenCalled();
+
+		await screen.rerender({
+			users: [{ ...users[0], roles: ['admin', 'viewer'] }, users[1]]
+		});
+		await expect.element(viewer).toBeChecked();
+	});
+
+	it('says so when there are no users', async () => {
+		const screen = await renderInMain(UsersScreen, { users: [], roles, ...callbacks() });
+		await expect.element(screen.getByText('No users yet.')).toBeVisible();
+		await expect.element(screen.getByRole('table')).not.toBeInTheDocument();
 		await expectNoAxeViolations();
 	});
 });

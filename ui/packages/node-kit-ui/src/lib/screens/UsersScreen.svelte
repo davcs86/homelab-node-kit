@@ -1,3 +1,23 @@
+<script lang="ts" module>
+	export type UsersScreenProps = {
+		users: { id: string; username: string; roles: string[]; disabled: boolean }[];
+		/** Every role a user can be given. */
+		roles: string[];
+		error?: string;
+		busy?: boolean;
+		/** Set false when a create starts and true when it succeeds; true closes and clears the form. */
+		created?: boolean;
+		/** Set false when a reset starts and true when it succeeds; true closes and clears the form. */
+		passwordReset?: boolean;
+		onCreate: (user: { username: string; password: string; roles: string[] }) => void;
+		onDisable: (id: string) => void;
+		onEnable: (id: string) => void;
+		onAssign: (grant: { id: string; role: string }) => void;
+		onRevoke: (grant: { id: string; role: string }) => void;
+		onResetPassword: (reset: { id: string; password: string }) => void;
+	};
+</script>
+
 <script lang="ts">
 	import * as Alert from '../components/alert/index.js';
 	import { Badge } from '../components/badge/index.js';
@@ -9,32 +29,22 @@
 	import { Spinner } from '../components/spinner/index.js';
 	import * as Table from '../components/table/index.js';
 
-	type User = { id: string; username: string; roles: string[]; disabled: boolean };
+	type User = UsersScreenProps['users'][number];
 
 	let {
 		users,
 		roles,
 		error,
 		busy = false,
+		created = false,
+		passwordReset = false,
 		onCreate,
 		onDisable,
 		onEnable,
 		onAssign,
 		onRevoke,
 		onResetPassword
-	}: {
-		users: User[];
-		/** Every role a user can be given. */
-		roles: string[];
-		error?: string;
-		busy?: boolean;
-		onCreate: (user: { username: string; password: string; roles: string[] }) => void;
-		onDisable: (id: string) => void;
-		onEnable: (id: string) => void;
-		onAssign: (grant: { id: string; role: string }) => void;
-		onRevoke: (grant: { id: string; role: string }) => void;
-		onResetPassword: (reset: { id: string; password: string }) => void;
-	} = $props();
+	}: UsersScreenProps = $props();
 
 	const MISMATCH = 'The two passwords do not match.';
 	const checkboxRow = 'flex min-h-11 items-center gap-3';
@@ -55,10 +65,27 @@
 	let newRoles = $state<string[]>([]);
 	let newMismatch = $state(false);
 
-	function openCreate() {
+	const dialogOpen = $derived(creating || resetFor !== null || rolesFor !== null);
+
+	$effect(() => {
+		if (created) {
+			creating = false;
+			clearCreate();
+		}
+	});
+
+	$effect(() => {
+		if (passwordReset) resetFor = null;
+	});
+
+	function clearCreate() {
 		newUsername = newPassword = newRepeat = '';
 		newRoles = [];
 		newMismatch = false;
+	}
+
+	function openCreate() {
+		clearCreate();
 		creating = true;
 	}
 
@@ -67,7 +94,6 @@
 		newMismatch = newPassword !== newRepeat;
 		if (newMismatch || busy) return;
 		onCreate({ username: newUsername, password: newPassword, roles: [...newRoles] });
-		creating = false;
 	}
 
 	function openReset(user: User) {
@@ -81,13 +107,23 @@
 		resetMismatch = resetPassword !== resetRepeat;
 		if (resetMismatch || busy || !resetFor) return;
 		onResetPassword({ id: resetFor.id, password: resetPassword });
-		resetFor = null;
 	}
 
-	function toggleRole(user: User, role: string, checked: boolean) {
-		(checked ? onAssign : onRevoke)({ id: user.id, role });
+	function toggleRole(box: HTMLInputElement, user: User, role: string) {
+		const has = user.roles.includes(role);
+		// The users prop is the only source of truth; a box shows a role only once the app confirms it.
+		box.checked = has;
+		(has ? onRevoke : onAssign)({ id: user.id, role });
 	}
 </script>
+
+{#snippet errorAlert()}
+	{#if error}
+		<Alert.Root variant="destructive">
+			<Alert.Description>{error}</Alert.Description>
+		</Alert.Root>
+	{/if}
+{/snippet}
 
 <section class="flex flex-col gap-6" aria-busy={busy}>
 	<PageHeader title="Users">
@@ -96,84 +132,84 @@
 			<Button disabled={busy} onclick={openCreate}>Add user</Button>
 		{/snippet}
 	</PageHeader>
-	{#if error}
-		<Alert.Root variant="destructive">
-			<Alert.Description>{error}</Alert.Description>
-		</Alert.Root>
-	{/if}
-	<Table.Root label="Users">
-		<Table.Caption class="sr-only">Users</Table.Caption>
-		<Table.Header>
-			<Table.Row>
-				<Table.Head>Username</Table.Head>
-				<Table.Head>Roles</Table.Head>
-				<Table.Head>Status</Table.Head>
-				<Table.Head><span class="sr-only">Actions</span></Table.Head>
-			</Table.Row>
-		</Table.Header>
-		<Table.Body>
-			{#each users as user (user.id)}
+	{#if !dialogOpen}{@render errorAlert()}{/if}
+	{#if users.length === 0}
+		<p class="text-muted-foreground">No users yet.</p>
+	{:else}
+		<Table.Root label="Users">
+			<Table.Caption class="sr-only">Users</Table.Caption>
+			<Table.Header>
 				<Table.Row>
-					<Table.Head scope="row" class="font-medium text-foreground">{user.username}</Table.Head>
-					<Table.Cell>
-						<ul class="flex flex-wrap gap-1">
-							{#each user.roles as role (role)}
-								<li><Badge variant="secondary">{role}</Badge></li>
-							{/each}
-						</ul>
-					</Table.Cell>
-					<Table.Cell>
-						<Badge variant={user.disabled ? 'outline' : 'default'}>
-							{user.disabled ? 'Disabled' : 'Active'}
-						</Badge>
-					</Table.Cell>
-					<Table.Cell>
-						<div class="flex flex-wrap justify-end gap-1">
-							<Button
-								variant="ghost"
-								size="sm"
-								disabled={busy}
-								aria-label="Edit roles for {user.username}"
-								onclick={() => (rolesForId = user.id)}
-							>
-								Roles
-							</Button>
-							<Button
-								variant="ghost"
-								size="sm"
-								disabled={busy}
-								aria-label="Reset password for {user.username}"
-								onclick={() => openReset(user)}
-							>
-								Reset password
-							</Button>
-							{#if user.disabled}
-								<Button
-									variant="outline"
-									size="sm"
-									disabled={busy}
-									aria-label="Enable {user.username}"
-									onclick={() => onEnable(user.id)}
-								>
-									Enable
-								</Button>
-							{:else}
-								<Button
-									variant="outline"
-									size="sm"
-									disabled={busy}
-									aria-label="Disable {user.username}"
-									onclick={() => onDisable(user.id)}
-								>
-									Disable
-								</Button>
-							{/if}
-						</div>
-					</Table.Cell>
+					<Table.Head>Username</Table.Head>
+					<Table.Head>Roles</Table.Head>
+					<Table.Head>Status</Table.Head>
+					<Table.Head><span class="sr-only">Actions</span></Table.Head>
 				</Table.Row>
-			{/each}
-		</Table.Body>
-	</Table.Root>
+			</Table.Header>
+			<Table.Body>
+				{#each users as user (user.id)}
+					<Table.Row>
+						<Table.Head scope="row" class="font-medium text-foreground">{user.username}</Table.Head>
+						<Table.Cell>
+							<ul class="flex flex-wrap gap-1">
+								{#each user.roles as role (role)}
+									<li><Badge variant="secondary">{role}</Badge></li>
+								{/each}
+							</ul>
+						</Table.Cell>
+						<Table.Cell>
+							<Badge variant={user.disabled ? 'outline' : 'default'}>
+								{user.disabled ? 'Disabled' : 'Active'}
+							</Badge>
+						</Table.Cell>
+						<Table.Cell>
+							<div class="flex flex-wrap justify-end gap-1">
+								<Button
+									variant="ghost"
+									size="sm"
+									disabled={busy}
+									aria-label="Edit roles for {user.username}"
+									onclick={() => (rolesForId = user.id)}
+								>
+									Roles
+								</Button>
+								<Button
+									variant="ghost"
+									size="sm"
+									disabled={busy}
+									aria-label="Reset password for {user.username}"
+									onclick={() => openReset(user)}
+								>
+									Reset password
+								</Button>
+								{#if user.disabled}
+									<Button
+										variant="outline"
+										size="sm"
+										disabled={busy}
+										aria-label="Enable {user.username}"
+										onclick={() => onEnable(user.id)}
+									>
+										Enable
+									</Button>
+								{:else}
+									<Button
+										variant="outline"
+										size="sm"
+										disabled={busy}
+										aria-label="Disable {user.username}"
+										onclick={() => onDisable(user.id)}
+									>
+										Disable
+									</Button>
+								{/if}
+							</div>
+						</Table.Cell>
+					</Table.Row>
+				{/each}
+			</Table.Body>
+		</Table.Root>
+	{/if}
 </section>
 
 <Dialog.Root bind:open={creating}>
@@ -181,6 +217,7 @@
 		<Dialog.Header>
 			<Dialog.Title>Add user</Dialog.Title>
 		</Dialog.Header>
+		{@render errorAlert()}
 		<form class="flex flex-col gap-4" onsubmit={submitCreate}>
 			<Field label="Username">
 				{#snippet children(control)}
@@ -248,6 +285,7 @@
 				<Dialog.Title>Roles for {user.username}</Dialog.Title>
 				<Dialog.Description>Each change is saved when you make it.</Dialog.Description>
 			</Dialog.Header>
+			{@render errorAlert()}
 			<fieldset class="flex flex-col">
 				<legend class="sr-only">Roles</legend>
 				{#each roles as role (role)}
@@ -257,7 +295,7 @@
 							class={checkbox}
 							checked={user.roles.includes(role)}
 							disabled={busy}
-							onchange={(e) => toggleRole(user, role, e.currentTarget.checked)}
+							onchange={(e) => toggleRole(e.currentTarget, user, role)}
 						/>
 						{role}
 					</label>
@@ -278,6 +316,7 @@
 			<Dialog.Header>
 				<Dialog.Title>Reset password for {resetFor.username}</Dialog.Title>
 			</Dialog.Header>
+			{@render errorAlert()}
 			<form class="flex flex-col gap-4" onsubmit={submitReset}>
 				<Field label="New password">
 					{#snippet children(control)}

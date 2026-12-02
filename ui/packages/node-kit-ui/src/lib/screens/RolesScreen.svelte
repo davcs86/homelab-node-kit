@@ -1,9 +1,14 @@
+<script lang="ts" module>
+	/** Read-only: roles are defined in code. */
+	export type RolesScreenProps = { roles: { name: string; permissions: string[] }[] };
+</script>
+
 <script lang="ts">
 	import { Badge } from '../components/badge/index.js';
 	import { PageHeader } from '../components/page-header/index.js';
 	import * as Table from '../components/table/index.js';
 
-	let { roles }: { roles: { name: string; permissions: string[] }[] } = $props();
+	let { roles }: RolesScreenProps = $props();
 </script>
 
 <section class="flex flex-col gap-6">

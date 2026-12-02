@@ -10,6 +10,7 @@ export default defineConfig({
 	plugins: [tailwindcss(), svelte()],
 	test: {
 		expect: { requireAssertions: true },
+		restoreMocks: true,
 		projects: [
 			{
 				extends: true,

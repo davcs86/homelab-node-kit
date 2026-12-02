@@ -6,7 +6,8 @@ import {
 	setTheme,
 	THEME_COOKIE,
 	themeCookie,
-	THEMES
+	THEMES,
+	type Theme
 } from '../src/lib/index.js';
 
 const background = () =>
@@ -32,6 +33,12 @@ describe('theme', () => {
 		expect(parseTheme(undefined)).toBe('auto');
 		expect(readTheme('')).toBe('auto');
 		expect(getTheme()).toBe('auto');
+	});
+
+	it('setTheme stores and applies auto for a value that is not a theme', () => {
+		setTheme('sepia; Path=/admin' as Theme);
+		expect(document.cookie).toBe(`${THEME_COOKIE}=auto`);
+		expect(document.documentElement.dataset.theme).toBe('auto');
 	});
 
 	it('the cookie is site-wide, lasts a year, and is Secure on https', () => {

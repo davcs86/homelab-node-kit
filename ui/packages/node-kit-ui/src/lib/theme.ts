@@ -25,8 +25,9 @@ export function themeCookie(theme: Theme, secure: boolean): string {
 
 /** Stores the choice and applies it to the page at once. */
 export function setTheme(theme: Theme, doc: Document = document): void {
-	doc.cookie = themeCookie(theme, doc.location?.protocol === 'https:');
-	doc.documentElement.dataset.theme = theme;
+	const valid = parseTheme(theme);
+	doc.cookie = themeCookie(valid, doc.location?.protocol === 'https:');
+	doc.documentElement.dataset.theme = valid;
 }
 
 /** The stored choice. */

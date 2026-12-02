@@ -15,7 +15,8 @@ describe('AccessTokensScreen', () => {
 			tokens,
 			scopes,
 			onCreate: () => {},
-			onRevoke: () => {}
+			onRevoke: () => {},
+			onDismissCreated: () => {}
 		});
 		await expect
 			.element(screen.getByRole('heading', { level: 1, name: 'Access tokens' }))
@@ -34,7 +35,8 @@ describe('AccessTokensScreen', () => {
 			tokens,
 			scopes,
 			onCreate,
-			onRevoke: () => {}
+			onRevoke: () => {},
+			onDismissCreated: () => {}
 		});
 		await screen.getByLabelText('Name').fill('deploy');
 		await screen.getByRole('checkbox', { name: 'report:write' }).click();
@@ -53,7 +55,8 @@ describe('AccessTokensScreen', () => {
 			tokens,
 			scopes,
 			onCreate: () => {},
-			onRevoke
+			onRevoke,
+			onDismissCreated: () => {}
 		});
 		await screen.getByRole('button', { name: 'Revoke ci' }).click();
 		const dialog = screen.getByRole('dialog', { name: 'Revoke ci?' });
@@ -61,7 +64,7 @@ describe('AccessTokensScreen', () => {
 		expect(onRevoke).not.toHaveBeenCalled();
 		await dialog.getByRole('button', { name: 'Revoke' }).click();
 		expect(onRevoke).toHaveBeenCalledExactlyOnceWith('t1');
-		await expect.element(dialog).not.toBeInTheDocument();
+		await expect.element(dialog).toBeVisible();
 	});
 
 	it('shows a created token once, offers a copy, and stores it nowhere', async () => {
@@ -74,7 +77,8 @@ describe('AccessTokensScreen', () => {
 			scopes,
 			created: { name: 'deploy', token: 'tok-secret-value' },
 			onCreate: () => {},
-			onRevoke: () => {}
+			onRevoke: () => {},
+			onDismissCreated: () => {}
 		});
 		await expect.element(screen.getByLabelText('New token')).toHaveValue('tok-secret-value');
 		await expect.element(screen.getByText(/not shown again/)).toBeVisible();
@@ -98,7 +102,8 @@ describe('AccessTokensScreen', () => {
 			scopes,
 			created: { name: 'deploy', token: 'tok-secret-value' },
 			onCreate: () => {},
-			onRevoke: () => {}
+			onRevoke: () => {},
+			onDismissCreated: () => {}
 		});
 		await screen.getByRole('button', { name: 'Copy the token' }).click();
 		await expect
@@ -116,7 +121,8 @@ describe('AccessTokensScreen', () => {
 			scopes,
 			error: 'The token could not be created.',
 			onCreate,
-			onRevoke: () => {}
+			onRevoke: () => {},
+			onDismissCreated: () => {}
 		});
 		await expect
 			.element(screen.getByRole('alert'))
@@ -128,5 +134,64 @@ describe('AccessTokensScreen', () => {
 		await expect.element(screen.getByRole('button', { name: 'Revoke ci' })).toBeDisabled();
 		await expect.element(screen.getByRole('status')).toHaveTextContent('Working');
 		await expectNoAxeViolations();
+	});
+
+	it('a failed create keeps the name and scopes; a created token clears the form', async () => {
+		const onCreate = vi.fn();
+		const screen = await renderInMain(AccessTokensScreen, {
+			tokens,
+			scopes,
+			onCreate,
+			onRevoke: () => {},
+			onDismissCreated: () => {}
+		});
+		await screen.getByLabelText('Name').fill('deploy');
+		await screen.getByRole('checkbox', { name: 'report:write' }).click();
+		await screen.getByRole('button', { name: 'Create token' }).click();
+		expect(onCreate).toHaveBeenCalledOnce();
+
+		await screen.rerender({ error: 'The token could not be created.' });
+		await expect.element(screen.getByLabelText('Name')).toHaveValue('deploy');
+		await expect.element(screen.getByRole('checkbox', { name: 'report:write' })).toBeChecked();
+
+		await screen.rerender({ error: undefined, created: { name: 'deploy', token: 'tok-1' } });
+		await expect.element(screen.getByLabelText('Name')).toHaveValue('');
+		await expect.element(screen.getByRole('checkbox', { name: 'report:write' })).not.toBeChecked();
+	});
+
+	it('a failed revoke keeps the dialog open with the error; success closes it', async () => {
+		const screen = await renderInMain(AccessTokensScreen, {
+			tokens,
+			scopes,
+			onCreate: () => {},
+			onRevoke: () => {},
+			onDismissCreated: () => {}
+		});
+		await screen.getByRole('button', { name: 'Revoke ci' }).click();
+		const dialog = screen.getByRole('dialog', { name: 'Revoke ci?' });
+		await dialog.getByRole('button', { name: 'Revoke' }).click();
+		await screen.rerender({ error: 'The token could not be revoked.' });
+		await expect.element(dialog).toBeVisible();
+		await expect
+			.element(dialog.getByRole('alert'))
+			.toHaveTextContent('The token could not be revoked.');
+		await expectNoAxeViolations();
+		await screen.rerender({ error: undefined, revoked: true });
+		await expect.element(dialog).not.toBeInTheDocument();
+	});
+
+	it('the created token stays until the user says Done', async () => {
+		const onDismissCreated = vi.fn();
+		const screen = await renderInMain(AccessTokensScreen, {
+			tokens,
+			scopes,
+			created: { name: 'deploy', token: 'tok-1' },
+			onCreate: () => {},
+			onRevoke: () => {},
+			onDismissCreated
+		});
+		await screen.getByRole('button', { name: 'Done' }).click();
+		expect(onDismissCreated).toHaveBeenCalledOnce();
+		await expect.element(screen.getByLabelText('New token')).toHaveValue('tok-1');
 	});
 });

@@ -77,7 +77,10 @@ describe('package', () => {
 				await server.close();
 			}
 			const types = readFileSync(join(pkgDir, pkg.exports['.'].types), 'utf8');
-			expect(types).toContain('LoginScreen');
+			for (const screen of ['Login', 'Account', 'Users', 'Roles', 'AccessTokens']) {
+				expect(types).toContain(`${screen}Screen`);
+				expect(types).toMatch(new RegExp(`\\btype ${screen}ScreenProps\\b`));
+			}
 			expect(Object.keys(pkg.peerDependencies).sort()).toEqual(['@sveltejs/kit', 'svelte']);
 			expect(readFileSync(join(pkgDir, pkg.exports['./tailwind.css']), 'utf8')).toContain(
 				"@import './tokens.css';"

@@ -1,3 +1,23 @@
+<script lang="ts" module>
+	export type AccessTokensScreenProps = {
+		/** `expiresAt` is an ISO 8601 timestamp. */
+		tokens: { id: string; name: string; scopes: string[]; expiresAt: string }[];
+		/** Every scope a token can be given. */
+		scopes: string[];
+		/** The token just created: shown while this prop holds it, never kept; a new value clears the form. */
+		created?: { name: string; token: string };
+		error?: string;
+		busy?: boolean;
+		/** Set false when a revoke starts and true when it succeeds; true closes the dialog. */
+		revoked?: boolean;
+		/** `ttl` is the lifetime in seconds. */
+		onCreate: (token: { name: string; scopes: string[]; ttl: number }) => void;
+		onRevoke: (id: string) => void;
+		/** The user is done with the created token; the app clears `created`. */
+		onDismissCreated: () => void;
+	};
+</script>
+
 <script lang="ts">
 	import * as Alert from '../components/alert/index.js';
 	import { Badge } from '../components/badge/index.js';
@@ -10,7 +30,7 @@
 	import { Spinner } from '../components/spinner/index.js';
 	import * as Table from '../components/table/index.js';
 
-	type Token = { id: string; name: string; scopes: string[]; expiresAt: string };
+	type Token = AccessTokensScreenProps['tokens'][number];
 
 	let {
 		tokens,
@@ -18,21 +38,11 @@
 		created,
 		error,
 		busy = false,
+		revoked = false,
 		onCreate,
-		onRevoke
-	}: {
-		/** `expiresAt` is an ISO 8601 timestamp. */
-		tokens: Token[];
-		/** Every scope a token can be given. */
-		scopes: string[];
-		/** The token just created: shown while this prop holds it, never kept. */
-		created?: { name: string; token: string };
-		error?: string;
-		busy?: boolean;
-		/** `ttl` is the lifetime in seconds. */
-		onCreate: (token: { name: string; scopes: string[]; ttl: number }) => void;
-		onRevoke: (id: string) => void;
-	} = $props();
+		onRevoke,
+		onDismissCreated
+	}: AccessTokensScreenProps = $props();
 
 	const DAY = 24 * 60 * 60;
 	const LIFETIMES = [7, 30, 90, 365].map((days) => ({
@@ -49,16 +59,21 @@
 	let revoking = $state<Token | null>(null);
 
 	$effect(() => {
-		void created;
 		copyResult = '';
+		if (created) {
+			name = '';
+			chosenScopes = [];
+		}
+	});
+
+	$effect(() => {
+		if (revoked) revoking = null;
 	});
 
 	function submit(event: SubmitEvent) {
 		event.preventDefault();
 		if (busy) return;
 		onCreate({ name, scopes: [...chosenScopes], ttl });
-		name = '';
-		chosenScopes = [];
 	}
 
 	async function copy(token: string) {
@@ -75,9 +90,16 @@
 	function revoke() {
 		if (!revoking) return;
 		onRevoke(revoking.id);
-		revoking = null;
 	}
 </script>
+
+{#snippet errorAlert()}
+	{#if error}
+		<Alert.Root variant="destructive">
+			<Alert.Description>{error}</Alert.Description>
+		</Alert.Root>
+	{/if}
+{/snippet}
 
 <section class="flex flex-col gap-6" aria-busy={busy}>
 	<PageHeader title="Access tokens">
@@ -85,11 +107,7 @@
 			{#if busy}<Spinner label="Working" />{/if}
 		{/snippet}
 	</PageHeader>
-	{#if error}
-		<Alert.Root variant="destructive">
-			<Alert.Description>{error}</Alert.Description>
-		</Alert.Root>
-	{/if}
+	{#if !revoking}{@render errorAlert()}{/if}
 	{#if created}
 		<Alert.Root>
 			<Alert.Title>Token {created.name} created</Alert.Title>
@@ -110,6 +128,7 @@
 					{/snippet}
 				</Field>
 				<p aria-live="polite" class="text-sm">{copyResult}</p>
+				<Button class="self-start" onclick={() => onDismissCreated()}>Done</Button>
 			</Alert.Description>
 		</Alert.Root>
 	{/if}
@@ -144,7 +163,7 @@
 							{...control}
 							name="ttl"
 							bind:value={ttl}
-							class="h-(--control-height) w-full rounded-lg border border-input bg-background px-3 text-base text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+							class="h-(--control-height) w-full rounded-lg border border-input bg-background px-3 text-base text-foreground"
 						>
 							{#each LIFETIMES as lifetime (lifetime.seconds)}
 								<option value={lifetime.seconds}>{lifetime.label}</option>
@@ -213,6 +232,7 @@
 				<Dialog.Title>Revoke {revoking.name}?</Dialog.Title>
 				<Dialog.Description>Anything using this token loses access at once.</Dialog.Description>
 			</Dialog.Header>
+			{@render errorAlert()}
 			<Dialog.Footer>
 				<Dialog.Close>
 					{#snippet child({ props })}

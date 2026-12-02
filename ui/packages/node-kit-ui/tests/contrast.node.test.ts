@@ -29,7 +29,9 @@ const pairs: [string, string, number][] = [
 	['--popover-foreground', '--popover', 4.5],
 	['--destructive', '--card', 4.5],
 	['--input', '--background', 3],
-	['--ring', '--background', 3]
+	['--ring', '--background', 3],
+	['--ring', '--card', 3],
+	['--ring', '--popover', 3]
 ];
 
 describe('colour contrast of the default themes (WCAG AA)', () => {

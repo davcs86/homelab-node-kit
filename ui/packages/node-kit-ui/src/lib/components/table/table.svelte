@@ -21,7 +21,7 @@
 	role="region"
 	aria-label={label}
 	tabindex="0"
-	class="relative w-full overflow-x-auto rounded-lg focus-visible:ring-3 focus-visible:ring-ring/50"
+	class="relative w-full overflow-x-auto rounded-lg"
 >
 	<table
 		bind:this={ref}

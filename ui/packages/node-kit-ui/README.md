@@ -58,26 +58,26 @@ A tenant restyles the kit by overriding tokens after the import, never by target
 A dark override goes in both dark blocks: the first serves an explicit `dark` choice, the second `auto`. Keep each
 text and background pair at WCAG AA contrast (4.5:1); the package's defaults are checked by its tests.
 
-| Token                                       | Role                                                       |
-| ------------------------------------------- | ---------------------------------------------------------- |
-| `--background`, `--foreground`              | The page and its text                                      |
-| `--card`, `--card-foreground`               | Cards                                                      |
-| `--popover`, `--popover-foreground`         | Dialogs, menus, toasts                                     |
-| `--primary`, `--primary-foreground`         | The main action and its text                               |
-| `--secondary`, `--secondary-foreground`     | Secondary buttons and badges                               |
-| `--muted`, `--muted-foreground`             | Quiet surfaces; hints, descriptions and table headers      |
-| `--accent`, `--accent-foreground`           | Hover and highlighted menu items                           |
-| `--destructive`, `--destructive-foreground` | Errors and destructive actions; text on a destructive fill |
-| `--border`                                  | Borders and dividers                                       |
-| `--input`                                   | Form control borders (3:1 against the background)          |
-| `--ring`                                    | Focus outlines (3:1 against the background)                |
-| `--overlay`                                 | The backdrop behind a dialog                               |
-| `--radius`                                  | `rounded-sm` to `rounded-xl` derive from it                |
-| `--space-unit`                              | Tailwind's spacing step (`p-4` is four units)              |
-| `--control-height`                          | Buttons and inputs (44 px, the minimum target size)        |
-| `--font-body`, `--font-code`                | Body and monospace font stacks                             |
-| `--font-size-body`, `--line-height-body`    | Body text                                                  |
-| `--heading-weight`                          | Headings (`font-heading`)                                  |
+| Token                                       | Role                                                                             |
+| ------------------------------------------- | -------------------------------------------------------------------------------- |
+| `--background`, `--foreground`              | The page and its text                                                            |
+| `--card`, `--card-foreground`               | Cards                                                                            |
+| `--popover`, `--popover-foreground`         | Dialogs, menus, toasts                                                           |
+| `--primary`, `--primary-foreground`         | The main action and its text                                                     |
+| `--secondary`, `--secondary-foreground`     | Secondary buttons and badges                                                     |
+| `--muted`, `--muted-foreground`             | Quiet surfaces; hints, descriptions and table headers                            |
+| `--accent`, `--accent-foreground`           | Hover and highlighted menu items                                                 |
+| `--destructive`, `--destructive-foreground` | Errors and destructive actions; text on a destructive fill                       |
+| `--border`                                  | Borders and dividers                                                             |
+| `--input`                                   | Form control borders (3:1 against the background)                                |
+| `--ring`                                    | The focus outline every control shows (3:1 against background, card and popover) |
+| `--overlay`                                 | The backdrop behind a dialog                                                     |
+| `--radius`                                  | `rounded-sm` to `rounded-xl` derive from it                                      |
+| `--space-unit`                              | Tailwind's spacing step (`p-4` is four units)                                    |
+| `--control-height`                          | Buttons and inputs (44 px, the minimum target size)                              |
+| `--font-body`, `--font-code`                | Body and monospace font stacks                                                   |
+| `--font-size-body`, `--line-height-body`    | Body text                                                                        |
+| `--heading-weight`                          | Headings (`font-heading`)                                                        |
 
 ## Theme
 
@@ -131,19 +131,37 @@ export const handle: Handle = ({ event, resolve }) => {
 
 ## Screens
 
-Each screen renders from its props and reports actions through its callbacks; the app does the API call and
-passes the outcome back through `error`, `busy` or `saved`. `LoginScreen` is a whole page with its own `<main>`;
-the others belong inside `AppShell`.
+Each screen renders from its props and reports actions through its callbacks; the app makes the API call.
+`LoginScreen` is a whole page with its own `<main>`; the others belong inside `AppShell`. Each screen's props type
+is exported beside it: `LoginScreenProps`, `AccountScreenProps`, `UsersScreenProps`, `RolesScreenProps`,
+`AccessTokensScreenProps`.
 
-| Screen               | Props                                                                                                 | Callbacks                                                                                                                                                           |
-| -------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LoginScreen`        | `appName`, `error?`, `busy?`, `ssoAvailable?`                                                         | `onSubmit({ username, password })`, `onSso?()`                                                                                                                      |
-| `AccountScreen`      | `user { username, roles }`, `error?`, `saved?`, `busy?`                                               | `onChangePassword({ current, next })`, after checking only that the new password was entered twice the same                                                         |
-| `UsersScreen`        | `users[] { id, username, roles, disabled }`, `roles[]`, `error?`, `busy?`                             | `onCreate({ username, password, roles })`, `onDisable(id)`, `onEnable(id)`, `onAssign({ id, role })`, `onRevoke({ id, role })`, `onResetPassword({ id, password })` |
-| `RolesScreen`        | `roles[] { name, permissions[] }` (read-only: roles are defined in code)                              |                                                                                                                                                                     |
-| `AccessTokensScreen` | `tokens[] { id, name, scopes, expiresAt }`, `scopes[]`, `created? { name, token }`, `error?`, `busy?` | `onCreate({ name, scopes, ttl })` (`ttl` in seconds), `onRevoke(id)`                                                                                                |
+| Screen               | Props                                                                                                             | Callbacks                                                                                                                                                           |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LoginScreen`        | `appName`, `error?`, `busy?`, `ssoAvailable?`                                                                     | `onSubmit({ username, password })`, `onSso?()`                                                                                                                      |
+| `AccountScreen`      | `user { username, roles }`, `error?`, `busy?`, `saved?`                                                           | `onChangePassword({ current, next })`, after checking only that the new password was entered twice the same                                                         |
+| `UsersScreen`        | `users[] { id, username, roles, disabled }`, `roles[]`, `error?`, `busy?`, `created?`, `passwordReset?`           | `onCreate({ username, password, roles })`, `onDisable(id)`, `onEnable(id)`, `onAssign({ id, role })`, `onRevoke({ id, role })`, `onResetPassword({ id, password })` |
+| `RolesScreen`        | `roles[] { name, permissions[] }` (read-only: roles are defined in code)                                          |                                                                                                                                                                     |
+| `AccessTokensScreen` | `tokens[] { id, name, scopes, expiresAt }`, `scopes[]`, `error?`, `busy?`, `created? { name, token }`, `revoked?` | `onCreate({ name, scopes, ttl })` (`ttl` in seconds), `onRevoke(id)`, `onDismissCreated()`                                                                          |
+
+### How screens learn the outcome
+
+A screen never treats a callback's return as success. A form or dialog that submits through a callback keeps its
+input, and the dialog stays open, until the app reports the outcome through props:
+
+- `busy`: a call is in flight; submit buttons are disabled.
+- `error`: the call failed. The message shows inside the open dialog, or on the page when none is open, and every
+  field keeps its value.
+- The success signal for the action: `saved` (Account, change password), `created` and `passwordReset` (Users),
+  `revoked` (AccessTokens revoke). Set it to `false` when the call starts and to `true` when it succeeds; the
+  change to `true` clears the form and closes its dialog. On AccessTokens, a new `created` token clears the
+  new-token form.
+- The users list is the only source of the role checkboxes: a click calls `onAssign` or `onRevoke` and the box
+  stays as the `users` prop says until the app passes the updated list.
+- Direct actions (disable, enable, assign, revoke a role) have no form; the updated `users` prop is their outcome.
 
 `AccessTokensScreen` shows `created.token` only while the prop holds it, with a copy action, and never stores it.
+Its Done action calls `onDismissCreated()`; the app then clears `created`.
 
 ## Tests
 

@@ -14,8 +14,11 @@ export * from './components/page-header/index.js';
 export * from './components/spinner/index.js';
 export * as Table from './components/table/index.js';
 export * from './components/toaster/index.js';
-export { default as LoginScreen } from './screens/LoginScreen.svelte';
-export { default as AccountScreen } from './screens/AccountScreen.svelte';
-export { default as UsersScreen } from './screens/UsersScreen.svelte';
-export { default as RolesScreen } from './screens/RolesScreen.svelte';
-export { default as AccessTokensScreen } from './screens/AccessTokensScreen.svelte';
+export { default as LoginScreen, type LoginScreenProps } from './screens/LoginScreen.svelte';
+export { default as AccountScreen, type AccountScreenProps } from './screens/AccountScreen.svelte';
+export { default as UsersScreen, type UsersScreenProps } from './screens/UsersScreen.svelte';
+export { default as RolesScreen, type RolesScreenProps } from './screens/RolesScreen.svelte';
+export {
+	default as AccessTokensScreen,
+	type AccessTokensScreenProps
+} from './screens/AccessTokensScreen.svelte';

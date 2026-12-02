@@ -1,3 +1,14 @@
+<script lang="ts" module>
+	export type LoginScreenProps = {
+		appName: string;
+		error?: string;
+		busy?: boolean;
+		ssoAvailable?: boolean;
+		onSubmit: (credentials: { username: string; password: string }) => void;
+		onSso?: () => void;
+	};
+</script>
+
 <script lang="ts">
 	import * as Alert from '../components/alert/index.js';
 	import { Button } from '../components/button/index.js';
@@ -13,14 +24,7 @@
 		ssoAvailable = false,
 		onSubmit,
 		onSso
-	}: {
-		appName: string;
-		error?: string;
-		busy?: boolean;
-		ssoAvailable?: boolean;
-		onSubmit: (credentials: { username: string; password: string }) => void;
-		onSso?: () => void;
-	} = $props();
+	}: LoginScreenProps = $props();
 
 	let username = $state('');
 	let password = $state('');
