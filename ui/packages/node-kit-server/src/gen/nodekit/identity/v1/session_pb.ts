@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file nodekit/identity/v1/session.proto.
  */
 export const file_nodekit_identity_v1_session: GenFile = /*@__PURE__*/
-  fileDesc("CiFub2Rla2l0L2lkZW50aXR5L3YxL3Nlc3Npb24ucHJvdG8SE25vZGVraXQuaWRlbnRpdHkudjEiSAoEVXNlchIKCgJpZBgBIAEoCRIQCgh1c2VybmFtZRgCIAEoCRINCgVyb2xlcxgDIAMoCRITCgtwZXJtaXNzaW9ucxgEIAMoCSJwCg1TaWduSW5SZXF1ZXN0EhwKCHVzZXJuYW1lGAEgASgJQgq6SAfIAQFyAhhAEh0KCHBhc3N3b3JkGAIgASgJQgu6SAjIAQFyAyiACBIiCg5jbGllbnRfYWRkcmVzcxgDIAEoCUIKukgHyAEBcgIoQCKAAQoOU2lnbkluUmVzcG9uc2USFQoNc2Vzc2lvbl90b2tlbhgBIAEoCRIuCgpleHBpcmVzX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBInCgR1c2VyGAMgASgLMhkubm9kZWtpdC5pZGVudGl0eS52MS5Vc2VyIjQKDlNpZ25PdXRSZXF1ZXN0EiIKDXNlc3Npb25fdG9rZW4YASABKAlCC7pICMgBAXIDKIABIhEKD1NpZ25PdXRSZXNwb25zZSIPCg1XaG9BbUlSZXF1ZXN0IjkKDldob0FtSVJlc3BvbnNlEicKBHVzZXIYASABKAsyGS5ub2Rla2l0LmlkZW50aXR5LnYxLlVzZXIiYQoVQ2hhbmdlUGFzc3dvcmRSZXF1ZXN0EiUKEGN1cnJlbnRfcGFzc3dvcmQYASABKAlCC7pICMgBAXIDKIAIEiEKDG5ld19wYXNzd29yZBgCIAEoCUILukgIyAEBcgMogAgiGAoWQ2hhbmdlUGFzc3dvcmRSZXNwb25zZTKXAwoOU2Vzc2lvblNlcnZpY2USWQoGU2lnbkluEiIubm9kZWtpdC5pZGVudGl0eS52MS5TaWduSW5SZXF1ZXN0GiMubm9kZWtpdC5pZGVudGl0eS52MS5TaWduSW5SZXNwb25zZSIGirUYAhgBElwKB1NpZ25PdXQSIy5ub2Rla2l0LmlkZW50aXR5LnYxLlNpZ25PdXRSZXF1ZXN0GiQubm9kZWtpdC5pZGVudGl0eS52MS5TaWduT3V0UmVzcG9uc2UiBoq1GAIYARJZCgZXaG9BbUkSIi5ub2Rla2l0LmlkZW50aXR5LnYxLldob0FtSVJlcXVlc3QaIy5ub2Rla2l0LmlkZW50aXR5LnYxLldob0FtSVJlc3BvbnNlIgaKtRgCKAEScQoOQ2hhbmdlUGFzc3dvcmQSKi5ub2Rla2l0LmlkZW50aXR5LnYxLkNoYW5nZVBhc3N3b3JkUmVxdWVzdBorLm5vZGVraXQuaWRlbnRpdHkudjEuQ2hhbmdlUGFzc3dvcmRSZXNwb25zZSIGirUYAigBQktaSWdpdGh1Yi5jb20vZGF2Y3M4Ni9ob21lbGFiLW5vZGUta2l0L2dvL2dlbi9ub2Rla2l0L2lkZW50aXR5L3YxO2lkZW50aXR5djFiBnByb3RvMw", [file_buf_validate_validate, file_google_protobuf_timestamp, file_nodekit_auth_v1_options]);
+  fileDesc("CiFub2Rla2l0L2lkZW50aXR5L3YxL3Nlc3Npb24ucHJvdG8SE25vZGVraXQuaWRlbnRpdHkudjEiSAoEVXNlchIKCgJpZBgBIAEoCRIQCgh1c2VybmFtZRgCIAEoCRINCgVyb2xlcxgDIAMoCRITCgtwZXJtaXNzaW9ucxgEIAMoCSJwCg1TaWduSW5SZXF1ZXN0EhwKCHVzZXJuYW1lGAEgASgJQgq6SAfIAQFyAhhAEh0KCHBhc3N3b3JkGAIgASgJQgu6SAjIAQFyAyiACBIiCg5jbGllbnRfYWRkcmVzcxgDIAEoCUIKukgHyAEBcgIoQCKAAQoOU2lnbkluUmVzcG9uc2USFQoNc2Vzc2lvbl90b2tlbhgBIAEoCRIuCgpleHBpcmVzX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBInCgR1c2VyGAMgASgLMhkubm9kZWtpdC5pZGVudGl0eS52MS5Vc2VyIjQKDlNpZ25PdXRSZXF1ZXN0EiIKDXNlc3Npb25fdG9rZW4YASABKAlCC7pICMgBAXIDKIABIhEKD1NpZ25PdXRSZXNwb25zZSK7AQoYQ3JlYXRlT0lEQ1Nlc3Npb25SZXF1ZXN0EhsKBmlzc3VlchgBIAEoCUILukgIyAEBcgMogAQSHAoHc3ViamVjdBgCIAEoCUILukgIyAEBcgMo/wESGgoIdXNlcm5hbWUYAyABKAlCCLpIBXIDKP8BEiIKBmdyb3VwcxgEIAMoCUISukgPkgEMEIACIgdyBRABKP8BEiQKEmxpbmtfc2Vzc2lvbl90b2tlbhgFIAEoCUIIukgFcgMogAEiiwEKGUNyZWF0ZU9JRENTZXNzaW9uUmVzcG9uc2USFQoNc2Vzc2lvbl90b2tlbhgBIAEoCRIuCgpleHBpcmVzX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBInCgR1c2VyGAMgASgLMhkubm9kZWtpdC5pZGVudGl0eS52MS5Vc2VyIg8KDVdob0FtSVJlcXVlc3QiOQoOV2hvQW1JUmVzcG9uc2USJwoEdXNlchgBIAEoCzIZLm5vZGVraXQuaWRlbnRpdHkudjEuVXNlciJhChVDaGFuZ2VQYXNzd29yZFJlcXVlc3QSJQoQY3VycmVudF9wYXNzd29yZBgBIAEoCUILukgIyAEBcgMogAgSIQoMbmV3X3Bhc3N3b3JkGAIgASgJQgu6SAjIAQFyAyiACCIYChZDaGFuZ2VQYXNzd29yZFJlc3BvbnNlMpMECg5TZXNzaW9uU2VydmljZRJZCgZTaWduSW4SIi5ub2Rla2l0LmlkZW50aXR5LnYxLlNpZ25JblJlcXVlc3QaIy5ub2Rla2l0LmlkZW50aXR5LnYxLlNpZ25JblJlc3BvbnNlIgaKtRgCGAESXAoHU2lnbk91dBIjLm5vZGVraXQuaWRlbnRpdHkudjEuU2lnbk91dFJlcXVlc3QaJC5ub2Rla2l0LmlkZW50aXR5LnYxLlNpZ25PdXRSZXNwb25zZSIGirUYAhgBEnoKEUNyZWF0ZU9JRENTZXNzaW9uEi0ubm9kZWtpdC5pZGVudGl0eS52MS5DcmVhdGVPSURDU2Vzc2lvblJlcXVlc3QaLi5ub2Rla2l0LmlkZW50aXR5LnYxLkNyZWF0ZU9JRENTZXNzaW9uUmVzcG9uc2UiBoq1GAIYARJZCgZXaG9BbUkSIi5ub2Rla2l0LmlkZW50aXR5LnYxLldob0FtSVJlcXVlc3QaIy5ub2Rla2l0LmlkZW50aXR5LnYxLldob0FtSVJlc3BvbnNlIgaKtRgCKAEScQoOQ2hhbmdlUGFzc3dvcmQSKi5ub2Rla2l0LmlkZW50aXR5LnYxLkNoYW5nZVBhc3N3b3JkUmVxdWVzdBorLm5vZGVraXQuaWRlbnRpdHkudjEuQ2hhbmdlUGFzc3dvcmRSZXNwb25zZSIGirUYAigBQktaSWdpdGh1Yi5jb20vZGF2Y3M4Ni9ob21lbGFiLW5vZGUta2l0L2dvL2dlbi9ub2Rla2l0L2lkZW50aXR5L3YxO2lkZW50aXR5djFiBnByb3RvMw", [file_buf_validate_validate, file_google_protobuf_timestamp, file_nodekit_auth_v1_options]);
 
 /**
  * @generated from message nodekit.identity.v1.User
@@ -137,6 +137,80 @@ export const SignOutResponseSchema: GenMessage<SignOutResponse> = /*@__PURE__*/
   messageDesc(file_nodekit_identity_v1_session, 4);
 
 /**
+ * @generated from message nodekit.identity.v1.CreateOIDCSessionRequest
+ */
+export type CreateOIDCSessionRequest = Message<"nodekit.identity.v1.CreateOIDCSessionRequest"> & {
+  /**
+   * The ID token's iss; it must be the issuer the API is configured with.
+   *
+   * @generated from field: string issuer = 1;
+   */
+  issuer: string;
+
+  /**
+   * @generated from field: string subject = 2;
+   */
+  subject: string;
+
+  /**
+   * preferred_username; empty when the provider sent none.
+   *
+   * @generated from field: string username = 3;
+   */
+  username: string;
+
+  /**
+   * Every group the provider lists; only <tenant>-<role> ones count.
+   *
+   * @generated from field: repeated string groups = 4;
+   */
+  groups: string[];
+
+  /**
+   * The browser's current session, when the person is linking their account; it is replaced.
+   *
+   * @generated from field: string link_session_token = 5;
+   */
+  linkSessionToken: string;
+};
+
+/**
+ * Describes the message nodekit.identity.v1.CreateOIDCSessionRequest.
+ * Use `create(CreateOIDCSessionRequestSchema)` to create a new message.
+ */
+export const CreateOIDCSessionRequestSchema: GenMessage<CreateOIDCSessionRequest> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 5);
+
+/**
+ * @generated from message nodekit.identity.v1.CreateOIDCSessionResponse
+ */
+export type CreateOIDCSessionResponse = Message<"nodekit.identity.v1.CreateOIDCSessionResponse"> & {
+  /**
+   * Returned once; only its hash is stored.
+   *
+   * @generated from field: string session_token = 1;
+   */
+  sessionToken: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp expires_at = 2;
+   */
+  expiresAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: nodekit.identity.v1.User user = 3;
+   */
+  user?: User | undefined;
+};
+
+/**
+ * Describes the message nodekit.identity.v1.CreateOIDCSessionResponse.
+ * Use `create(CreateOIDCSessionResponseSchema)` to create a new message.
+ */
+export const CreateOIDCSessionResponseSchema: GenMessage<CreateOIDCSessionResponse> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 6);
+
+/**
  * @generated from message nodekit.identity.v1.WhoAmIRequest
  */
 export type WhoAmIRequest = Message<"nodekit.identity.v1.WhoAmIRequest"> & {
@@ -147,7 +221,7 @@ export type WhoAmIRequest = Message<"nodekit.identity.v1.WhoAmIRequest"> & {
  * Use `create(WhoAmIRequestSchema)` to create a new message.
  */
 export const WhoAmIRequestSchema: GenMessage<WhoAmIRequest> = /*@__PURE__*/
-  messageDesc(file_nodekit_identity_v1_session, 5);
+  messageDesc(file_nodekit_identity_v1_session, 7);
 
 /**
  * @generated from message nodekit.identity.v1.WhoAmIResponse
@@ -164,7 +238,7 @@ export type WhoAmIResponse = Message<"nodekit.identity.v1.WhoAmIResponse"> & {
  * Use `create(WhoAmIResponseSchema)` to create a new message.
  */
 export const WhoAmIResponseSchema: GenMessage<WhoAmIResponse> = /*@__PURE__*/
-  messageDesc(file_nodekit_identity_v1_session, 6);
+  messageDesc(file_nodekit_identity_v1_session, 8);
 
 /**
  * @generated from message nodekit.identity.v1.ChangePasswordRequest
@@ -186,7 +260,7 @@ export type ChangePasswordRequest = Message<"nodekit.identity.v1.ChangePasswordR
  * Use `create(ChangePasswordRequestSchema)` to create a new message.
  */
 export const ChangePasswordRequestSchema: GenMessage<ChangePasswordRequest> = /*@__PURE__*/
-  messageDesc(file_nodekit_identity_v1_session, 7);
+  messageDesc(file_nodekit_identity_v1_session, 9);
 
 /**
  * @generated from message nodekit.identity.v1.ChangePasswordResponse
@@ -199,7 +273,7 @@ export type ChangePasswordResponse = Message<"nodekit.identity.v1.ChangePassword
  * Use `create(ChangePasswordResponseSchema)` to create a new message.
  */
 export const ChangePasswordResponseSchema: GenMessage<ChangePasswordResponse> = /*@__PURE__*/
-  messageDesc(file_nodekit_identity_v1_session, 8);
+  messageDesc(file_nodekit_identity_v1_session, 10);
 
 /**
  * Signing in and out, served by every tenant's API.
@@ -226,6 +300,17 @@ export const SessionService: GenService<{
     methodKind: "unary";
     input: typeof SignOutRequestSchema;
     output: typeof SignOutResponseSchema;
+  },
+  /**
+   * Only the tenant's UI server calls it, once it has verified the provider's ID token. Without link_session_token
+   * it signs the person in; with it, it links that session's user to the identity and replaces the session.
+   *
+   * @generated from rpc nodekit.identity.v1.SessionService.CreateOIDCSession
+   */
+  createOIDCSession: {
+    methodKind: "unary";
+    input: typeof CreateOIDCSessionRequestSchema;
+    output: typeof CreateOIDCSessionResponseSchema;
   },
   /**
    * @generated from rpc nodekit.identity.v1.SessionService.WhoAmI

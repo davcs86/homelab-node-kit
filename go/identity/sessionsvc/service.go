@@ -22,6 +22,7 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/rpc"
 	"github.com/davcs86/homelab-node-kit/go/session"
 	"github.com/davcs86/homelab-node-kit/go/store"
+	"github.com/davcs86/homelab-node-kit/go/useradmin"
 )
 
 // AUTH_MODE values. Local and both allow password sign-in; oidc refuses it.
@@ -38,25 +39,66 @@ type Service struct {
 	sessions    *session.Manager
 	roles       acl.RoleSet
 	localSignIn bool
+	oidcSignIn  bool
+	oidc        *OIDC
+	admin       *useradmin.Admin
 	log         *slog.Logger
 	limit       *limiter
 	now         func() time.Time
 }
 
+// OIDC configures sign-in through the provider (CreateOIDCSession).
+type OIDC struct {
+	// Issuer is the provider; a request naming another is refused.
+	Issuer string
+	// GroupPrefix starts each group that grants a role: <GroupPrefix><role>.
+	GroupPrefix string
+	// Accounts decides what becomes of a person no user holds; empty means provision.
+	Accounts identity.ExternalAccounts
+}
+
+// Option configures New.
+type Option func(*Service) error
+
+// WithOIDC opens CreateOIDCSession in the auth modes oidc and both.
+func WithOIDC(cfg OIDC) Option {
+	return func(s *Service) error {
+		accounts, err := identity.ParseExternalAccounts(string(cfg.Accounts))
+		switch {
+		case err != nil:
+			return fmt.Errorf("sessionsvc: OIDC.Accounts %w", err)
+		case cfg.Issuer == "" || cfg.GroupPrefix == "":
+			return errors.New("sessionsvc: OIDC needs the issuer and the group prefix")
+		}
+		cfg.Accounts = accounts
+		s.oidc = &cfg
+		return nil
+	}
+}
+
 var _ identityv1connect.SessionServiceHandler = (*Service)(nil)
 
 // New returns the service. authMode is AUTH_MODE; log receives the causes of internal errors only.
-func New(db *store.DB, source *local.Source, sessions *session.Manager, roles acl.RoleSet, authMode string, log *slog.Logger) (*Service, error) {
+func New(db *store.DB, source *local.Source, sessions *session.Manager, roles acl.RoleSet, authMode string, log *slog.Logger, opts ...Option) (*Service, error) {
 	if db == nil || source == nil || sessions == nil || log == nil {
 		return nil, errors.New("sessionsvc: the service needs a database, the local source, the session manager and a logger")
 	}
-	s := &Service{db: db, source: source, sessions: sessions, roles: roles, log: log, limit: newLimiter(maxTrackedKeys), now: time.Now}
+	s := &Service{db: db, source: source, sessions: sessions, roles: roles, admin: useradmin.New(db, roles, log), log: log,
+		limit: newLimiter(maxTrackedKeys), now: time.Now}
 	switch authMode {
-	case AuthModeLocal, AuthModeBoth:
+	case AuthModeLocal:
 		s.localSignIn = true
+	case AuthModeBoth:
+		s.localSignIn, s.oidcSignIn = true, true
 	case AuthModeOIDC:
+		s.oidcSignIn = true
 	default:
 		return nil, fmt.Errorf("sessionsvc: AUTH_MODE must be one of %s, %s or %s", AuthModeLocal, AuthModeBoth, AuthModeOIDC)
+	}
+	for _, opt := range opts {
+		if err := opt(s); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -117,6 +159,98 @@ func (s *Service) SignIn(ctx context.Context, req *connect.Request[identityv1.Si
 	}), nil
 }
 
+// errNoAccess is the one answer to a person who may not sign in here: no role group, not linked, disabled, or a
+// username the kit cannot hold.
+func errNoAccess() error {
+	return connect.NewError(connect.CodePermissionDenied, errors.New("this account may not sign in here"))
+}
+
+// CreateOIDCSession signs in a person the UI server proved at the provider, or links them to its session's user.
+func (s *Service) CreateOIDCSession(ctx context.Context, req *connect.Request[identityv1.CreateOIDCSessionRequest]) (*connect.Response[identityv1.CreateOIDCSessionResponse], error) {
+	if !s.oidcSignIn || s.oidc == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("single sign-on is not enabled"))
+	}
+	m := req.Msg
+	if m.GetIssuer() != s.oidc.Issuer {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("this issuer is not trusted"))
+	}
+	res := identity.Result{Issuer: m.GetIssuer(), Subject: m.GetSubject(), Username: m.GetUsername(), Groups: m.GetGroups()}
+	if token := m.GetLinkSessionToken(); token != "" {
+		return s.link(ctx, token, res)
+	}
+	adm, err := s.admin.Admit(ctx, res, s.oidc.GroupPrefix, s.oidc.Accounts, true)
+	switch {
+	case errors.Is(err, identity.ErrLinkRequired):
+		return nil, connect.NewError(connect.CodeAlreadyExists,
+			errors.New("a user with this username exists; sign in with its password and link the account"))
+	case errors.Is(err, identity.ErrDisabled), errors.Is(err, identity.ErrNoRole), errors.Is(err, identity.ErrNotLinked),
+		errors.Is(err, identity.ErrNoUsername), errors.Is(err, identity.ErrUsernameFormat):
+		return nil, errNoAccess()
+	case err != nil:
+		return nil, s.internal(ctx, "admit", err)
+	}
+	return s.startSession(ctx, adm.ID, res.Issuer)
+}
+
+// link gives the user of the session token the identity res and replaces that session with a new one.
+func (s *Service) link(ctx context.Context, token string, res identity.Result) (*connect.Response[identityv1.CreateOIDCSessionResponse], error) {
+	p, err := s.sessions.Resolve(ctx, token)
+	switch {
+	case errors.Is(err, session.ErrInvalid):
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("the session has ended; sign in again"))
+	case err != nil:
+		return nil, s.internal(ctx, "resolve session", err)
+	}
+	err = s.admin.LinkSignedIn(ctx, p.UserID, res, s.oidc.GroupPrefix)
+	switch {
+	case errors.Is(err, identity.ErrIdentityTaken), errors.Is(err, identity.ErrAlreadyLinked):
+		return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("this account is already linked"))
+	case errors.Is(err, identity.ErrNoRole):
+		return nil, errNoAccess()
+	case errors.Is(err, useradmin.ErrLastManager):
+		e := connect.NewError(connect.CodeFailedPrecondition, errors.New("no other enabled user would be able to manage users"))
+		if d, derr := connect.NewErrorDetail(&identityv1.AdminRefusal{Reason: identityv1.AdminRefusal_REASON_LAST_MANAGER}); derr == nil {
+			e.AddDetail(d)
+		}
+		return nil, e
+	case errors.Is(err, identity.ErrNoUser):
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("the session has ended; sign in again"))
+	case err != nil:
+		return nil, s.internal(ctx, "link", err)
+	}
+	out, err := s.startSession(ctx, p.UserID, res.Issuer)
+	if err != nil {
+		return nil, err
+	}
+	// The linked session ends: the browser holds only the token issued after the provider proved the person.
+	if err := s.sessions.Revoke(ctx, token); err != nil {
+		_ = s.sessions.Revoke(ctx, out.Msg.GetSessionToken())
+		return nil, s.internal(ctx, "revoke linked session", err)
+	}
+	return out, nil
+}
+
+// startSession creates a session for userID, its roles read first so no stored session's token is lost.
+func (s *Service) startSession(ctx context.Context, userID, issuer string) (*connect.Response[identityv1.CreateOIDCSessionResponse], error) {
+	u, err := identity.Lookup(ctx, s.db, userID)
+	if err != nil {
+		return nil, s.internal(ctx, "read user", err)
+	}
+	roles, err := acl.UserRoles(ctx, s.db, userID)
+	if err != nil {
+		return nil, s.internal(ctx, "read roles", err)
+	}
+	token, expires, err := s.sessions.Create(ctx, userID, issuer)
+	if err != nil {
+		return nil, s.internal(ctx, "create session", err)
+	}
+	return connect.NewResponse(&identityv1.CreateOIDCSessionResponse{
+		SessionToken: token,
+		ExpiresAt:    timestamppb.New(expires),
+		User:         &identityv1.User{Id: userID, Username: u.Username, Roles: roles, Permissions: s.roles.Permissions(roles, nil)},
+	}), nil
+}
+
 func (s *Service) SignOut(ctx context.Context, req *connect.Request[identityv1.SignOutRequest]) (*connect.Response[identityv1.SignOutResponse], error) {
 	if err := s.sessions.Revoke(ctx, req.Msg.GetSessionToken()); err != nil {
 		return nil, s.internal(ctx, "revoke session", err)
@@ -140,6 +274,9 @@ func (s *Service) ChangePassword(ctx context.Context, req *connect.Request[ident
 	token := req.Header().Get(rpc.SessionHeader)
 	if p.Kind != principal.User || token == "" {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("changing a password needs a signed-in session"))
+	}
+	if !s.localSignIn {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("password sign-in is not enabled"))
 	}
 	key := usernameKey(p.Username)
 	at := s.now()

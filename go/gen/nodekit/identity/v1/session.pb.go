@@ -294,6 +294,147 @@ func (*SignOutResponse) Descriptor() ([]byte, []int) {
 	return file_nodekit_identity_v1_session_proto_rawDescGZIP(), []int{4}
 }
 
+type CreateOIDCSessionRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The ID token's iss; it must be the issuer the API is configured with.
+	Issuer  string `protobuf:"bytes,1,opt,name=issuer,proto3" json:"issuer,omitempty"`
+	Subject string `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
+	// preferred_username; empty when the provider sent none.
+	Username string `protobuf:"bytes,3,opt,name=username,proto3" json:"username,omitempty"`
+	// Every group the provider lists; only <tenant>-<role> ones count.
+	Groups []string `protobuf:"bytes,4,rep,name=groups,proto3" json:"groups,omitempty"`
+	// The browser's current session, when the person is linking their account; it is replaced.
+	LinkSessionToken string `protobuf:"bytes,5,opt,name=link_session_token,json=linkSessionToken,proto3" json:"link_session_token,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *CreateOIDCSessionRequest) Reset() {
+	*x = CreateOIDCSessionRequest{}
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateOIDCSessionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateOIDCSessionRequest) ProtoMessage() {}
+
+func (x *CreateOIDCSessionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateOIDCSessionRequest.ProtoReflect.Descriptor instead.
+func (*CreateOIDCSessionRequest) Descriptor() ([]byte, []int) {
+	return file_nodekit_identity_v1_session_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *CreateOIDCSessionRequest) GetIssuer() string {
+	if x != nil {
+		return x.Issuer
+	}
+	return ""
+}
+
+func (x *CreateOIDCSessionRequest) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *CreateOIDCSessionRequest) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
+func (x *CreateOIDCSessionRequest) GetGroups() []string {
+	if x != nil {
+		return x.Groups
+	}
+	return nil
+}
+
+func (x *CreateOIDCSessionRequest) GetLinkSessionToken() string {
+	if x != nil {
+		return x.LinkSessionToken
+	}
+	return ""
+}
+
+type CreateOIDCSessionResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Returned once; only its hash is stored.
+	SessionToken  string                 `protobuf:"bytes,1,opt,name=session_token,json=sessionToken,proto3" json:"session_token,omitempty"`
+	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	User          *User                  `protobuf:"bytes,3,opt,name=user,proto3" json:"user,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateOIDCSessionResponse) Reset() {
+	*x = CreateOIDCSessionResponse{}
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateOIDCSessionResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateOIDCSessionResponse) ProtoMessage() {}
+
+func (x *CreateOIDCSessionResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateOIDCSessionResponse.ProtoReflect.Descriptor instead.
+func (*CreateOIDCSessionResponse) Descriptor() ([]byte, []int) {
+	return file_nodekit_identity_v1_session_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *CreateOIDCSessionResponse) GetSessionToken() string {
+	if x != nil {
+		return x.SessionToken
+	}
+	return ""
+}
+
+func (x *CreateOIDCSessionResponse) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+func (x *CreateOIDCSessionResponse) GetUser() *User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
 type WhoAmIRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -302,7 +443,7 @@ type WhoAmIRequest struct {
 
 func (x *WhoAmIRequest) Reset() {
 	*x = WhoAmIRequest{}
-	mi := &file_nodekit_identity_v1_session_proto_msgTypes[5]
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -314,7 +455,7 @@ func (x *WhoAmIRequest) String() string {
 func (*WhoAmIRequest) ProtoMessage() {}
 
 func (x *WhoAmIRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nodekit_identity_v1_session_proto_msgTypes[5]
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -327,7 +468,7 @@ func (x *WhoAmIRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WhoAmIRequest.ProtoReflect.Descriptor instead.
 func (*WhoAmIRequest) Descriptor() ([]byte, []int) {
-	return file_nodekit_identity_v1_session_proto_rawDescGZIP(), []int{5}
+	return file_nodekit_identity_v1_session_proto_rawDescGZIP(), []int{7}
 }
 
 type WhoAmIResponse struct {
@@ -339,7 +480,7 @@ type WhoAmIResponse struct {
 
 func (x *WhoAmIResponse) Reset() {
 	*x = WhoAmIResponse{}
-	mi := &file_nodekit_identity_v1_session_proto_msgTypes[6]
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -351,7 +492,7 @@ func (x *WhoAmIResponse) String() string {
 func (*WhoAmIResponse) ProtoMessage() {}
 
 func (x *WhoAmIResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nodekit_identity_v1_session_proto_msgTypes[6]
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -364,7 +505,7 @@ func (x *WhoAmIResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WhoAmIResponse.ProtoReflect.Descriptor instead.
 func (*WhoAmIResponse) Descriptor() ([]byte, []int) {
-	return file_nodekit_identity_v1_session_proto_rawDescGZIP(), []int{6}
+	return file_nodekit_identity_v1_session_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *WhoAmIResponse) GetUser() *User {
@@ -384,7 +525,7 @@ type ChangePasswordRequest struct {
 
 func (x *ChangePasswordRequest) Reset() {
 	*x = ChangePasswordRequest{}
-	mi := &file_nodekit_identity_v1_session_proto_msgTypes[7]
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -396,7 +537,7 @@ func (x *ChangePasswordRequest) String() string {
 func (*ChangePasswordRequest) ProtoMessage() {}
 
 func (x *ChangePasswordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nodekit_identity_v1_session_proto_msgTypes[7]
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -409,7 +550,7 @@ func (x *ChangePasswordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangePasswordRequest.ProtoReflect.Descriptor instead.
 func (*ChangePasswordRequest) Descriptor() ([]byte, []int) {
-	return file_nodekit_identity_v1_session_proto_rawDescGZIP(), []int{7}
+	return file_nodekit_identity_v1_session_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ChangePasswordRequest) GetCurrentPassword() string {
@@ -434,7 +575,7 @@ type ChangePasswordResponse struct {
 
 func (x *ChangePasswordResponse) Reset() {
 	*x = ChangePasswordResponse{}
-	mi := &file_nodekit_identity_v1_session_proto_msgTypes[8]
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -446,7 +587,7 @@ func (x *ChangePasswordResponse) String() string {
 func (*ChangePasswordResponse) ProtoMessage() {}
 
 func (x *ChangePasswordResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nodekit_identity_v1_session_proto_msgTypes[8]
+	mi := &file_nodekit_identity_v1_session_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -459,7 +600,7 @@ func (x *ChangePasswordResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangePasswordResponse.ProtoReflect.Descriptor instead.
 func (*ChangePasswordResponse) Descriptor() ([]byte, []int) {
-	return file_nodekit_identity_v1_session_proto_rawDescGZIP(), []int{8}
+	return file_nodekit_identity_v1_session_proto_rawDescGZIP(), []int{10}
 }
 
 var File_nodekit_identity_v1_session_proto protoreflect.FileDescriptor
@@ -485,17 +626,29 @@ const file_nodekit_identity_v1_session_proto_rawDesc = "" +
 	"\x04user\x18\x03 \x01(\v2\x19.nodekit.identity.v1.UserR\x04user\"B\n" +
 	"\x0eSignOutRequest\x120\n" +
 	"\rsession_token\x18\x01 \x01(\tB\v\xbaH\b\xc8\x01\x01r\x03(\x80\x01R\fsessionToken\"\x11\n" +
-	"\x0fSignOutResponse\"\x0f\n" +
+	"\x0fSignOutResponse\"\xf0\x01\n" +
+	"\x18CreateOIDCSessionRequest\x12#\n" +
+	"\x06issuer\x18\x01 \x01(\tB\v\xbaH\b\xc8\x01\x01r\x03(\x80\x04R\x06issuer\x12%\n" +
+	"\asubject\x18\x02 \x01(\tB\v\xbaH\b\xc8\x01\x01r\x03(\xff\x01R\asubject\x12$\n" +
+	"\busername\x18\x03 \x01(\tB\b\xbaH\x05r\x03(\xff\x01R\busername\x12*\n" +
+	"\x06groups\x18\x04 \x03(\tB\x12\xbaH\x0f\x92\x01\f\x10\x80\x02\"\ar\x05\x10\x01(\xff\x01R\x06groups\x126\n" +
+	"\x12link_session_token\x18\x05 \x01(\tB\b\xbaH\x05r\x03(\x80\x01R\x10linkSessionToken\"\xaa\x01\n" +
+	"\x19CreateOIDCSessionResponse\x12#\n" +
+	"\rsession_token\x18\x01 \x01(\tR\fsessionToken\x129\n" +
+	"\n" +
+	"expires_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12-\n" +
+	"\x04user\x18\x03 \x01(\v2\x19.nodekit.identity.v1.UserR\x04user\"\x0f\n" +
 	"\rWhoAmIRequest\"?\n" +
 	"\x0eWhoAmIResponse\x12-\n" +
 	"\x04user\x18\x01 \x01(\v2\x19.nodekit.identity.v1.UserR\x04user\"\x7f\n" +
 	"\x15ChangePasswordRequest\x126\n" +
 	"\x10current_password\x18\x01 \x01(\tB\v\xbaH\b\xc8\x01\x01r\x03(\x80\bR\x0fcurrentPassword\x12.\n" +
 	"\fnew_password\x18\x02 \x01(\tB\v\xbaH\b\xc8\x01\x01r\x03(\x80\bR\vnewPassword\"\x18\n" +
-	"\x16ChangePasswordResponse2\x97\x03\n" +
+	"\x16ChangePasswordResponse2\x93\x04\n" +
 	"\x0eSessionService\x12Y\n" +
 	"\x06SignIn\x12\".nodekit.identity.v1.SignInRequest\x1a#.nodekit.identity.v1.SignInResponse\"\x06\x8a\xb5\x18\x02\x18\x01\x12\\\n" +
-	"\aSignOut\x12#.nodekit.identity.v1.SignOutRequest\x1a$.nodekit.identity.v1.SignOutResponse\"\x06\x8a\xb5\x18\x02\x18\x01\x12Y\n" +
+	"\aSignOut\x12#.nodekit.identity.v1.SignOutRequest\x1a$.nodekit.identity.v1.SignOutResponse\"\x06\x8a\xb5\x18\x02\x18\x01\x12z\n" +
+	"\x11CreateOIDCSession\x12-.nodekit.identity.v1.CreateOIDCSessionRequest\x1a..nodekit.identity.v1.CreateOIDCSessionResponse\"\x06\x8a\xb5\x18\x02\x18\x01\x12Y\n" +
 	"\x06WhoAmI\x12\".nodekit.identity.v1.WhoAmIRequest\x1a#.nodekit.identity.v1.WhoAmIResponse\"\x06\x8a\xb5\x18\x02(\x01\x12q\n" +
 	"\x0eChangePassword\x12*.nodekit.identity.v1.ChangePasswordRequest\x1a+.nodekit.identity.v1.ChangePasswordResponse\"\x06\x8a\xb5\x18\x02(\x01BKZIgithub.com/davcs86/homelab-node-kit/go/gen/nodekit/identity/v1;identityv1b\x06proto3"
 
@@ -511,36 +664,42 @@ func file_nodekit_identity_v1_session_proto_rawDescGZIP() []byte {
 	return file_nodekit_identity_v1_session_proto_rawDescData
 }
 
-var file_nodekit_identity_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_nodekit_identity_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_nodekit_identity_v1_session_proto_goTypes = []any{
-	(*User)(nil),                   // 0: nodekit.identity.v1.User
-	(*SignInRequest)(nil),          // 1: nodekit.identity.v1.SignInRequest
-	(*SignInResponse)(nil),         // 2: nodekit.identity.v1.SignInResponse
-	(*SignOutRequest)(nil),         // 3: nodekit.identity.v1.SignOutRequest
-	(*SignOutResponse)(nil),        // 4: nodekit.identity.v1.SignOutResponse
-	(*WhoAmIRequest)(nil),          // 5: nodekit.identity.v1.WhoAmIRequest
-	(*WhoAmIResponse)(nil),         // 6: nodekit.identity.v1.WhoAmIResponse
-	(*ChangePasswordRequest)(nil),  // 7: nodekit.identity.v1.ChangePasswordRequest
-	(*ChangePasswordResponse)(nil), // 8: nodekit.identity.v1.ChangePasswordResponse
-	(*timestamppb.Timestamp)(nil),  // 9: google.protobuf.Timestamp
+	(*User)(nil),                      // 0: nodekit.identity.v1.User
+	(*SignInRequest)(nil),             // 1: nodekit.identity.v1.SignInRequest
+	(*SignInResponse)(nil),            // 2: nodekit.identity.v1.SignInResponse
+	(*SignOutRequest)(nil),            // 3: nodekit.identity.v1.SignOutRequest
+	(*SignOutResponse)(nil),           // 4: nodekit.identity.v1.SignOutResponse
+	(*CreateOIDCSessionRequest)(nil),  // 5: nodekit.identity.v1.CreateOIDCSessionRequest
+	(*CreateOIDCSessionResponse)(nil), // 6: nodekit.identity.v1.CreateOIDCSessionResponse
+	(*WhoAmIRequest)(nil),             // 7: nodekit.identity.v1.WhoAmIRequest
+	(*WhoAmIResponse)(nil),            // 8: nodekit.identity.v1.WhoAmIResponse
+	(*ChangePasswordRequest)(nil),     // 9: nodekit.identity.v1.ChangePasswordRequest
+	(*ChangePasswordResponse)(nil),    // 10: nodekit.identity.v1.ChangePasswordResponse
+	(*timestamppb.Timestamp)(nil),     // 11: google.protobuf.Timestamp
 }
 var file_nodekit_identity_v1_session_proto_depIdxs = []int32{
-	9, // 0: nodekit.identity.v1.SignInResponse.expires_at:type_name -> google.protobuf.Timestamp
-	0, // 1: nodekit.identity.v1.SignInResponse.user:type_name -> nodekit.identity.v1.User
-	0, // 2: nodekit.identity.v1.WhoAmIResponse.user:type_name -> nodekit.identity.v1.User
-	1, // 3: nodekit.identity.v1.SessionService.SignIn:input_type -> nodekit.identity.v1.SignInRequest
-	3, // 4: nodekit.identity.v1.SessionService.SignOut:input_type -> nodekit.identity.v1.SignOutRequest
-	5, // 5: nodekit.identity.v1.SessionService.WhoAmI:input_type -> nodekit.identity.v1.WhoAmIRequest
-	7, // 6: nodekit.identity.v1.SessionService.ChangePassword:input_type -> nodekit.identity.v1.ChangePasswordRequest
-	2, // 7: nodekit.identity.v1.SessionService.SignIn:output_type -> nodekit.identity.v1.SignInResponse
-	4, // 8: nodekit.identity.v1.SessionService.SignOut:output_type -> nodekit.identity.v1.SignOutResponse
-	6, // 9: nodekit.identity.v1.SessionService.WhoAmI:output_type -> nodekit.identity.v1.WhoAmIResponse
-	8, // 10: nodekit.identity.v1.SessionService.ChangePassword:output_type -> nodekit.identity.v1.ChangePasswordResponse
-	7, // [7:11] is the sub-list for method output_type
-	3, // [3:7] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	11, // 0: nodekit.identity.v1.SignInResponse.expires_at:type_name -> google.protobuf.Timestamp
+	0,  // 1: nodekit.identity.v1.SignInResponse.user:type_name -> nodekit.identity.v1.User
+	11, // 2: nodekit.identity.v1.CreateOIDCSessionResponse.expires_at:type_name -> google.protobuf.Timestamp
+	0,  // 3: nodekit.identity.v1.CreateOIDCSessionResponse.user:type_name -> nodekit.identity.v1.User
+	0,  // 4: nodekit.identity.v1.WhoAmIResponse.user:type_name -> nodekit.identity.v1.User
+	1,  // 5: nodekit.identity.v1.SessionService.SignIn:input_type -> nodekit.identity.v1.SignInRequest
+	3,  // 6: nodekit.identity.v1.SessionService.SignOut:input_type -> nodekit.identity.v1.SignOutRequest
+	5,  // 7: nodekit.identity.v1.SessionService.CreateOIDCSession:input_type -> nodekit.identity.v1.CreateOIDCSessionRequest
+	7,  // 8: nodekit.identity.v1.SessionService.WhoAmI:input_type -> nodekit.identity.v1.WhoAmIRequest
+	9,  // 9: nodekit.identity.v1.SessionService.ChangePassword:input_type -> nodekit.identity.v1.ChangePasswordRequest
+	2,  // 10: nodekit.identity.v1.SessionService.SignIn:output_type -> nodekit.identity.v1.SignInResponse
+	4,  // 11: nodekit.identity.v1.SessionService.SignOut:output_type -> nodekit.identity.v1.SignOutResponse
+	6,  // 12: nodekit.identity.v1.SessionService.CreateOIDCSession:output_type -> nodekit.identity.v1.CreateOIDCSessionResponse
+	8,  // 13: nodekit.identity.v1.SessionService.WhoAmI:output_type -> nodekit.identity.v1.WhoAmIResponse
+	10, // 14: nodekit.identity.v1.SessionService.ChangePassword:output_type -> nodekit.identity.v1.ChangePasswordResponse
+	10, // [10:15] is the sub-list for method output_type
+	5,  // [5:10] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_nodekit_identity_v1_session_proto_init() }
@@ -554,7 +713,7 @@ func file_nodekit_identity_v1_session_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nodekit_identity_v1_session_proto_rawDesc), len(file_nodekit_identity_v1_session_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

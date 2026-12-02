@@ -37,6 +37,9 @@ const (
 	SessionServiceSignInProcedure = "/nodekit.identity.v1.SessionService/SignIn"
 	// SessionServiceSignOutProcedure is the fully-qualified name of the SessionService's SignOut RPC.
 	SessionServiceSignOutProcedure = "/nodekit.identity.v1.SessionService/SignOut"
+	// SessionServiceCreateOIDCSessionProcedure is the fully-qualified name of the SessionService's
+	// CreateOIDCSession RPC.
+	SessionServiceCreateOIDCSessionProcedure = "/nodekit.identity.v1.SessionService/CreateOIDCSession"
 	// SessionServiceWhoAmIProcedure is the fully-qualified name of the SessionService's WhoAmI RPC.
 	SessionServiceWhoAmIProcedure = "/nodekit.identity.v1.SessionService/WhoAmI"
 	// SessionServiceChangePasswordProcedure is the fully-qualified name of the SessionService's
@@ -50,6 +53,9 @@ type SessionServiceClient interface {
 	SignIn(context.Context, *connect.Request[v1.SignInRequest]) (*connect.Response[v1.SignInResponse], error)
 	// Revokes the session; an unknown token is not an error.
 	SignOut(context.Context, *connect.Request[v1.SignOutRequest]) (*connect.Response[v1.SignOutResponse], error)
+	// Only the tenant's UI server calls it, once it has verified the provider's ID token. Without link_session_token
+	// it signs the person in; with it, it links that session's user to the identity and replaces the session.
+	CreateOIDCSession(context.Context, *connect.Request[v1.CreateOIDCSessionRequest]) (*connect.Response[v1.CreateOIDCSessionResponse], error)
 	WhoAmI(context.Context, *connect.Request[v1.WhoAmIRequest]) (*connect.Response[v1.WhoAmIResponse], error)
 	// Revokes the user's other sessions and every access token; the calling session stays valid.
 	ChangePassword(context.Context, *connect.Request[v1.ChangePasswordRequest]) (*connect.Response[v1.ChangePasswordResponse], error)
@@ -78,6 +84,12 @@ func NewSessionServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(sessionServiceMethods.ByName("SignOut")),
 			connect.WithClientOptions(opts...),
 		),
+		createOIDCSession: connect.NewClient[v1.CreateOIDCSessionRequest, v1.CreateOIDCSessionResponse](
+			httpClient,
+			baseURL+SessionServiceCreateOIDCSessionProcedure,
+			connect.WithSchema(sessionServiceMethods.ByName("CreateOIDCSession")),
+			connect.WithClientOptions(opts...),
+		),
 		whoAmI: connect.NewClient[v1.WhoAmIRequest, v1.WhoAmIResponse](
 			httpClient,
 			baseURL+SessionServiceWhoAmIProcedure,
@@ -95,10 +107,11 @@ func NewSessionServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 
 // sessionServiceClient implements SessionServiceClient.
 type sessionServiceClient struct {
-	signIn         *connect.Client[v1.SignInRequest, v1.SignInResponse]
-	signOut        *connect.Client[v1.SignOutRequest, v1.SignOutResponse]
-	whoAmI         *connect.Client[v1.WhoAmIRequest, v1.WhoAmIResponse]
-	changePassword *connect.Client[v1.ChangePasswordRequest, v1.ChangePasswordResponse]
+	signIn            *connect.Client[v1.SignInRequest, v1.SignInResponse]
+	signOut           *connect.Client[v1.SignOutRequest, v1.SignOutResponse]
+	createOIDCSession *connect.Client[v1.CreateOIDCSessionRequest, v1.CreateOIDCSessionResponse]
+	whoAmI            *connect.Client[v1.WhoAmIRequest, v1.WhoAmIResponse]
+	changePassword    *connect.Client[v1.ChangePasswordRequest, v1.ChangePasswordResponse]
 }
 
 // SignIn calls nodekit.identity.v1.SessionService.SignIn.
@@ -109,6 +122,11 @@ func (c *sessionServiceClient) SignIn(ctx context.Context, req *connect.Request[
 // SignOut calls nodekit.identity.v1.SessionService.SignOut.
 func (c *sessionServiceClient) SignOut(ctx context.Context, req *connect.Request[v1.SignOutRequest]) (*connect.Response[v1.SignOutResponse], error) {
 	return c.signOut.CallUnary(ctx, req)
+}
+
+// CreateOIDCSession calls nodekit.identity.v1.SessionService.CreateOIDCSession.
+func (c *sessionServiceClient) CreateOIDCSession(ctx context.Context, req *connect.Request[v1.CreateOIDCSessionRequest]) (*connect.Response[v1.CreateOIDCSessionResponse], error) {
+	return c.createOIDCSession.CallUnary(ctx, req)
 }
 
 // WhoAmI calls nodekit.identity.v1.SessionService.WhoAmI.
@@ -127,6 +145,9 @@ type SessionServiceHandler interface {
 	SignIn(context.Context, *connect.Request[v1.SignInRequest]) (*connect.Response[v1.SignInResponse], error)
 	// Revokes the session; an unknown token is not an error.
 	SignOut(context.Context, *connect.Request[v1.SignOutRequest]) (*connect.Response[v1.SignOutResponse], error)
+	// Only the tenant's UI server calls it, once it has verified the provider's ID token. Without link_session_token
+	// it signs the person in; with it, it links that session's user to the identity and replaces the session.
+	CreateOIDCSession(context.Context, *connect.Request[v1.CreateOIDCSessionRequest]) (*connect.Response[v1.CreateOIDCSessionResponse], error)
 	WhoAmI(context.Context, *connect.Request[v1.WhoAmIRequest]) (*connect.Response[v1.WhoAmIResponse], error)
 	// Revokes the user's other sessions and every access token; the calling session stays valid.
 	ChangePassword(context.Context, *connect.Request[v1.ChangePasswordRequest]) (*connect.Response[v1.ChangePasswordResponse], error)
@@ -151,6 +172,12 @@ func NewSessionServiceHandler(svc SessionServiceHandler, opts ...connect.Handler
 		connect.WithSchema(sessionServiceMethods.ByName("SignOut")),
 		connect.WithHandlerOptions(opts...),
 	)
+	sessionServiceCreateOIDCSessionHandler := connect.NewUnaryHandler(
+		SessionServiceCreateOIDCSessionProcedure,
+		svc.CreateOIDCSession,
+		connect.WithSchema(sessionServiceMethods.ByName("CreateOIDCSession")),
+		connect.WithHandlerOptions(opts...),
+	)
 	sessionServiceWhoAmIHandler := connect.NewUnaryHandler(
 		SessionServiceWhoAmIProcedure,
 		svc.WhoAmI,
@@ -169,6 +196,8 @@ func NewSessionServiceHandler(svc SessionServiceHandler, opts ...connect.Handler
 			sessionServiceSignInHandler.ServeHTTP(w, r)
 		case SessionServiceSignOutProcedure:
 			sessionServiceSignOutHandler.ServeHTTP(w, r)
+		case SessionServiceCreateOIDCSessionProcedure:
+			sessionServiceCreateOIDCSessionHandler.ServeHTTP(w, r)
 		case SessionServiceWhoAmIProcedure:
 			sessionServiceWhoAmIHandler.ServeHTTP(w, r)
 		case SessionServiceChangePasswordProcedure:
@@ -188,6 +217,10 @@ func (UnimplementedSessionServiceHandler) SignIn(context.Context, *connect.Reque
 
 func (UnimplementedSessionServiceHandler) SignOut(context.Context, *connect.Request[v1.SignOutRequest]) (*connect.Response[v1.SignOutResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nodekit.identity.v1.SessionService.SignOut is not implemented"))
+}
+
+func (UnimplementedSessionServiceHandler) CreateOIDCSession(context.Context, *connect.Request[v1.CreateOIDCSessionRequest]) (*connect.Response[v1.CreateOIDCSessionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nodekit.identity.v1.SessionService.CreateOIDCSession is not implemented"))
 }
 
 func (UnimplementedSessionServiceHandler) WhoAmI(context.Context, *connect.Request[v1.WhoAmIRequest]) (*connect.Response[v1.WhoAmIResponse], error) {
