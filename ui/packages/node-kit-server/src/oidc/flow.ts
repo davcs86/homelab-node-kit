@@ -30,6 +30,8 @@ export type OidcFailure =
 	| 'last_manager'
 	| 'session_ended'
 	| 'unavailable'
+	/** The provider said nothing of the person's groups, so their roles are unknown: nothing was asked or written. */
+	| 'no_groups'
 	/** The sign-in was interrupted or replaced (another tab, a replay, an expired or missing transaction): start again. */
 	| 'retry'
 	| 'failed';
@@ -206,11 +208,13 @@ export function createOidcFlow(
 			if (!r.ok)
 				return fail(
 					r.code,
-					RETRY_CODES.has(r.code)
-						? 'retry'
-						: UNAVAILABLE_CODES.has(r.code)
-							? 'unavailable'
-							: 'failed'
+					r.code === 'no_groups'
+						? 'no_groups'
+						: RETRY_CODES.has(r.code)
+							? 'retry'
+							: UNAVAILABLE_CODES.has(r.code)
+								? 'unavailable'
+								: 'failed'
 				);
 			let res;
 			try {

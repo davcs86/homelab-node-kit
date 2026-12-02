@@ -124,6 +124,26 @@ describe('oidc sign-in', () => {
 		expect(created()).toHaveLength(1);
 	});
 
+	it('no groups from the token or userinfo (absent or null) is unknown: refused before the API is asked', async () => {
+		for (const groups of [undefined, null]) {
+			issuer.configure({ user: { sub: 's', preferredUsername: 'x', groups } });
+			const { outcome, ev } = await finish(await begin());
+			expect(outcome, `groups ${groups}`).toEqual({
+				ok: false,
+				purpose: 'login',
+				reason: 'no_groups'
+			});
+			expect(ev.jar.has(SESSION)).toBe(false);
+		}
+		expect(created()).toHaveLength(0);
+	});
+
+	it('an empty groups list is known: the API is asked, and decides', async () => {
+		issuer.configure({ user: { sub: 's', preferredUsername: 'x', groups: [] } });
+		await finish(await begin());
+		expect(created()[0].body).toMatchObject({ groups: [] });
+	});
+
 	it('passes every group on; mapping and ignoring them is the API’s', async () => {
 		issuer.configure({
 			user: { sub: 's', preferredUsername: 'x', groups: ['other-admin', 'reports-reader'] }

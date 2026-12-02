@@ -4,7 +4,7 @@ export const ISSUER = 'https://issuer.example.test';
 export const CLIENT_ID = 'reports';
 export const CLIENT_SECRET = 'client-secret-generated-for-the-tests';
 
-export type IssuerUser = { sub: string; preferredUsername?: string; groups?: string[] };
+export type IssuerUser = { sub: string; preferredUsername?: string; groups?: string[] | null };
 
 /** What the next ID token gets wrong, and how the issuer behaves. */
 export type Behaviour = {

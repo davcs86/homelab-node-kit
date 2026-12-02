@@ -34,6 +34,7 @@ export type RefusalCode =
 	| 'id_token'
 	| 'auth_time'
 	| 'userinfo'
+	| 'no_groups'
 	| 'claims';
 
 export type Started = { url: string; state: string; nonce: string; verifier: string };
@@ -90,7 +91,7 @@ export function checkIssuer(issuer: string): void {
 		u.username ||
 		u.password ||
 		issuer.endsWith('/') ||
-		/[?#@]/.test(issuer)
+		/[?#@\\%]/.test(issuer)
 	) {
 		throw new Error(
 			'OIDC_ISSUER must be https, or plain http to localhost, 127.x.y.z or [::1], with no user, trailing slash, query or fragment'
@@ -377,8 +378,9 @@ export function createRelyingParty(config: OidcConfig, deps: Deps = {}): Relying
 			if (typeof claims === 'string') return { ok: false, code: claims };
 			const sub = claims.sub as string;
 			let username = claims.preferred_username;
-			let groups: string[] | null = [];
-			if (claims.groups !== undefined) {
+			// Absent or null groups are unknown, not none: CreateOIDCSession's repeated field could not tell them apart.
+			let groups: string[] | null | undefined;
+			if (claims.groups !== undefined && claims.groups !== null) {
 				groups = stringList(claims.groups);
 			} else if (d.userinfo) {
 				let info: unknown;
@@ -392,9 +394,10 @@ export function createRelyingParty(config: OidcConfig, deps: Deps = {}): Relying
 				if (!isRecord(info) || typeof info.sub !== 'string' || !same(info.sub, sub)) {
 					return { ok: false, code: 'userinfo' };
 				}
-				groups = info.groups === undefined ? [] : stringList(info.groups);
+				if (info.groups !== undefined && info.groups !== null) groups = stringList(info.groups);
 				username ??= info.preferred_username;
 			}
+			if (groups === undefined) return { ok: false, code: 'no_groups' };
 			if (groups === null) return { ok: false, code: 'claims' };
 			if (
 				username !== undefined &&

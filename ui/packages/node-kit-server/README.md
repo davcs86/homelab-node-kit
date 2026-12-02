@@ -73,7 +73,9 @@ party: authorization code flow with PKCE (S256), `state` and `nonce`, redirect U
   the request carried `max_age`, so its absence refuses the link. A sign-in does not check `auth_time`. Groups come from the ID token's `groups`, else from userinfo,
   whose `sub` must be the ID token's. It then calls the API's service-only `CreateOIDCSession` (with the bound
   session's token for a link), sets the new session cookie, and returns `{ ok, purpose, to }` or a `reason`:
-  `link_required`, `no_access`, `already_linked`, `last_manager`, `session_ended`, `unavailable`, `retry` (the
+  `link_required`, `no_access`, `already_linked`, `last_manager`, `session_ended`, `unavailable`, `no_groups` (neither
+  the ID token nor userinfo carried `groups`, or only `null`: the person's roles are unknown, so the API is not
+  asked, since its repeated `groups` field cannot tell absent from empty; an empty list is passed on), `retry` (the
   transaction is missing, expired, already spent or another one's: a second tab's start replaces the first's, and a
   stray navigation to the callback spends a pending one; both fail closed and the person starts again) or `failed`.
   Every refusal logs one line with an enumerated code only.

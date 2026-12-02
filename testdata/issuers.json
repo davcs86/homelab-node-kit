@@ -85,6 +85,26 @@
     {
       "case": "no host",
       "issuer": "https://"
+    },
+    {
+      "case": "port out of range on loopback",
+      "issuer": "http://localhost:99999"
+    },
+    {
+      "case": "port out of range",
+      "issuer": "https://sso.example.test:99999"
+    },
+    {
+      "case": "backslash after the host",
+      "issuer": "https://sso.example.test\\realm"
+    },
+    {
+      "case": "a bare percent sign",
+      "issuer": "https://sso.example.test/%"
+    },
+    {
+      "case": "a percent escape",
+      "issuer": "https://sso.example.test/a%20b"
     }
   ]
 }
