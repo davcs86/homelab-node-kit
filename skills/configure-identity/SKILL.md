@@ -36,9 +36,10 @@ every other group is ignored. So:
 3. An operator puts people in the groups in the platform's directory, and also in the group named after the tenant:
    the provider admits nobody to the tenant without it.
 
-Groups are read at each sign-in. After a change, every session of that person keeps the old roles until they sign in
-through the provider again; nothing syncs in the background. Disabling a user in the tenant refuses their sign-in
-whatever their groups.
+Groups are read at each sign-in. After a change, every session and personal access token of that person keeps the
+roles of their last sign-in until they sign in through the provider again, or until they are disabled in the tenant;
+nothing syncs in the background. A sign-in whose groups give no role here is refused, and it clears the roles
+recorded before. Disabling a user in the tenant refuses their sign-in whatever their groups.
 
 ## Who gets an account
 
@@ -47,12 +48,15 @@ sign-in and MCP alike:
 
 - `provision`: a person with no account gets one at first sign-in only if they hold at least one role group;
   otherwise the sign-in is refused and nothing is written. The username is the provider's `preferred_username`,
-  lowercased; it must match the local username pattern.
+  lowercased; it must match the local username pattern. The platform's provider sends no username to MCP, so MCP
+  never creates an account there: the person signs in once through the web app, or an operator runs
+  `admin create-external`. A provider that puts `preferred_username` in the access token provisions on first MCP use.
 - `existing`: only someone an operator created (`<tenant>-api admin create-external <username> --issuer <url>
   --subject <subject>`) or linked (`admin link`) may sign in.
 
-A first sign-in whose username a local user already holds creates nothing; the login page asks the person to sign in
-with their password and link single sign-on on `/account`, which asks the provider for a fresh sign-in
+A first sign-in whose username a local user already holds creates nothing. Under `AUTH_MODE=both` the login page
+asks the person to sign in with their password and link single sign-on on `/account`; under `oidc` it asks them to
+have an administrator run `admin link`. Linking on `/account` asks the provider for a fresh sign-in
 (`prompt=login`, `max_age=1`) and attaches it to the signed-in user. From then on that user's roles come from the
 groups only.
 
@@ -60,15 +64,17 @@ groups only.
 
 The guard that refuses leaving nobody able to manage users counts a directory user as a manager when the groups of
 their last sign-in gave a role with `nodekit_users:manage`. A sign-in is never refused for it: a manager who loses the
-group stops counting at their next sign-in. With `[sso]` alone, recover by putting someone in the managing role's
-group, or with `admin enable` for a disabled manager.
+group stops counting at their next sign-in. Where nobody signs in with a password (`[sso]` alone, or
+`AUTH_MODE=oidc`), a local user's assigned roles count for nothing, and `admin create` and `admin reset-password` are
+refused. Recover by putting someone in the managing role's group, or with `admin enable` for a disabled manager.
 
 ## MCP
 
 With `mcp` and `sso`, MCP clients use OAuth access tokens from the provider (`MCP_OAUTH_ISSUER`,
 `MCP_OAUTH_RESOURCE`, the manifest's `mcp` client). A token must carry the tenant's scope and `groups`; the API's
 protected-resource metadata lists both, so a client that reads it asks for them. Personal access tokens are accepted
-beside them only with `MCP_ACCEPT_ACCESS_TOKENS=true`.
+beside them only with `MCP_ACCEPT_ACCESS_TOKENS=true`. `OIDC_ISSUER` and `MCP_OAUTH_ISSUER` must name the same issuer.
+A person with no account gets 403 telling them to sign in once through the web app or ask an operator.
 
 ## Check
 

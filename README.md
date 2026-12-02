@@ -130,13 +130,22 @@ refused and nothing is written. With `existing`, an operator creates such users 
 links an existing one with `admin link`. A disabled user is refused in both modes, whatever the issuer says.
 
 Trust under `provision`: any person the configured issuer puts in one of the tenant's role groups creates an
-account on first use, and the kit applies no cap or rate limit to that. A tenant that does not accept this sets
-`existing`.
+account at their first sign-in that names them, and the kit applies no cap or rate limit to that. A tenant that does
+not accept this sets `existing`. The platform's provider names nobody in an MCP access token (no
+`preferred_username`, and no userinfo without `openid`), so there MCP never creates an account: a person signs in once
+through the web app, or an operator runs `admin create-external`; until then MCP answers 403 with that remedy, the
+same words for every refusal. A provider that puts `preferred_username` in the access token provisions on first MCP
+use. `OIDC_ISSUER` and `MCP_OAUTH_ISSUER` must name the same issuer (users are found by issuer and subject); a
+generated API refuses to start otherwise.
 
 A user with an external identity gets roles from the issuer's groups only; assigned roles are ignored
 (`acl.UserRoles`). A sign-in through the issuer records the roles its groups map to then, and that user's
 sessions and access tokens read them on every call; an OAuth token on MCP carries its own groups and records
-none, except for a user it creates. `admin link` keeps the user's local password, sessions and access tokens, and changes no row but
+none, except for a user it creates. A person removed from a role group keeps the recorded roles in their open
+sessions and personal access tokens until their next sign-in through the issuer, or until they are disabled here. A
+sign-in (web or MCP) whose groups give no role is refused, and it first clears the roles recorded before.
+Where nobody signs in with a password (`identity: [sso]`, or `AUTH_MODE=oidc`), the lock-out guard counts directory
+users only, and the admin CLI refuses `create` and `reset-password`, naming why. `admin link` keeps the user's local password, sessions and access tokens, and changes no row but
 `identities`: until the user next signs in through the issuer they hold no role.
 
 ## Code generation

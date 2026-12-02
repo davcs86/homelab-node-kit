@@ -45,3 +45,26 @@ func TestSkillFencesAreBalanced(t *testing.T) {
 		}
 	}
 }
+
+// The README and the configure-identity skill say how an MCP-first person gets an account at the platform's provider.
+func TestDocsSayHowAnMCPFirstPersonGetsAnAccount(t *testing.T) {
+	for file, phrases := range map[string][]string{
+		filepath.Join("..", "..", "..", "README.md"): {
+			"MCP never creates an account", "signs in once\nthrough the web app", "provisions on first MCP\nuse",
+		},
+		filepath.Join("..", "..", "..", "skills", "configure-identity", "SKILL.md"): {
+			"MCP\n  never creates an account", "signs in once through the web app", "provisions on first MCP use",
+		},
+	} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(strings.Fields(string(b)), " ")
+		for _, p := range phrases {
+			if !strings.Contains(text, strings.Join(strings.Fields(p), " ")) {
+				t.Errorf("%s does not say %q", file, p)
+			}
+		}
+	}
+}
