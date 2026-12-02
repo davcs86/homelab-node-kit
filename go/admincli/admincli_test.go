@@ -1,0 +1,221 @@
+package admincli_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/davcs86/homelab-node-kit/go/acl"
+	"github.com/davcs86/homelab-node-kit/go/admincli"
+	"github.com/davcs86/homelab-node-kit/go/identity"
+	"github.com/davcs86/homelab-node-kit/go/identity/local"
+	"github.com/davcs86/homelab-node-kit/go/internal/kittest"
+	"github.com/davcs86/homelab-node-kit/go/principal"
+	"github.com/davcs86/homelab-node-kit/go/session"
+	"github.com/davcs86/homelab-node-kit/go/store"
+)
+
+var pw = strings.Repeat("stdin-secret-", 2)
+
+type cli struct {
+	db     *store.DB
+	rs     acl.RoleSet
+	stdout bytes.Buffer
+	stderr bytes.Buffer
+}
+
+func newCLI(t *testing.T) *cli {
+	db, rs := kittest.Open(t)
+	return &cli{db: db, rs: rs}
+}
+
+func (c *cli) run(stdin string, args ...string) error {
+	c.stdout.Reset()
+	c.stderr.Reset()
+	return admincli.Run(context.Background(), admincli.Env{
+		DB: c.db, Roles: c.rs, Stdin: strings.NewReader(stdin), Stdout: &c.stdout, Stderr: &c.stderr,
+	}, args)
+}
+
+func (c *cli) must(t *testing.T, stdin string, args ...string) string {
+	t.Helper()
+	if err := c.run(stdin, args...); err != nil {
+		t.Fatalf("%v: %v (stderr %q)", args, err, c.stderr.String())
+	}
+	return c.stdout.String()
+}
+
+func (c *cli) users(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := c.db.Reader().QueryRow("SELECT count(*) FROM users").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func (c *cli) login(t *testing.T, username, password string) error {
+	t.Helper()
+	_, err := local.NewSource(c.db).Authenticate(context.Background(), username, password)
+	return err
+}
+
+func TestCreateReadsPasswordFromStdinOnly(t *testing.T) {
+	c := newCLI(t)
+	c.must(t, pw+"\n", "create", "ana", "--role", "editor")
+	if err := c.login(t, "ana", pw); err != nil {
+		t.Fatalf("login with the stdin password: %v", err)
+	}
+	if strings.Contains(c.stdout.String()+c.stderr.String(), pw) {
+		t.Fatal("the password was printed")
+	}
+
+	t.Setenv("PASSWORD", pw)
+	t.Setenv("ADMIN_PASSWORD", pw)
+	for name, try := range map[string]struct {
+		stdin string
+		args  []string
+	}{
+		"password flag":    {"", []string{"create", "ben", "--role", "editor", "--password", pw}},
+		"empty stdin":      {"", []string{"create", "ben", "--role", "editor"}},
+		"short password":   {strings.Repeat("a", 15) + "\n", []string{"create", "ben", "--role", "editor"}},
+		"unknown role":     {pw + "\n", []string{"create", "ben", "--role", "owner"}},
+		"no role":          {pw + "\n", []string{"create", "ben"}},
+		"existing user":    {pw + "\n", []string{"create", "ana", "--role", "editor"}},
+		"extra positional": {pw + "\n", []string{"create", "ben", "--role", "editor", "cara"}},
+	} {
+		if err := c.run(try.stdin, try.args...); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if strings.Contains(c.stdout.String()+c.stderr.String(), pw) {
+			t.Errorf("%s: the password was printed", name)
+		}
+	}
+	if n := c.users(t); n != 1 {
+		t.Fatalf("%d users after refused creates, want 1", n)
+	}
+	// Only the first line of stdin is the password.
+	c.must(t, pw+"\nsecond line\n", "create", "ben", "--role", "reader")
+	if err := c.login(t, "ben", pw); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDisableRevokesSessionsAndEnableRestoresLogin(t *testing.T) {
+	c := newCLI(t)
+	ctx := context.Background()
+	c.must(t, pw+"\n", "create", "ana", "--role", "editor")
+	res, err := local.NewSource(c.db).Authenticate(ctx, "ana", pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.Writer().Exec("INSERT INTO sessions (token_hash, user_id, source, expires_at) VALUES ('h', ?, 'local', ?)", res.Subject, time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	c.must(t, "", "disable", "ana")
+	var n int
+	if err := c.db.Reader().QueryRow("SELECT count(*) FROM sessions").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("sessions after disable: %d, %v", n, err)
+	}
+	if err := c.login(t, "ana", pw); !errors.Is(err, identity.ErrInvalidCredentials) {
+		t.Fatalf("disabled login: %v", err)
+	}
+	if out := c.must(t, "", "list"); !strings.Contains(out, "ana") || !strings.Contains(out, "disabled") {
+		t.Fatalf("list = %q", out)
+	}
+	c.must(t, "", "enable", "ana")
+	if err := c.login(t, "ana", pw); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.run("", "disable", "nobody"); err == nil {
+		t.Fatal("disabled an unknown user")
+	}
+}
+
+func TestResetPasswordAssignRevokeGrantUngrant(t *testing.T) {
+	c := newCLI(t)
+	ctx := context.Background()
+	c.must(t, pw+"\n", "create", "ana", "--role", "reader")
+	next := strings.Repeat("n", 16)
+	if err := c.run(strings.Repeat("n", 8)+"\n", "reset-password", "ana"); err == nil {
+		t.Fatal("short reset accepted")
+	}
+	c.must(t, next+"\n", "reset-password", "ana")
+	if err := c.login(t, "ana", next); err != nil {
+		t.Fatal(err)
+	}
+	res, _ := local.NewSource(c.db).Authenticate(ctx, "ana", next)
+	id := res.Subject
+
+	c.must(t, "", "assign", "ana", "editor")
+	roles, err := acl.UserRoles(ctx, c.db, id)
+	if err != nil || !slices.Equal(roles, []string{"editor", "reader"}) {
+		t.Fatalf("roles after assign = %v, %v", roles, err)
+	}
+	c.must(t, "", "revoke", "ana", "reader")
+	if roles, _ := acl.UserRoles(ctx, c.db, id); !slices.Equal(roles, []string{"editor"}) {
+		t.Fatalf("roles after revoke = %v", roles)
+	}
+	if err := c.run("", "assign", "ana", "owner"); err == nil {
+		t.Fatal("unknown role assigned")
+	}
+	if out := c.must(t, "", "list"); !strings.Contains(out, "editor") {
+		t.Fatalf("list = %q", out)
+	}
+
+	c.must(t, "", "revoke", "ana", "editor")
+	c.must(t, "", "grant", "ana", "report", "r1", "reader")
+	authz := acl.NewAuthorizer(c.db, c.rs)
+	p := principal.Principal{Kind: principal.User, UserID: id}
+	if ok, err := authz.Allow(ctx, p, "report:read", "report", "r1"); err != nil || !ok {
+		t.Fatalf("grant not effective: %v %v", ok, err)
+	}
+	c.must(t, "", "ungrant", "ana", "report", "r1", "reader")
+	if ok, _ := authz.Allow(ctx, p, "report:read", "report", "r1"); ok {
+		t.Fatal("ungrant not effective")
+	}
+}
+
+func TestTokenCreatePrintsTheTokenOnce(t *testing.T) {
+	c := newCLI(t)
+	ctx := context.Background()
+	c.must(t, pw+"\n", "create", "ana", "--role", "editor")
+	out := c.must(t, "", "token", "create", "ana", "--name", "laptop", "--scope", "reports.read", "--ttl", "720h")
+	tok := strings.TrimSpace(out)
+	p, err := session.NewTokens(c.db).Resolve(ctx, tok)
+	if err != nil {
+		t.Fatalf("printed token does not resolve: %v", err)
+	}
+	if !slices.Equal(p.Scopes, []string{"reports.read"}) {
+		t.Fatalf("scopes = %v", p.Scopes)
+	}
+	for name, args := range map[string][]string{
+		"unknown scope": {"token", "create", "ana", "--name", "x", "--scope", "reports.admin", "--ttl", "1h"},
+		"no scope":      {"token", "create", "ana", "--name", "x", "--ttl", "1h"},
+		"no ttl":        {"token", "create", "ana", "--name", "x", "--scope", "reports.read"},
+		"no name":       {"token", "create", "ana", "--scope", "reports.read", "--ttl", "1h"},
+		"unknown user":  {"token", "create", "nobody", "--name", "x", "--scope", "reports.read", "--ttl", "1h"},
+		"unknown verb":  {"token", "delete", "ana"},
+	} {
+		if err := c.run("", args...); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if c.stdout.Len() != 0 {
+			t.Errorf("%s: printed %q", name, c.stdout.String())
+		}
+	}
+}
+
+func TestUnknownVerbAndUsage(t *testing.T) {
+	c := newCLI(t)
+	if err := c.run(""); err == nil {
+		t.Fatal("no verb accepted")
+	}
+	if err := c.run("", "frobnicate"); err == nil {
+		t.Fatal("unknown verb accepted")
+	}
+}

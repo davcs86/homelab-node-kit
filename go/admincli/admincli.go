@@ -1,0 +1,265 @@
+// Package admincli implements the `admin` verbs: local accounts, role assignments, grants and access tokens.
+package admincli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/davcs86/homelab-node-kit/go/acl"
+	"github.com/davcs86/homelab-node-kit/go/identity"
+	"github.com/davcs86/homelab-node-kit/go/identity/local"
+	"github.com/davcs86/homelab-node-kit/go/session"
+	"github.com/davcs86/homelab-node-kit/go/store"
+)
+
+const usage = `usage: admin <verb>
+  create <username> --role <role>        password on stdin
+  list
+  disable <username>
+  enable <username>
+  reset-password <username>              password on stdin
+  assign <username> <role>
+  revoke <username> <role>
+  grant <username> <resource-type> <resource-id> <role>
+  ungrant <username> <resource-type> <resource-id> <role>
+  token create <username> --name <name> --scope <scope> [--scope <scope> ...] --ttl <duration>`
+
+// Env is what the verbs act on. Passwords are read from Stdin only; nothing secret is written
+// except a new access token, once, to Stdout.
+type Env struct {
+	DB     *store.DB
+	Roles  acl.RoleSet
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+var errUsage = errors.New("admin: invalid arguments; see usage")
+
+// Run runs the verb in args, which excludes the word "admin".
+func Run(ctx context.Context, env Env, args []string) error {
+	err := run(ctx, env, args)
+	if errors.Is(err, errUsage) {
+		fmt.Fprintln(env.Stderr, usage)
+	}
+	return err
+}
+
+func run(ctx context.Context, env Env, args []string) error {
+	if len(args) == 0 {
+		return errUsage
+	}
+	verb, rest := args[0], args[1:]
+	switch verb {
+	case "create":
+		return create(ctx, env, rest)
+	case "list":
+		if _, err := parse(env, rest, 0, nil); err != nil {
+			return err
+		}
+		return list(ctx, env)
+	case "disable", "enable":
+		pos, err := parse(env, rest, 1, nil)
+		if err != nil {
+			return err
+		}
+		if err := identity.SetDisabled(ctx, env.DB, pos[0], verb == "disable"); err != nil {
+			return err
+		}
+		fmt.Fprintf(env.Stdout, "%sd %s\n", verb, pos[0])
+		return nil
+	case "reset-password":
+		pos, err := parse(env, rest, 1, nil)
+		if err != nil {
+			return err
+		}
+		pw, err := readPassword(env.Stdin)
+		if err != nil {
+			return err
+		}
+		if err := local.SetPassword(ctx, env.DB, pos[0], pw); err != nil {
+			return err
+		}
+		fmt.Fprintf(env.Stdout, "password reset for %s; their sessions are revoked\n", pos[0])
+		return nil
+	case "assign", "revoke":
+		pos, err := parse(env, rest, 2, nil)
+		if err != nil {
+			return err
+		}
+		id, err := identity.UserID(ctx, env.DB, pos[0])
+		if err != nil {
+			return err
+		}
+		if verb == "assign" {
+			err = acl.Assign(ctx, env.DB, id, pos[1])
+		} else {
+			err = acl.Unassign(ctx, env.DB, id, pos[1])
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(env.Stdout, "%s %s: %s\n", verb, pos[0], pos[1])
+		return nil
+	case "grant", "ungrant":
+		pos, err := parse(env, rest, 4, nil)
+		if err != nil {
+			return err
+		}
+		id, err := identity.UserID(ctx, env.DB, pos[0])
+		if err != nil {
+			return err
+		}
+		if verb == "grant" {
+			err = acl.Grant(ctx, env.DB, id, pos[1], pos[2], pos[3])
+		} else {
+			err = acl.Ungrant(ctx, env.DB, id, pos[1], pos[2], pos[3])
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(env.Stdout, "%s %s: %s on %s %s\n", verb, pos[0], pos[3], pos[1], pos[2])
+		return nil
+	case "token":
+		if len(rest) == 0 || rest[0] != "create" {
+			return errUsage
+		}
+		return tokenCreate(ctx, env, rest[1:])
+	default:
+		return errUsage
+	}
+}
+
+// parse takes n positional arguments, then flags; anything else is a usage error.
+func parse(env Env, args []string, n int, flags func(*flag.FlagSet)) ([]string, error) {
+	if len(args) < n {
+		return nil, errUsage
+	}
+	pos := args[:n]
+	for _, p := range pos {
+		if p == "" || strings.HasPrefix(p, "-") {
+			return nil, errUsage
+		}
+	}
+	fs := flag.NewFlagSet("admin", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	fs.Usage = func() {}
+	if flags != nil {
+		flags(fs)
+	}
+	if err := fs.Parse(args[n:]); err != nil || fs.NArg() != 0 {
+		return nil, errUsage
+	}
+	return pos, nil
+}
+
+func create(ctx context.Context, env Env, args []string) error {
+	var role string
+	pos, err := parse(env, args, 1, func(fs *flag.FlagSet) { fs.StringVar(&role, "role", "", "role to assign") })
+	if err != nil {
+		return err
+	}
+	if role == "" {
+		return errUsage
+	}
+	if err := acl.CheckRole(ctx, env.DB, role); err != nil {
+		return err
+	}
+	pw, err := readPassword(env.Stdin)
+	if err != nil {
+		return err
+	}
+	id, err := local.Create(ctx, env.DB, pos[0], pw)
+	if err != nil {
+		return err
+	}
+	if err := acl.Assign(ctx, env.DB, id, role); err != nil {
+		return fmt.Errorf("admin: user %s was created without a role: %w", pos[0], err)
+	}
+	fmt.Fprintf(env.Stdout, "created %s with role %s\n", pos[0], role)
+	return nil
+}
+
+// readPassword returns the first line of r, without its line ending.
+func readPassword(r io.Reader) (string, error) {
+	if r == nil {
+		return "", errors.New("admin: the password is read from stdin")
+	}
+	line, err := bufio.NewReader(io.LimitReader(r, local.MaxPasswordLen+2)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", errors.New("admin: reading the password from stdin failed")
+	}
+	line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	if line == "" {
+		return "", errors.New("admin: no password on stdin")
+	}
+	return line, nil
+}
+
+func list(ctx context.Context, env Env) error {
+	users, err := identity.List(ctx, env.DB)
+	if err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(env.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "USERNAME\tSTATUS\tSOURCE\tROLES")
+	for _, u := range users {
+		status, source, roles := "enabled", "local", "-"
+		if u.Disabled {
+			status = "disabled"
+		}
+		if u.Directory {
+			source, roles = "directory", "(directory groups)"
+		} else if r, err := acl.UserRoles(ctx, env.DB, u.ID); err != nil {
+			return err
+		} else if len(r) > 0 {
+			roles = strings.Join(r, ",")
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", u.Username, status, source, roles)
+	}
+	return tw.Flush()
+}
+
+type stringList []string
+
+func (s *stringList) String() string     { return strings.Join(*s, ",") }
+func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
+
+func tokenCreate(ctx context.Context, env Env, args []string) error {
+	var name string
+	var scopes stringList
+	var ttl time.Duration
+	pos, err := parse(env, args, 1, func(fs *flag.FlagSet) {
+		fs.StringVar(&name, "name", "", "token name")
+		fs.Var(&scopes, "scope", "scope from roles.yaml; repeatable")
+		fs.DurationVar(&ttl, "ttl", 0, "lifetime, for example 720h")
+	})
+	if err != nil {
+		return err
+	}
+	if name == "" || len(scopes) == 0 || ttl <= 0 {
+		return errUsage
+	}
+	for _, s := range scopes {
+		if !env.Roles.HasScope(s) {
+			return fmt.Errorf("admin: scope %q is not declared in roles.yaml", s)
+		}
+	}
+	id, err := identity.UserID(ctx, env.DB, pos[0])
+	if err != nil {
+		return err
+	}
+	tok, err := session.NewTokens(env.DB).Create(ctx, id, name, scopes, ttl)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(env.Stdout, tok)
+	return nil
+}
