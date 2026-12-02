@@ -14,8 +14,20 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/store/sqlite"
 )
 
-// DefaultMaxConns caps a PostgreSQL pool when Config.MaxConns is 0.
-const DefaultMaxConns = 4
+// DefaultMaxConns caps a PostgreSQL pool when Config.MaxConns is 0. MaxConnsLimit bounds Config.MaxConns: a small
+// API needs few, and each connection is a server process shared with every other workload's.
+const (
+	DefaultMaxConns = 4
+	MaxConnsLimit   = 16
+)
+
+var (
+	// ErrConnectionString refuses a postgres DSN that does not parse, or that allows plaintext to a host that
+	// is not a loopback address or a Unix socket. It never holds the DSN.
+	ErrConnectionString = errors.New("store: the connection string is refused")
+	// ErrMaxConns refuses a Config.MaxConns outside 0 to MaxConnsLimit.
+	ErrMaxConns = fmt.Errorf("store: the pool maximum must be 0 (the default, %d) to %d", DefaultMaxConns, MaxConnsLimit)
+)
 
 // Config selects and locates the database.
 type Config struct {

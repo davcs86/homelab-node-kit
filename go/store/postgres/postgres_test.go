@@ -1,0 +1,209 @@
+package postgres_test
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/binary"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/davcs86/homelab-node-kit/go/store"
+	"github.com/davcs86/homelab-node-kit/go/store/postgres"
+	"github.com/davcs86/homelab-node-kit/go/store/storetest"
+)
+
+func open(dsn string, maxConns int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db, err := store.Open(ctx, store.Config{Driver: "postgres", DSN: dsn, MaxConns: maxConns})
+	if err == nil {
+		_ = db.Close()
+	}
+	return err
+}
+
+// TestPlaintextIsRefusedUnlessEveryHostIsLoopback: a remote host must get TLS on every attempt.
+func TestPlaintextIsRefusedUnlessEveryHostIsLoopback(t *testing.T) {
+	const creds = "postgres://role-x:secret-x@"
+	for _, c := range []struct {
+		dsn     string
+		refused bool
+	}{
+		{creds + "db.example.test:5432/db_x?sslmode=disable", true},
+		{creds + "db.example.test:5432/db_x?sslmode=allow", true},
+		{creds + "db.example.test:5432/db_x?sslmode=prefer", true},
+		{creds + "db.example.test:5432/db_x", true},
+		{creds + "localhost:5432/db_x?sslmode=disable", true},
+		{creds + "127.0.0.1:1,db.example.test:5432/db_x?sslmode=disable", true},
+		{creds + "db.example.test:5432/db_x?sslmode=require&connect_timeout=1", false},
+		{creds + "db.example.test:5432/db_x?sslmode=verify-ca&connect_timeout=1", false},
+		{creds + "db.example.test:5432/db_x?sslmode=verify-full&connect_timeout=1", false},
+		{creds + "127.0.0.1:1/db_x?sslmode=disable", false},
+		{creds + "127.0.0.1:1/db_x?sslmode=prefer", false},
+		{creds + "127.0.0.1:1/db_x", false},
+		{creds + "[::1]:1/db_x?sslmode=disable", false},
+		{creds + "127.0.0.1:1,[::1]:1/db_x?sslmode=allow", false},
+		{"host=/nodekit-no-such-dir port=1 user=role-x password=secret-x dbname=db_x sslmode=disable", false},
+	} {
+		err := open(c.dsn, 0)
+		if err == nil {
+			t.Fatalf("%s: opened", c.dsn)
+		}
+		if got := errors.Is(err, store.ErrConnectionString); got != c.refused {
+			t.Errorf("%s: refused %t, want %t: %v", c.dsn, got, c.refused, err)
+		}
+		if c.refused && !strings.Contains(err.Error(), "sslmode") {
+			t.Errorf("%s: refusal %q does not name sslmode", c.dsn, err)
+		}
+		for _, v := range []string{"role-x", "secret-x", "db_x", "db.example.test"} {
+			if strings.Contains(err.Error(), v) {
+				t.Errorf("%s: error %q holds %q", c.dsn, err, v)
+			}
+		}
+	}
+}
+
+func TestPoolSizeIsBounded(t *testing.T) {
+	for _, n := range []int{-1, store.MaxConnsLimit + 1} {
+		if err := open("postgres://127.0.0.1:1/x?sslmode=disable", n); !errors.Is(err, store.ErrMaxConns) {
+			t.Errorf("MaxConns %d: %v, want ErrMaxConns", n, err)
+		}
+	}
+}
+
+// fake serves one connection on loopback with serve and returns its address.
+func fake(t *testing.T, serve func(net.Conn)) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); serve(c) }()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// readMessage reads a startup-phase message: a length then its body.
+func readMessage(c net.Conn) {
+	var n [4]byte
+	if _, err := io.ReadFull(c, n[:]); err == nil {
+		_, _ = io.CopyN(io.Discard, c, int64(binary.BigEndian.Uint32(n[:]))-4)
+	}
+}
+
+func selfSigned(t *testing.T) tls.Certificate {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// TestConnectFailuresKeepTheirClass: an operator learns what failed, never where or as whom.
+func TestConnectFailuresKeepTheirClass(t *testing.T) {
+	cert := selfSigned(t)
+	refuseTLS := fake(t, func(c net.Conn) { readMessage(c); _, _ = c.Write([]byte{'N'}) })
+	badCert := fake(t, func(c net.Conn) {
+		readMessage(c)
+		_, _ = c.Write([]byte{'S'})
+		_ = tls.Server(c, &tls.Config{Certificates: []tls.Certificate{cert}}).Handshake()
+	})
+	badPassword := fake(t, func(c net.Conn) {
+		readMessage(c)
+		body := "SFATAL\x00C28P01\x00Mpassword authentication failed for user \"role-x\"\x00\x00"
+		msg := append([]byte{'E', 0, 0, 0, 0}, body...)
+		binary.BigEndian.PutUint32(msg[1:], uint32(len(body)+4))
+		_, _ = c.Write(msg)
+	})
+	const creds = "postgres://role-x:secret-x@"
+	for want, dsn := range map[string]string{
+		"does not resolve":      creds + "nodekit-no-such-host.invalid:5432/db_x?sslmode=verify-full&connect_timeout=3",
+		"unreachable":           creds + "127.0.0.1:1/db_x?sslmode=disable",
+		"TLS":                   creds + refuseTLS + "/db_x?sslmode=require",
+		"certificate":           creds + badCert + "/db_x?sslmode=verify-full",
+		"authentication failed": creds + badPassword + "/db_x?sslmode=disable",
+	} {
+		err := open(dsn, 0)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error %v, want one saying %q", dsn, err, want)
+			continue
+		}
+		for _, v := range []string{"role-x", "secret-x", "db_x", "nodekit-no-such-host", "127.0.0.1"} {
+			if strings.Contains(err.Error(), v) {
+				t.Errorf("%s: error %q holds %q", dsn, err, v)
+			}
+		}
+	}
+}
+
+// TestAWaitForABusyPoolEnds: with every connection in use and no deadline on the caller's context, the wait
+// ends with an error saying so; the pool never opens more than its maximum.
+func TestAWaitForABusyPoolEnds(t *testing.T) {
+	defer postgres.SetAcquireTimeout(300 * time.Millisecond)()
+	cfg := storetest.Config(t, "postgres")
+	cfg.MaxConns = 2
+	db, err := store.Open(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	var held []interface{ Rollback() error }
+	for range 2 {
+		tx, err := db.Writer().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback() })
+		if _, err := tx.ExecContext(ctx, "SELECT 1"); err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, tx)
+	}
+	start := time.Now()
+	third, err := db.Writer().BeginTx(ctx, nil)
+	if err == nil {
+		t.Cleanup(func() { _ = third.Rollback() })
+	}
+	if err == nil || !strings.Contains(err.Error(), "busy") || time.Since(start) > 3*time.Second {
+		t.Fatalf("a third transaction: %v after %v, want a busy-pool error within the bound", err, time.Since(start))
+	}
+	if n := db.Writer().Stats().OpenConnections; n > 2 {
+		t.Fatalf("%d connections open, the maximum is 2", n)
+	}
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if _, err := db.Writer().BeginTx(short, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("with the caller's deadline: %v, want it to end the wait", err)
+	}
+	_ = held[0].Rollback()
+	tx, err := db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("after a release: %v", err)
+	}
+	_ = tx.Rollback()
+	_ = held[1].Rollback()
+}

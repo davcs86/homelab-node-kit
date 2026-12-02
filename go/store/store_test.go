@@ -2,12 +2,16 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 
 	"github.com/davcs86/homelab-node-kit/go/store"
 	"github.com/davcs86/homelab-node-kit/go/store/storetest"
@@ -160,16 +164,43 @@ func concurrentWriters(t *testing.T, db *store.DB) {
 	}
 }
 
+// TestPostgresPoolIsSmallAndCapped counts the server's connections to the database while more callers than
+// the pool's maximum query at once.
 func TestPostgresPoolIsSmallAndCapped(t *testing.T) {
-	cfg := storetest.Config(t, "postgres")
 	for maxConns, want := range map[int]int{0: store.DefaultMaxConns, 2: 2} {
+		cfg := storetest.Config(t, "postgres")
 		cfg.MaxConns = maxConns
 		db := open(t, cfg)
-		if n := db.Writer().Stats().MaxOpenConnections; n != want {
-			t.Errorf("MaxConns %d: pool max %d, want %d", maxConns, n, want)
-		}
 		if db.Reader() != db.Writer() || db.Dialect() != "postgres" {
 			t.Errorf("reader and writer are not one postgres pool")
+		}
+		watcher, err := sql.Open("pgx", cfg.DSN+"&default_query_exec_mode=exec")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer watcher.Close()
+		ctx := context.Background()
+		var wg sync.WaitGroup
+		for range 3 * want {
+			wg.Go(func() {
+				if _, err := db.Reader().ExecContext(ctx, "SELECT pg_sleep(0.3)"); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		peak := 0
+		for range 10 {
+			var n int
+			if err := watcher.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+				WHERE datname = current_database() AND pid <> pg_backend_pid()`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			peak = max(peak, n)
+			time.Sleep(50 * time.Millisecond)
+		}
+		wg.Wait()
+		if peak == 0 || peak > want {
+			t.Errorf("MaxConns %d: %d server connections at peak, want 1 to %d", maxConns, peak, want)
 		}
 	}
 }
@@ -223,5 +254,20 @@ func TestPostgresErrorsNeverHoldTheConnectionString(t *testing.T) {
 	_, err = store.Open(context.Background(), store.Config{Driver: "postgres", DSN: wrongDB.String()})
 	if !strings.Contains(err.Error(), "SQLSTATE 3D000") {
 		t.Errorf("a refusal %q does not name its SQLSTATE", err)
+	}
+}
+
+// TestCIServerCollationIsTurkish: CI's server (POSTGRES_INITDB_ARGS) folds case as tr-TR, where lower('I') is
+// a dotless i, so the PostgreSQL suites there prove they rely on no collation.
+func TestCIServerCollationIsTurkish(t *testing.T) {
+	if os.Getenv("CI") == "" {
+		t.Skip("CI's server only")
+	}
+	var lower string
+	if err := storetest.Open(t, "postgres").Reader().QueryRowContext(context.Background(), "SELECT lower('I')").Scan(&lower); err != nil {
+		t.Fatal(err)
+	}
+	if lower != "ı" {
+		t.Fatalf("lower('I') = %q: the server's collation is not tr-TR", lower)
 	}
 }
