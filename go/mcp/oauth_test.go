@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -372,6 +373,10 @@ func TestProvisionRefusesWithoutAUsableName(t *testing.T) {
 	for name, tok := range map[string]string{
 		"no preferred_username": e.issuer.token("sub-a", nil),
 		"a local username":      e.issuer.token("sub-b", named("TAKEN-NAME")),
+		"an inner space":        e.issuer.token("sub-c", named("a name")),
+		"a trailing space":      e.issuer.token("sub-d", named("taken-name ")),
+		"a slash":               e.issuer.token("sub-e", named("a/b")),
+		"a non-ASCII letter":    e.issuer.token("sub-f", named("zoë")),
 	} {
 		if r := e.listReports(t, tok); r.status != http.StatusForbidden {
 			t.Errorf("%s: status %d, want 403", name, r.status)
@@ -478,5 +483,82 @@ func TestStoreFailureIs503(t *testing.T) {
 	}
 	if r := e.listReports(t, tok); r.status != http.StatusServiceUnavailable {
 		t.Fatalf("status %d, want 503", r.status)
+	}
+}
+
+// panicky panics on the first request to path, then passes requests to base.
+type panicky struct {
+	base  http.RoundTripper
+	path  string
+	armed atomic.Bool
+}
+
+func (p *panicky) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == p.path && p.armed.CompareAndSwap(true, false) {
+		panic("transport panic")
+	}
+	return p.base.RoundTrip(r)
+}
+
+// panickyVerifier is e's verifier with a transport that panics once on path.
+func panickyVerifier(t *testing.T, e *env, path string) *OAuthVerifier {
+	t.Helper()
+	client := e.issuer.srv.Client()
+	tr := &panicky{base: client.Transport, path: path}
+	tr.armed.Store(true)
+	client.Transport = tr
+	v, err := NewOAuthVerifier(OAuthConfig{
+		Issuer: e.issuer.URL(), Resource: resource, RequiredScope: tenant, GroupPrefix: tenant + "-",
+		Roles: e.roles, DB: e.db, Client: client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.now = e.clock.Now
+	return v
+}
+
+func authWith(v *OAuthVerifier, token string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = errors.New("panicked")
+		}
+	}()
+	_, _, err = v.Authenticate(context.Background(), http.Header{"Authorization": {"Bearer " + token}})
+	return err
+}
+
+// TestPanickingUserinfoFetchReleasesTheSubject: a panic in the fetch leaves no subject stuck.
+func TestPanickingUserinfoFetchReleasesTheSubject(t *testing.T) {
+	e := oauthEnv(t)
+	e.issuer.setGroups(subject, tenant+"-reader")
+	v := panickyVerifier(t, e, "/userinfo")
+	tok := e.issuer.token(subject, func(_, c map[string]any) { c["groups"] = nil })
+	done := make(chan error, 1)
+	go func() { done <- authWith(v, tok) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the panicking fetch succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the panicking fetch never returned")
+	}
+	if err := authWith(v, tok); err != nil {
+		t.Fatalf("after the panic: %v", err)
+	}
+}
+
+// TestPanickingKeyFetchReleasesTheKeys: a panic in the key fetch is a failed fetch, not a stuck one.
+func TestPanickingKeyFetchReleasesTheKeys(t *testing.T) {
+	e := oauthEnv(t)
+	v := panickyVerifier(t, e, "/jwks")
+	tok := e.issuer.token(subject, nil)
+	if err := authWith(v, tok); !errors.Is(err, ErrIssuerUnavailable) {
+		t.Fatalf("first fetch panicked: err %v, want ErrIssuerUnavailable", err)
+	}
+	e.clock.Advance(61 * time.Second)
+	if err := authWith(v, tok); err != nil {
+		t.Fatalf("after the panic: %v", err)
 	}
 }

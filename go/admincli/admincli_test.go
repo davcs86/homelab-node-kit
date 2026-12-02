@@ -245,6 +245,9 @@ func TestExternalUserAndLink(t *testing.T) {
 			t.Errorf("%v succeeded", args)
 		}
 	}
+	if err := c.run("", "create-external", " dee", "--issuer", iss, "--subject", "s-dee"); err == nil || !strings.Contains(err.Error(), "must match") {
+		t.Errorf("a name with a leading space: %v", err)
+	}
 	if !strings.Contains(c.stderr.String(), `"action":"CreateExternalUser"`) {
 		t.Errorf("no audit line on stderr: %q", c.stderr.String())
 	}

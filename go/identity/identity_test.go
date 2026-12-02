@@ -161,3 +161,35 @@ func TestCreateExternalAndLink(t *testing.T) {
 		t.Fatalf("FindUser %q, %v", got, err)
 	}
 }
+
+// TestExternalUsernamesFollowTheLocalPattern: an issuer's username is lowercased and must then match the
+// local username pattern; nothing is trimmed or rewritten, and a refusal writes nothing.
+func TestExternalUsernamesFollowTheLocalPattern(t *testing.T) {
+	db, _ := kittest.Open(t)
+	ctx := context.Background()
+	if _, err := local.Create(ctx, db, "ana", strings.Repeat("p", 16)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{" ana", "ana ", "a na", "a/na", strings.Repeat("b", 65), "anä", ""} {
+		_, err := identity.Provision(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s-" + name, Username: name})
+		if !errors.Is(err, identity.ErrUsernameFormat) && !(name == "" && errors.Is(err, identity.ErrNoUsername)) {
+			t.Errorf("provision %q: err %v", name, err)
+		}
+		if _, err := identity.CreateExternal(ctx, db, name, extIssuer, "c-"+name); err == nil {
+			t.Errorf("create-external %q succeeded", name)
+		}
+	}
+	if _, err := identity.Provision(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s-upper", Username: "ANA"}); !errors.Is(err, identity.ErrLinkRequired) {
+		t.Errorf("ANA beside local ana: %v", err)
+	}
+	if u, i := count(t, db, "users"), count(t, db, "identities"); u != 1 || i != 1 {
+		t.Fatalf("refusals wrote rows: %d users, %d identities", u, i)
+	}
+	id, err := identity.Provision(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s-bo", Username: "Bo.Smith"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, err := identity.Lookup(ctx, db, id); err != nil || u.Username != "bo.smith" {
+		t.Fatalf("stored %+v, %v; want the lowercased name", u, err)
+	}
+}

@@ -8,9 +8,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/davcs86/homelab-node-kit/go/store"
 )
@@ -193,8 +193,11 @@ var (
 	ErrLocalIssuer = errors.New("identity: the local issuer holds passwords, not external identities")
 )
 
-// maxExternalUsername bounds a username an issuer supplies.
-const maxExternalUsername = 64
+// UsernamePattern is what every username must match: a local one as given, an external one lowercased.
+var UsernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+// ErrUsernameFormat refuses an external username that, lowercased, does not match UsernamePattern.
+var ErrUsernameFormat = fmt.Errorf("identity: an external username, lowercased, must match %s", UsernamePattern)
 
 // Provision returns the enabled holder of res's identity, else creates one with no password or role in one
 // write transaction. A disabled holder is ErrDisabled; another user's username is ErrLinkRequired.
@@ -281,8 +284,12 @@ func identityFree(ctx context.Context, tx *sql.Tx, issuer, subject string) error
 }
 
 func createExternal(ctx context.Context, tx *sql.Tx, username, issuer, subject string) (string, error) {
-	if username == "" || len(username) > maxExternalUsername || strings.IndexFunc(username, unicode.IsControl) >= 0 {
+	if username == "" {
 		return "", ErrNoUsername
+	}
+	username = strings.ToLower(username)
+	if !UsernamePattern.MatchString(username) {
+		return "", ErrUsernameFormat
 	}
 	var taken bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE username = ?)`, username).Scan(&taken); err != nil {

@@ -32,7 +32,9 @@ const usage = `usage: admin <verb>
   ungrant <username> <resource-type> <resource-id> <role>
   token create <username> --name <name> --scope <scope> [--scope <scope> ...] --ttl <duration>
   create-external <username> --issuer <url> --subject <subject>   roles from the issuer's groups
-  link <username> --issuer <url> --subject <subject>              roles from then on from the issuer's groups`
+  link <username> --issuer <url> --subject <subject>              roles from then on from the issuer's groups
+      link keeps the user's local password, sessions and access tokens, but drops their assigned roles:
+      a local sign-in, a session or an access token of a linked user then holds no role at all`
 
 // Env is what the verbs act on. Passwords are read from Stdin only; nothing secret is written
 // except a new access token, once, to Stdout. Each change writes one audit line to Stderr.
@@ -240,7 +242,7 @@ func external(ctx context.Context, env Env, verb string, args []string) error {
 	if err := ops(env).LinkIdentity(ctx, useradmin.HostOperator, id, issuer, subject); err != nil {
 		return err
 	}
-	fmt.Fprintf(env.Stdout, "linked %s; roles come from the issuer's groups from now on\n", pos[0])
+	fmt.Fprintf(env.Stdout, "linked %s; roles come from the issuer's groups; a local sign-in now holds no role\n", pos[0])
 	return nil
 }
 

@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"regexp"
 	"time"
 	"unicode/utf8"
 
@@ -23,7 +22,7 @@ const (
 	MaxPasswordLen = 1024
 )
 
-var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+var usernamePattern = identity.UsernamePattern
 
 // Source authenticates local users by password.
 type Source struct {

@@ -154,7 +154,8 @@ func Outcome(err error) string {
 	case errors.Is(err, acl.ErrDirectoryUser):
 		return "directory_user"
 	case errors.As(err, &undeclared), errors.As(err, &empty), errors.Is(err, acl.ErrUnknownRole), errors.Is(err, local.ErrPasswordLength),
-		errors.Is(err, local.ErrUsernameFormat), errors.Is(err, identity.ErrNoUsername), errors.Is(err, identity.ErrLocalIssuer):
+		errors.Is(err, local.ErrUsernameFormat), errors.Is(err, identity.ErrNoUsername), errors.Is(err, identity.ErrLocalIssuer),
+		errors.Is(err, identity.ErrUsernameFormat):
 		return "invalid"
 	}
 	return "error"

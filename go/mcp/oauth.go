@@ -297,7 +297,8 @@ func (v *OAuthVerifier) account(ctx context.Context, c claims, token string) (st
 	}
 	id, err = v.admin.Provision(ctx, identity.Result{Issuer: v.cfg.Issuer, Subject: c.sub, Username: username})
 	switch {
-	case errors.Is(err, identity.ErrDisabled), errors.Is(err, identity.ErrLinkRequired), errors.Is(err, identity.ErrNoUsername):
+	case errors.Is(err, identity.ErrDisabled), errors.Is(err, identity.ErrLinkRequired), errors.Is(err, identity.ErrNoUsername),
+		errors.Is(err, identity.ErrUsernameFormat):
 		return "", "", ErrNoAccount
 	case err != nil:
 		return "", "", fmt.Errorf("%w: provision: %w", ErrUnavailable, err)
@@ -446,16 +447,23 @@ func (v *OAuthVerifier) key(ctx context.Context, kid string) (*rsa.PublicKey, er
 	return v.keys[kid], nil
 }
 
-// refreshKeys fetches the key set and, on success, replaces the held one; it closes done when it ends.
+// refreshKeys fetches the key set and, on success, replaces the held one. It must release its waiters
+// however it ends: a panic in the fetch is a failed fetch.
 func (v *OAuthVerifier) refreshKeys(ctx context.Context, done chan struct{}) {
-	keys, userinfo, err := v.fetchKeys(ctx)
-	v.mu.Lock()
-	if err == nil {
-		v.keys, v.userinfo, v.fetched = keys, userinfo, v.now()
-	}
-	v.keyFetch = nil
-	v.mu.Unlock()
-	close(done)
+	var keys map[string]*rsa.PublicKey
+	var userinfo string
+	err := errFetch
+	defer func() {
+		_ = recover()
+		v.mu.Lock()
+		if err == nil {
+			v.keys, v.userinfo, v.fetched = keys, userinfo, v.now()
+		}
+		v.keyFetch = nil
+		v.mu.Unlock()
+		close(done)
+	}()
+	keys, userinfo, err = v.fetchKeys(ctx)
 }
 
 func (v *OAuthVerifier) fresh(now time.Time) bool {
@@ -579,14 +587,7 @@ func (v *OAuthVerifier) userInfo(ctx context.Context, sub, token string) (cached
 	}
 	v.infoMu.Unlock()
 	if !joined {
-		call.info, call.err = v.fetchInfo(ctx, sub, token)
-		v.infoMu.Lock()
-		delete(v.infoCalls, sub)
-		if call.err == nil {
-			v.remember(sub, call.info)
-		}
-		v.infoMu.Unlock()
-		close(call.done)
+		v.leadInfo(ctx, call, sub, token)
 	}
 	select {
 	case <-call.done:
@@ -594,6 +595,21 @@ func (v *OAuthVerifier) userInfo(ctx context.Context, sub, token string) (cached
 	case <-ctx.Done():
 		return cachedInfo{}, ErrIssuerUnavailable
 	}
+}
+
+// leadInfo runs the fetch for call and releases its waiters however it ends; a panic is re-raised after.
+func (v *OAuthVerifier) leadInfo(ctx context.Context, call *infoCall, sub, token string) {
+	call.err = ErrIssuerUnavailable
+	defer func() {
+		v.infoMu.Lock()
+		delete(v.infoCalls, sub)
+		if call.err == nil {
+			v.remember(sub, call.info)
+		}
+		v.infoMu.Unlock()
+		close(call.done)
+	}()
+	call.info, call.err = v.fetchInfo(ctx, sub, token)
 }
 
 func (v *OAuthVerifier) fetchInfo(ctx context.Context, sub, token string) (cachedInfo, error) {
