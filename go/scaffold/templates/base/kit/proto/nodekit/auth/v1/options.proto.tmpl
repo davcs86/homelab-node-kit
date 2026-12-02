@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package nodekit.auth.v1;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "[[.KitModule]]/gen/nodekit/auth/v1;authv1";
+
+// Who may call a method. Every method must set exactly one rule.
+message Access {
+  oneof rule {
+    // Required permission, "<resource>:<action>", for example "report:read".
+    string permission = 1;
+    // Anyone may call, including anonymous callers. Must be true when set.
+    bool public = 2;
+    // Only the tenant's internal caller (service principal "internal") may call. Must be true when set.
+    bool service = 3;
+    // Any signed-in user may call, with no permission; services and anonymous callers may not. Must be true when set.
+    bool authenticated = 5;
+  }
+  // Marks a list method: it returns resources of this type. Only with permission, and
+  // not when a request field carries the resource option.
+  string resource_type = 4;
+}
+
+// Exposes a unary method as an MCP tool.
+message McpTool {
+  // What the tool does, written for the model that will call it. Must not be empty.
+  string description = 1;
+}
+
+// Marks the request field that carries the id of the resource the call acts on.
+message Resource {
+  // Resource type, for example "report".
+  string type = 1;
+}
+
+extend google.protobuf.MethodOptions {
+  Access access = 50001;
+  McpTool mcp_tool = 50002;
+}
+
+extend google.protobuf.FieldOptions {
+  Resource resource = 50001;
+}

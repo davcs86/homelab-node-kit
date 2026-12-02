@@ -1,0 +1,18 @@
+routes:
+  mcp:
+    service: api
+    port: [[.MCPPort]]
+    kind: mcp
+    path: /mcp
+    body_limit: [[.MCPBodyLimit]]
+    rate_limits:
+      - {name: mcp}
+[[- if .HasSSO]]
+oidc:
+  - {client: mcp, route: mcp, scopes: [ [[- .Name -]] ]}
+services:
+  api:
+    env:
+      MCP_OAUTH_ISSUER: "${platform.sso_issuer}"
+      MCP_OAUTH_RESOURCE: "${route.mcp.origin}/mcp"
+[[- end]]

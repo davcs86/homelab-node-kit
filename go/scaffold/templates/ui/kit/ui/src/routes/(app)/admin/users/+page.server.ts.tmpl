@@ -1,0 +1,83 @@
+import { fail } from '@sveltejs/kit';
+import { lastManagerRefused, toHttpError, type Clients } from '@hom3lab/node-kit-server';
+import { server } from '../../../../lib/server/api.js';
+import type { Actions, PageServerLoad, RequestEvent } from './$types';
+
+// The list contract has no cursor: the page shows at most this many users.
+const LIST_LIMIT = 100;
+
+export const load: PageServerLoad = async (event) => {
+	const { admin } = server().api.forRequest(event);
+	try {
+		const [users, roles] = await Promise.all([
+			admin.listUsers({ limit: LIST_LIMIT }),
+			admin.listRoles({})
+		]);
+		return {
+			users: users.users.map(({ id, username, roles, disabled }) => ({
+				id,
+				username,
+				roles,
+				disabled
+			})),
+			roles: roles.roles.map((r) => r.name)[[if or .HasSSO (not .HasLocal)]],
+			// Without local passwords every user signs in through the provider or the directory: no password and
+			// no assigned role.
+			localAccounts: [[if .HasLocal]]server().offer.password[[else]]false[[end]][[end]]
+		};
+	} catch (err) {
+		throw toHttpError(err);
+	}
+};
+
+const text = (form: FormData, name: string) => {
+	const v = form.get(name);
+	return typeof v === 'string' ? v : '';
+};
+
+/** Runs one admin call for the action and answers with its outcome; the API's own text never reaches the page. */
+async function attempt(
+	event: RequestEvent,
+	call: (admin: Clients['admin'], form: FormData) => Promise<unknown>
+) {
+	const form = await event.request.formData();
+	try {
+		await call(server().api.forRequest(event).admin, form);
+	} catch (err) {
+		if (lastManagerRefused(err)) return fail(409, { lockedOut: true });
+		const e = toHttpError(err);
+		return fail(e.status, { message: e.body.message });
+	}
+	return { ok: true };
+}
+
+export const actions: Actions = {
+	create: (event) =>
+		attempt(event, (admin, form) =>
+			admin.createUser({
+				username: text(form, 'username'),
+				password: text(form, 'password'),
+				roles: form.getAll('roles').filter((r) => typeof r === 'string')
+			})
+		),
+	disable: (event) =>
+		attempt(event, (admin, form) =>
+			admin.setUserDisabled({ userId: text(form, 'id'), disabled: true })
+		),
+	enable: (event) =>
+		attempt(event, (admin, form) =>
+			admin.setUserDisabled({ userId: text(form, 'id'), disabled: false })
+		),
+	assign: (event) =>
+		attempt(event, (admin, form) =>
+			admin.assignRole({ userId: text(form, 'id'), role: text(form, 'role') })
+		),
+	revoke: (event) =>
+		attempt(event, (admin, form) =>
+			admin.revokeRole({ userId: text(form, 'id'), role: text(form, 'role') })
+		),
+	resetPassword: (event) =>
+		attempt(event, (admin, form) =>
+			admin.resetPassword({ userId: text(form, 'id'), password: text(form, 'password') })
+		)
+};

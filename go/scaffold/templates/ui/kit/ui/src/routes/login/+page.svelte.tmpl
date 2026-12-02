@@ -1,0 +1,65 @@
+<script lang="ts">
+[[- if .HasPassword]]
+	import { applyAction, deserialize } from '$app/forms';
+[[- end]]
+	import { LoginScreen } from '@hom3lab/node-kit-ui';
+	import { appName } from '../../lib/app.js';
+
+	[[if .HasSSO]]let { data } = $props();
+	[[end]]let busy = $state(false);
+	let error = $state<string>();
+[[- if .HasPassword]]
+
+	async function signIn(credentials: { username: string; password: string }) {
+		busy = true;
+		error = undefined;
+		try {
+			const body = new FormData();
+			body.set('username', credentials.username);
+			body.set('password', credentials.password);
+			const res = await fetch('/login', {
+				method: 'POST',
+				body,
+				headers: { 'x-sveltekit-action': 'true' }
+			});
+			const result = deserialize<Record<string, never>, { message?: string }>(await res.text());
+			if (result.type === 'failure') error = result.data?.message ?? 'Sign-in failed';
+			else if (result.type === 'error') error = 'Something went wrong, try again';
+			else await applyAction(result);
+		} catch {
+			error = 'The app cannot be reached, try again';
+		} finally {
+			busy = false;
+		}
+	}
+[[- end]]
+[[- if .HasSSO]]
+
+	/** A full navigation: the provider's page replaces this one. */
+	function signInWithSso() {
+		busy = true;
+		error = undefined;
+		const form = document.createElement('form');
+		form.method = 'POST';
+		form.action = '/auth/login';
+		document.body.append(form);
+		form.submit();
+	}
+[[- end]]
+</script>
+
+<svelte:head><title>Sign in · {appName}</title></svelte:head>
+
+[[if .HasSSO -]]
+<LoginScreen
+	{appName}
+	{busy}
+	error={error ?? data.message}
+	passwordAvailable={data.offer.password}
+	ssoAvailable={data.offer.sso}
+	onSubmit={[[if .HasPassword]]signIn[[else]]() => {}[[end]]}
+	onSso={signInWithSso}
+/>
+[[- else -]]
+<LoginScreen {appName} {busy} {error} ssoAvailable={false} onSubmit={signIn} />
+[[- end]]

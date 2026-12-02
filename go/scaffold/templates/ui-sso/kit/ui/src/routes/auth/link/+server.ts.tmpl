@@ -1,0 +1,12 @@
+import { redirect } from '@sveltejs/kit';
+import { server } from '../../../lib/server/api.js';
+import type { RequestHandler } from './$types';
+
+// POST only, from /account with a session (hooks.server.ts); the provider is asked for a fresh sign-in.
+export const POST: RequestHandler = async (event) => {
+	const { mode, oidc } = server();
+	if (mode !== 'both' || !oidc) redirect(303, '/account');
+	const to = await oidc.start(event, 'link');
+	if (to === null) redirect(303, '/account?sso=unavailable');
+	redirect(303, to, { external: true });
+};

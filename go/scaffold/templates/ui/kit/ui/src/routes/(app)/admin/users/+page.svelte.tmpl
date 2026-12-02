@@ -1,0 +1,75 @@
+<script lang="ts">
+	import { applyAction, deserialize } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
+	import { UsersScreen } from '@hom3lab/node-kit-ui';
+	import { appName } from '../../../../lib/app.js';
+
+	type Action = 'create' | 'disable' | 'enable' | 'assign' | 'revoke' | 'resetPassword';
+
+	let { data } = $props();
+	let busy = $state(false);
+	let created = $state(false);
+	let passwordReset = $state(false);
+	let lockedOut = $state(false);
+	let errors = $state<Partial<Record<Action, string>>>({});
+
+	async function send(action: Action, fields: Record<string, string | string[]>) {
+		busy = true;
+		lockedOut = false;
+		errors = {};
+		if (action === 'create') created = false;
+		if (action === 'resetPassword') passwordReset = false;
+		try {
+			const body = new FormData();
+			for (const [name, value] of Object.entries(fields)) {
+				for (const v of [value].flat()) body.append(name, v);
+			}
+			const res = await fetch(`?/${action}`, {
+				method: 'POST',
+				body,
+				headers: { 'x-sveltekit-action': 'true' }
+			});
+			const result = deserialize<{ ok: boolean }, { message?: string; lockedOut?: boolean }>(
+				await res.text()
+			);
+			if (result.type === 'success') {
+				await invalidateAll();
+				if (action === 'create') created = true;
+				if (action === 'resetPassword') passwordReset = true;
+			} else if (result.type === 'failure') {
+				if (result.data?.lockedOut) lockedOut = true;
+				else errors = { [action]: result.data?.message ?? 'The change failed' };
+			} else if (result.type === 'error') {
+				errors = { [action]: 'Something went wrong, try again' };
+			} else await applyAction(result);
+		} catch {
+			errors = { [action]: 'The app cannot be reached, try again' };
+		} finally {
+			busy = false;
+		}
+	}
+</script>
+
+<svelte:head><title>Users · {appName}</title></svelte:head>
+
+<UsersScreen
+	users={data.users}
+	roles={data.roles}[[if or .HasSSO (not .HasLocal)]]
+	localAccounts={data.localAccounts}[[end]]
+	{busy}
+	{created}
+	{passwordReset}
+	{lockedOut}
+	createError={errors.create}
+	disableError={errors.disable}
+	enableError={errors.enable}
+	assignError={errors.assign}
+	revokeError={errors.revoke}
+	resetPasswordError={errors.resetPassword}
+	onCreate={(user) => send('create', user)}
+	onDisable={(id) => send('disable', { id })}
+	onEnable={(id) => send('enable', { id })}
+	onAssign={(grant) => send('assign', grant)}
+	onRevoke={(grant) => send('revoke', grant)}
+	onResetPassword={(reset) => send('resetPassword', reset)}
+/>

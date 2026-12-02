@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# Runs the API image hardened as the edge runs it and checks health, the admin CLI, signing in[[if .HasLDAP]] (through a
+# test directory from scripts/directory.sh)[[end]][[if .HasMCP]], the MCP listener[[end]] and restarts.
+# Needs Linux, bash, curl[[if .HasLDAP]], openssl[[end]] and a Docker daemon.
+set -euo pipefail
+
+IMAGE="${1:?usage: smoke.sh <api-image>}"
+PORT="${SMOKE_PORT:-18080}"[[if .HasMCP]]
+MCP_PORT="${SMOKE_MCP_PORT:-18081}"
+MCP_OUT="$(mktemp)"[[end]]
+
+SUFFIX="$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+NAME="[[.Name]]-smoke-${SUFFIX}"
+[[- if .Postgres]]
+DATABASE="[[.Name]]-smoke-db-${SUFFIX}"
+DATABASE_SECRET="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+[[- else]]
+VOLUME="[[.Name]]-smoke-${SUFFIX}"
+[[- end]]
+TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+PERSON="smoke-${SUFFIX}"
+[[- if .HasLocal]]
+SECRET="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+[[- end]]
+[[- if .HasSSO]]
+# Never fetched here: the API only compares the issuer the UI server names with OIDC_ISSUER.
+ISSUER="https://sso-${SUFFIX}.invalid"
+SSO_ENV=(-e "OIDC_ISSUER=${ISSUER}"[[if .HasMCP]] -e "MCP_OAUTH_ISSUER=${ISSUER}" -e "MCP_OAUTH_RESOURCE=https://smoke-${SUFFIX}.invalid/mcp"
+  -e MCP_ACCEPT_ACCESS_TOKENS=true[[end]])
+[[- end]]
+HARDENED=(--read-only --cap-drop ALL --security-opt no-new-privileges --memory 96m)
+[[- if .HasLDAP]]
+DIRECTORY="$(mktemp -d)"
+# The CA of the test directory's certificate, where the API reads it.
+LDAP_ENV=(-e LDAP_URL -e LDAP_BASE_DN -e LDAP_BIND_DN -e LDAP_BIND_PASSWORD -e LDAP_CA_FILE=/etc/ssl/ldap-ca.pem
+  -v "${DIRECTORY}/ca.pem:/etc/ssl/ldap-ca.pem:ro")
+directory() { bash "$(dirname "$0")/directory.sh" "$1" "$DIRECTORY" "${@:2}"; }
+[[- end]]
+
+cleanup() {
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+[[- if .HasLDAP]]
+  directory stop || true
+  rm -rf "$DIRECTORY"
+[[- end]]
+[[- if .Postgres]]
+  docker rm -f "$DATABASE" >/dev/null 2>&1 || true
+[[- else]]
+  docker volume rm "$VOLUME" >/dev/null 2>&1 || true
+[[- end]][[if .HasMCP]]
+  rm -f "$MCP_OUT"[[end]]
+}
+trap cleanup EXIT
+
+pass() { echo "PASS $1"; }
+
+fail() {
+  echo "FAIL $1${2:+: $2}" >&2
+  docker logs "$NAME" >&2 || true
+  exit 1
+}
+
+wait_healthy() {
+  local _
+  for _ in $(seq 1 30); do
+    if curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
+      pass "$1"
+      return 0
+    fi
+    sleep 1
+  done
+  fail "$1" "no 200 from /healthz within 30 s"
+}
+
+admin() {
+[[- if .Postgres]]
+  docker run -i --rm --network "container:${DATABASE}" "${HARDENED[@]}" -e DATABASE_URL "$IMAGE" admin "$@"
+[[- else]]
+  docker run -i --rm --network none "${HARDENED[@]}" -v "$VOLUME":/data "$IMAGE" admin "$@"
+[[- end]]
+}
+
+user="$(docker inspect --format '{{.Config.User}}' "$IMAGE")"
+[ "$user" = "10001:10001" ] || fail "image user" "got ${user}"
+pass "image runs as 10001:10001"
+
+[[if .Postgres -]]
+# The API joins the database's network namespace and reaches it on loopback, which needs no TLS; the API's
+# ports are published on the database's container, which owns that namespace.
+docker run -d --name "$DATABASE" -p "127.0.0.1:${PORT}:8080" \[[if .HasMCP]]
+  -p "127.0.0.1:${MCP_PORT}:[[.MCPPort]]" \[[end]]
+  -e POSTGRES_USER=smoke -e POSTGRES_DB=smoke -e "POSTGRES_PASSWORD=${DATABASE_SECRET}" [[.PostgresImage]] >/dev/null
+# Over TCP: the image's first-start server listens on its socket only, and is not the one that stays.
+ready() { docker exec "$DATABASE" pg_isready -q -h 127.0.0.1 -U smoke -d smoke; }
+for _ in $(seq 1 60); do ready && break; sleep 1; done
+ready || fail "database" "PostgreSQL not ready within 60 s"
+pass "PostgreSQL answers"
+# Passed by name (-e DATABASE_URL), never on a command line.
+export DATABASE_URL="postgres://smoke:${DATABASE_SECRET}@127.0.0.1:5432/smoke?sslmode=disable"
+[[- if .HasLDAP]]
+# The directory joins the same namespace; the API reaches it on loopback, as ldaps://localhost:6360.
+directory start [[.Name]] --network "container:${DATABASE}"
+set -a
+# shellcheck disable=SC1091 # written by directory.sh
+. "$DIRECTORY/directory.env"
+set +a
+pass "the test directory answers"
+[[- end]]
+docker run -d --name "$NAME" "${HARDENED[@]}" --network "container:${DATABASE}" -e DATABASE_URL \
+  -e INTERNAL_API_TOKEN="$TOKEN" [[if .HasSSO]]"${SSO_ENV[@]}" [[end]][[if .HasLDAP]]"${LDAP_ENV[@]}" [[end]]"$IMAGE" >/dev/null
+[[- else -]]
+docker volume create "$VOLUME" >/dev/null
+[[- if .HasLDAP]]
+# The directory owns the network namespace and publishes the API's ports; the API joins it and reaches the directory on
+# loopback, as ldaps://localhost:6360.
+directory start [[.Name]] -p "127.0.0.1:${PORT}:8080"[[if .HasMCP]] -p "127.0.0.1:${MCP_PORT}:[[.MCPPort]]"[[end]]
+set -a
+# shellcheck disable=SC1091 # written by directory.sh
+. "$DIRECTORY/directory.env"
+set +a
+pass "the test directory answers"
+docker run -d --name "$NAME" "${HARDENED[@]}" -v "$VOLUME":/data --network "container:${DIRECTORY_CONTAINER}" \
+  -e INTERNAL_API_TOKEN="$TOKEN" [[if .HasSSO]]"${SSO_ENV[@]}" [[end]]"${LDAP_ENV[@]}" "$IMAGE" >/dev/null
+[[- else]]
+docker run -d --name "$NAME" "${HARDENED[@]}" -v "$VOLUME":/data -p "127.0.0.1:${PORT}:8080" \[[if .HasMCP]]
+  -p "127.0.0.1:${MCP_PORT}:[[.MCPPort]]" \[[end]]
+  -e INTERNAL_API_TOKEN="$TOKEN" [[if .HasSSO]]"${SSO_ENV[@]}" [[end]]"$IMAGE" >/dev/null
+[[- end]]
+[[- end]]
+wait_healthy "serve answers /healthz on a read-only root"
+
+logs="$(docker logs "$NAME" 2>&1)"
+grep -q '^{.*"msg":"listening"' <<<"$logs" || fail "logs" "no JSON line saying listening"
+pass "logs are JSON lines"
+
+# Lines of `admin list` other than its header and the JSON log lines are users.
+users() {
+  local out
+  out="$(admin list)" || return 1
+  grep -v -e '^{' -e '^USERNAME' <<<"$out" || true
+}
+
+list="$(users)" || fail "admin list" "exit $?"
+[ -z "$list" ] || fail "no user at start" "admin list shows users"
+pass "no user exists until [[if .HasLocal]]admin create[[else]]the first sign-in[[end]]"
+[[- if .HasLDAP]]
+
+# signin signs $1 in with password $2 through SignIn and prints the answer.
+signin() {
+  printf '{"username":"%s","password":"%s","clientAddress":"127.0.0.1"}' "$1" "$2" | call nodekit.identity.v1.SessionService/SignIn
+}
+[[- end]]
+
+# The tenant's own roles.yaml decides the administrator's role: one that manages users, else any.
+roles="$(admin roles | grep -v '^{' | tail -n +2)" || fail "admin roles" "exit $?"
+ROLE="$(awk '$2 ~ /(^|,)nodekit_users:manage(,|$)/ { print $1; exit }' <<<"$roles")"
+ROLE="${ROLE:-$(awk 'NR == 1 { print $1 }' <<<"$roles")}"
+[ -n "$ROLE" ] || fail "admin roles" "api/acl/roles.yaml declares no role"
+
+# call POSTs stdin as JSON to an RPC (Connect protocol) as the UI server does, with a session if given.
+call() {
+  local headers=(-H "Content-Type: application/json" -H "Authorization: Bearer ${TOKEN}")
+  [ -z "${2:-}" ] || headers+=(-H "X-Session-Token: $2")
+  curl -fsS -X POST "${headers[@]}" --data-binary @- "http://127.0.0.1:${PORT}/$1"
+}
+[[- if .HasLocal]]
+
+printf '%s\n' "$SECRET" | admin create "$PERSON" --role "$ROLE" >/dev/null || fail "admin create" "exit $?"
+list="$(users)" || fail "admin list" "exit $?"
+grep -q "^${PERSON} .*${ROLE}" <<<"$list" || fail "admin list" "${PERSON} with role ${ROLE} not listed"
+pass "admin create makes the first administrator"
+
+answer="$(printf '{"username":"%s","password":"%s","clientAddress":"127.0.0.1"}' "$PERSON" "$SECRET" |
+  call nodekit.identity.v1.SessionService/SignIn)" || fail "sign in" "exit $?"
+session="$(sed -n 's/.*"sessionToken": *"\([^"]*\)".*/\1/p' <<<"$answer")"
+[ -n "$session" ] || fail "sign in" "no session token in the answer"
+pass "the administrator signs in"
+[[- else if .HasLDAP]]
+
+# Holding [[.Name]] and [[.Name]]-${ROLE} in the directory, the first sign-in makes an administrator.
+DPERSON="$PERSON"
+secret="$(directory person "$DPERSON" [[.Name]] "[[.Name]]-${ROLE}")" || fail "directory" "could not add ${DPERSON}"
+answer="$(signin "$PERSON" "$secret")" || fail "sign in" "exit $?"
+session="$(sed -n 's/.*"sessionToken": *"\([^"]*\)".*/\1/p' <<<"$answer")"
+[ -n "$session" ] || fail "sign in" "no session token in the answer"
+list="$(users)" || fail "admin list" "exit $?"
+grep -q "^${PERSON} .*${ROLE}" <<<"$list" || fail "admin list" "${PERSON} with role ${ROLE} not listed"
+pass "the first sign-in through the directory, holding the ${ROLE} group, makes an administrator"
+[[- else]]
+
+# As the UI server does once the provider has proved the person: holding [[.Name]]-admin makes an administrator.
+answer="$(printf '{"issuer":"%s","subject":"sub-%s","username":"%s","groups":["[[.Name]]-%s"]}' "$ISSUER" "$SUFFIX" "$PERSON" "$ROLE" |
+  call nodekit.identity.v1.SessionService/CreateOIDCSession)" || fail "sign in" "exit $?"
+session="$(sed -n 's/.*"sessionToken": *"\([^"]*\)".*/\1/p' <<<"$answer")"
+[ -n "$session" ] || fail "sign in" "no session token in the answer"
+list="$(users)" || fail "admin list" "exit $?"
+grep -q "^${PERSON} .*${ROLE}" <<<"$list" || fail "admin list" "${PERSON} with role ${ROLE} not listed"
+pass "the first sign-in through the provider, holding the ${ROLE} group, makes an administrator"
+answer="$(printf '{"issuer":"%s","subject":"sub-x%s","username":"x%s","groups":["other-%s"]}' "$ISSUER" "$SUFFIX" "$PERSON" "$ROLE" |
+  call nodekit.identity.v1.SessionService/CreateOIDCSession 2>&1)" && fail "sign in" "a person in no role group signed in"
+pass "a person in no role group of this tenant is refused"
+[[- end]]
+[[- if and .HasLDAP .HasLocal]]
+DPERSON="d${PERSON}"
+secret="$(directory person "$DPERSON" [[.Name]] "[[.Name]]-${ROLE}")" || fail "directory" "could not add ${DPERSON}"
+signin "$DPERSON" "$secret" >/dev/null || fail "sign in" "a directory person was refused"
+pass "after local passwords, a person in the directory signs in through it"
+[[- end]]
+[[- if .HasLDAP]]
+status="$(printf '{"username":"%s","password":"%s-wrong","clientAddress":"127.0.0.2"}' "$DPERSON" "$secret" |
+  curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Content-Type: application/json" -H "Authorization: Bearer ${TOKEN}" \
+    --data-binary @- "http://127.0.0.1:${PORT}/nodekit.identity.v1.SessionService/SignIn")"
+[ "$status" = 401 ] || fail "sign in" "a wrong directory password got ${status}, want 401"
+pass "a wrong directory password is refused"
+[[- end]]
+
+echo '{}' | call "[[.Pkg]].v1.[[.Service]]/ListItems" "$session" >/dev/null || fail "guarded method" "exit $?"
+pass "a guarded method accepts the session"
+[[- if .HasMCP]]
+
+# mcp POSTs the JSON-RPC request $2 to the MCP listener with bearer $1 (none when empty) and prints the status.
+mcp() {
+  local headers=(-H "Content-Type: application/json" -H "Accept: application/json, text/event-stream")
+  [ -z "$1" ] || headers+=(-H "Authorization: Bearer $1")
+  curl -sS -o "$MCP_OUT" -w '%{http_code}' -X POST "${headers[@]}" --data-binary "$2" "http://127.0.0.1:${MCP_PORT}/mcp"
+}
+
+list_tools='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+[ "$(mcp "" "$list_tools")" = 401 ] || fail "mcp" "a request without a token was not refused with 401"
+pass "the MCP listener refuses a request without a token"
+[ "$(mcp "$TOKEN" "$list_tools")" = 401 ] || fail "mcp" "the internal token was not refused with 401"
+pass "the MCP listener refuses the internal token"
+status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:${PORT}/mcp")"
+[ "$status" = 404 ] || fail "mcp" "the internal listener answered /mcp with ${status}"
+pass "the internal listener does not serve /mcp"
+[[- if .HasSSO]]
+meta="$(curl -fsS "http://127.0.0.1:${MCP_PORT}/.well-known/oauth-protected-resource/mcp")" || fail "mcp" "no metadata"
+grep -q '"groups"' <<<"$meta" || fail "mcp" "the protected-resource metadata does not list the groups scope"
+pass "the MCP listener's metadata asks for the groups scope"
+[[- end]]
+
+answer="$(echo '{"name":"smoke","scopes":["items.read"],"ttl":"3600s"}' |
+  call nodekit.identity.v1.AccessTokenService/CreateToken "$session")" || fail "create token" "exit $?"
+access="$(sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' <<<"$answer")"
+[ -n "$access" ] || fail "create token" "no token in the answer"
+call_tool='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_items","arguments":{}}}'
+[ "$(mcp "$access" "$call_tool")" = 200 ] || fail "mcp" "tools/call list_items was not answered with 200"
+if ! grep -q '"result"' "$MCP_OUT" || grep -q '"isError": *true' "$MCP_OUT"; then
+  fail "mcp" "list_items failed: $(cat "$MCP_OUT")"
+fi
+pass "an access token calls the list_items tool"
+[[- end]]
+
+docker restart "$NAME" >/dev/null
+wait_healthy "serve comes back after a restart"
+list="$(users)" || fail "admin list" "exit $?"
+grep -q "^${PERSON} " <<<"$list" || fail "restart" "${PERSON} lost"
+pass "the database survives a restart"
+
+[ "$(docker inspect --format '{{.State.OOMKilled}}' "$NAME")" = "false" ] || fail "memory" "OOM-killed"
+pass "within 96m"

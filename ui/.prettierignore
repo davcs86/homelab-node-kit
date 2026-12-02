@@ -1,0 +1,5 @@
+pnpm-lock.yaml
+**/dist/
+**/src/gen/
+**/.svelte-kit/
+**/.pack-*/

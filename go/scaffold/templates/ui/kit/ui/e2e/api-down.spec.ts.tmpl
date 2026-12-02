@@ -1,0 +1,7 @@
+import { expect, test } from '@playwright/test';
+
+// Runs after scripts/ui-e2e.sh has stopped the API.
+test('/healthz/api fails while the API is down; /healthz still answers', async ({ request }) => {
+	expect((await request.get('/healthz', { maxRedirects: 0 })).status()).toBe(200);
+	expect((await request.get('/healthz/api', { maxRedirects: 0 })).status()).not.toBe(200);
+});

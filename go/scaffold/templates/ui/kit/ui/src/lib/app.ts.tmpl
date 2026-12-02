@@ -1,0 +1,11 @@
+/** The app's name: shown in the UI and naming its session cookie. */
+export const appName = '[[.Name]]';
+[[- if .HasSSO]]
+
+/** local (passwords), oidc (single sign-on) or both. */
+export type AuthMode = 'local' | 'oidc' | 'both';
+/** The AUTH_MODE values the identity sources allow. */
+export const authModes: readonly AuthMode[] = [ [[- range $i, $m := .AuthModes]][[if $i]], [[end]]'[[$m]]'[[end -]] ];
+/** The mode when AUTH_MODE is unset. */
+export const defaultAuthMode: AuthMode = '[[.DefaultAuthMode]]';
+[[- end]]

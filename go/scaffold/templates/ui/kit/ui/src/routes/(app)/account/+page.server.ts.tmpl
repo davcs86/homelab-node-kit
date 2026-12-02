@@ -1,0 +1,64 @@
+[[if .HasLocal -]]
+import { fail } from '@sveltejs/kit';
+import { toHttpError } from '@hom3lab/node-kit-server';
+[[end -]]
+[[if or .HasLocal .HasSSO -]]
+import { server } from '../../../lib/server/api.js';
+import type { [[if .HasLocal]]Actions[[end]][[if and .HasLocal .HasSSO]], [[end]][[if .HasSSO]]PageServerLoad[[end]] } from './$types';
+[[- else -]]
+// Passwords are kept by the directory: the account page changes nothing here.
+export {};
+[[- end]]
+[[- if .HasSSO]]
+
+// Each reason the single sign-on callback sends back here after a link, as the person reads it.
+const LINK_MESSAGES: Record<string, string> = {
+	already_linked: 'That single sign-on account is already linked to a user here.',
+	no_access: 'That single sign-on account holds no role here.',
+	last_manager:
+		'Linking would leave no one able to manage users: that single sign-on account lacks the role that manages them.',
+	session_ended: 'Your session ended, sign in again',
+	unavailable: 'Single sign-on is not available right now, try again later',
+	no_groups: 'Single sign-on did not say which groups you are in, so the account was not linked.',
+	retry: 'That link was interrupted or replaced by another one. Link again.',
+	failed: 'Linking failed, try again'
+};
+
+export const load: PageServerLoad = ({ url }) => {
+	const { mode[[if .HasLocal]], offer[[end]] } = server();
+	const reason = url.searchParams.get('sso');
+	return {
+		passwordChange: [[if .HasLocal]]offer.password[[else]]false[[end]],
+		ssoLink: mode === 'both',
+		ssoLinked: reason === 'linked',
+		ssoLinkError:
+			reason === null || reason === 'linked' ? undefined : (LINK_MESSAGES[reason] ?? LINK_MESSAGES.failed)
+	};
+};
+[[- end]]
+[[- if .HasLocal]]
+
+export const actions: Actions = {
+	default: async (event) => {
+		const form = await event.request.formData();
+		const current = form.get('current');
+		const next = form.get('next');
+		if (typeof current !== 'string' || !current || typeof next !== 'string' || !next) {
+			return fail(400, { message: 'Enter your current and your new password' });
+		}
+		try {
+			await server()
+				.api.forRequest(event)
+				.session.changePassword({ currentPassword: current, newPassword: next });
+		} catch (e) {
+			const err = toHttpError(e);
+			const message =
+				err.status === 400
+					? 'The current password is wrong, or the new one is not allowed'
+					: err.body.message;
+			return fail(err.status, { message });
+		}
+		return { saved: true };
+	}
+};
+[[- end]]

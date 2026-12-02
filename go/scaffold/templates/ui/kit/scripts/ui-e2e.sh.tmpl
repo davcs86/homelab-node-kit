@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Starts the API with fresh accounts[[if .HasSSO]], a stub OpenID provider[[end]][[if .HasLDAP]], a test directory[[end]] and the built UI, runs the UI's end-to-end tests, then[[if .HasLDAP]]
+# stops the directory for the directory-down project and[[end]] stops the API for the api-down project. `visual [args]` runs the visual
+# tests instead. Needs Go, pnpm and ui/ installed[[if or .Postgres .HasLDAP]], and Docker[[end]][[if .HasLDAP]] and openssl[[end]].
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+WORK="$(mktemp -d)"
+API_PID=""
+UI_PID=""
+[[- if .HasSSO]]
+ISSUER_PID=""
+[[- end]]
+[[- if .Postgres]]
+DATABASE=""
+[[- end]]
+[[- if .HasLDAP]]
+DIRECTORY="$WORK/directory"
+DIRECTORY_SH="$PWD/scripts/directory.sh"
+[[- end]]
+API_URL="http://127.0.0.1:8080"
+export E2E_ORIGIN="http://localhost:${E2E_UI_PORT:-13000}"
+
+cleanup() {
+  local code=$?
+  [ -z "$UI_PID" ] || kill "$UI_PID" 2>/dev/null || true
+  [ -z "$API_PID" ] || kill "$API_PID" 2>/dev/null || true
+[[- if .HasSSO]]
+  [ -z "$ISSUER_PID" ] || kill "$ISSUER_PID" 2>/dev/null || true
+[[- end]]
+[[- if .Postgres]]
+  [ -z "$DATABASE" ] || docker rm -f "$DATABASE" >/dev/null 2>&1 || true
+[[- end]]
+[[- if .HasLDAP]]
+  bash "$DIRECTORY_SH" stop "$DIRECTORY" || true
+[[- end]]
+  if [ "$code" -ne 0 ]; then
+    for log in "$WORK"/*.log; do [ -f "$log" ] && { echo "== $log" >&2; tail -n 50 "$log" >&2; }; done
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+random() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+
+wait_for() {
+  local _
+  for _ in $(seq 1 60); do
+    if curl -fsS "$1" >/dev/null 2>&1; then return 0; fi
+    sleep 0.5
+  done
+  echo "no 200 from $1 within 30 s" >&2
+  return 1
+}
+
+go build -o "$WORK/api" ./api/cmd/[[.Name]]-api
+[[- if .Postgres]]
+DATABASE="[[.Name]]-e2e-db-$(random 6)"
+DATABASE_SECRET="$(random 24)"
+docker run -d --name "$DATABASE" -p 127.0.0.1::5432 -e POSTGRES_USER=e2e -e POSTGRES_DB=e2e \
+  -e "POSTGRES_PASSWORD=${DATABASE_SECRET}" [[.PostgresImage]] >/dev/null
+# Over TCP: the image's first-start server listens on its socket only, and is not the one that stays.
+ready() { docker exec "$DATABASE" pg_isready -q -h 127.0.0.1 -U e2e -d e2e; }
+for _ in $(seq 1 60); do ready && break; sleep 1; done
+ready || { echo "PostgreSQL not ready within 60 s" >&2; exit 1; }
+address="$(docker port "$DATABASE" 5432/tcp | head -n 1)"
+# Test-only: a throwaway database with a random password, reached on loopback, where plaintext is allowed.
+export DATABASE_URL="postgres://e2e:${DATABASE_SECRET}@${address}/e2e?sslmode=disable"
+[[- else]]
+export DATA_DIR="$WORK/data"
+mkdir "$DATA_DIR"
+[[- end]]
+[[- if .HasSSO]]
+# The stub provider (ui/e2e/stub-issuer.ts) stands in for the platform's; its client is made up for this run.
+export E2E_OIDC_ISSUER="http://127.0.0.1:${E2E_ISSUER_PORT:-13001}"
+E2E_OIDC_CLIENT_ID="e2e-$(random 4)"
+E2E_OIDC_CLIENT_SECRET="$(random 24)"
+export E2E_OIDC_CLIENT_ID E2E_OIDC_CLIENT_SECRET
+node ui/e2e/stub-issuer.ts >"$WORK/issuer.log" 2>&1 &
+ISSUER_PID=$!
+wait_for "$E2E_OIDC_ISSUER/healthz"
+[[- end]]
+[[- if .HasLDAP]]
+# The API reads the directory's settings (LDAP_*) from the environment.
+bash "$DIRECTORY_SH" start "$DIRECTORY" [[.Name]]
+set -a
+# shellcheck disable=SC1091 # written by directory.sh
+. "$DIRECTORY/directory.env"
+set +a
+# person puts $1 in the directory, in the tenant's group and the group of role $2 if given, and prints its password.
+person() { bash "$DIRECTORY_SH" person "$DIRECTORY" "$1" [[.Name]] ${2:+"[[.Name]]-$2"}; }
+[[- end]]
+# The tenant's own roles.yaml decides the roles people get: one that manages users (else any), and one that does not.
+roles="$("$WORK/api" admin roles | grep -v '^{' | tail -n +2)"
+manages='(^|,)nodekit_users:manage(,|$)'
+E2E_MANAGER_ROLE="$(awk -v m="$manages" '$2 ~ m { print $1; exit }' <<<"$roles")"
+E2E_MEMBER_ROLE="$(awk -v m="$manages" '$2 !~ m { print $1; exit }' <<<"$roles")"
+E2E_PERSON_ROLE="${E2E_MANAGER_ROLE:-$E2E_MEMBER_ROLE}"
+[ -n "$E2E_PERSON_ROLE" ] || { echo "api/acl/roles.yaml declares no role" >&2; exit 1; }
+# Says the role set was read, so a test may skip for a role the tenant lacks; without it the tests fail.
+E2E_ROLES_READ=1
+export E2E_MANAGER_ROLE E2E_MEMBER_ROLE E2E_PERSON_ROLE E2E_ROLES_READ
+E2E_USERNAME="e2e-$(random 4)"
+E2E_MEMBER_USERNAME="e2e-$(random 4)"
+[[- if .HasLocal]]
+E2E_PASSWORD="$(random 16)"
+E2E_CHANGER_USERNAME="e2e-$(random 4)"
+E2E_CHANGER_PASSWORD="$(random 16)"
+E2E_MEMBER_PASSWORD="$(random 16)"
+export E2E_USERNAME E2E_PASSWORD E2E_CHANGER_USERNAME E2E_CHANGER_PASSWORD E2E_MEMBER_USERNAME E2E_MEMBER_PASSWORD
+printf '%s\n' "$E2E_PASSWORD" | "$WORK/api" admin create "$E2E_USERNAME" --role "$E2E_PERSON_ROLE" >/dev/null
+# create needs a role; the lock-out test needs E2E_USERNAME to be the only administrator.
+local_accounts=("$E2E_CHANGER_USERNAME:$E2E_CHANGER_PASSWORD" "$E2E_MEMBER_USERNAME:$E2E_MEMBER_PASSWORD")
+[[- if .HasSSO]]
+E2E_LINKER_USERNAME="e2e-$(random 4)"
+E2E_LINKER_PASSWORD="$(random 16)"
+export E2E_LINKER_USERNAME E2E_LINKER_PASSWORD
+local_accounts+=("$E2E_LINKER_USERNAME:$E2E_LINKER_PASSWORD")
+[[- end]]
+for who in "${local_accounts[@]}"; do
+  printf '%s\n' "${who#*:}" | "$WORK/api" admin create "${who%%:*}" --role "$E2E_PERSON_ROLE" >/dev/null
+  "$WORK/api" admin revoke "${who%%:*}" "$E2E_PERSON_ROLE" >/dev/null
+done
+[[- if .HasLDAP]]
+# Signs in after the lock-out test needs E2E_USERNAME as the only administrator: a role without user administration if any.
+E2E_DIRECTORY_USERNAME="e2e-$(random 4)"
+E2E_DIRECTORY_PASSWORD="$(person "$E2E_DIRECTORY_USERNAME" "${E2E_MEMBER_ROLE:-$E2E_PERSON_ROLE}")"
+export E2E_DIRECTORY_USERNAME E2E_DIRECTORY_PASSWORD
+[[- end]]
+[[- else if .HasLDAP]]
+# E2E_USERNAME becomes the only administrator at its first sign-in, through its group; the member holds the role without
+# user administration, if the tenant has one, also through its group.
+E2E_PASSWORD="$(person "$E2E_USERNAME" "$E2E_PERSON_ROLE")"
+E2E_MEMBER_PASSWORD="$(person "$E2E_MEMBER_USERNAME" "$E2E_MEMBER_ROLE")"
+export E2E_USERNAME E2E_PASSWORD E2E_MEMBER_USERNAME E2E_MEMBER_PASSWORD
+[[- else]]
+# E2E_USERNAME becomes the only administrator at its first sign-in, through its group; the member's role, if the
+# tenant has one without user administration, comes from its group too.
+E2E_SUBJECT="sub-$(random 6)"
+E2E_MEMBER_SUBJECT="sub-$(random 6)"
+export E2E_USERNAME E2E_SUBJECT E2E_MEMBER_USERNAME E2E_MEMBER_SUBJECT
+"$WORK/api" admin create-external "$E2E_MEMBER_USERNAME" --issuer "$E2E_OIDC_ISSUER" --subject "$E2E_MEMBER_SUBJECT" >/dev/null
+[[- end]]
+
+TOKEN="$(random 24)"
+[[- if .HasSSO]]
+export OIDC_ISSUER="$E2E_OIDC_ISSUER"
+[[- end]]
+[[- if and .HasSSO .HasMCP]]
+# The MCP listener is not under test here; it needs the one issuer and a resource it accepts.
+export MCP_OAUTH_ISSUER="$E2E_OIDC_ISSUER" MCP_OAUTH_RESOURCE="https://${E2E_OIDC_CLIENT_ID}.invalid/mcp"
+[[- end]]
+INTERNAL_API_TOKEN="$TOKEN" "$WORK/api" serve >"$WORK/api.log" 2>&1 &
+API_PID=$!
+wait_for "$API_URL/healthz"
+
+(cd ui && pnpm build) >"$WORK/build.log" 2>&1
+# The client address comes from X-Forwarded-For, as in the image: each failing sign-in test sends its own.
+PORT="${E2E_UI_PORT:-13000}" ORIGIN="$E2E_ORIGIN" API_BASE_URL="$API_URL" INTERNAL_API_TOKEN="$TOKEN" \
+  ADDRESS_HEADER=x-forwarded-for XFF_DEPTH=1 \[[if .HasSSO]]
+  OIDC_CLIENT_ID="$E2E_OIDC_CLIENT_ID" OIDC_CLIENT_SECRET="$E2E_OIDC_CLIENT_SECRET" SESSION_SEAL_KEY="$(random 24)" \[[end]]
+  node ui/build >"$WORK/ui.log" 2>&1 &
+UI_PID=$!
+wait_for "$E2E_ORIGIN/healthz"
+
+cd ui
+if [ "${1:-}" = visual ]; then
+  shift
+  pnpm exec playwright test -c playwright.visual.config.ts --trace off "$@"
+  exit
+fi
+pnpm exec playwright test --project api-up --trace off "$@"
+# Arguments select tests; the [[if .HasLDAP]]directory-down and [[end]]api-down project[[if .HasLDAP]]s run[[else]] runs[[end]] only in a full run.
+[ "$#" -eq 0 ] || exit 0
+[[- if .HasLDAP]]
+bash "$DIRECTORY_SH" stop "$DIRECTORY"
+pnpm exec playwright test --project directory-down --trace off
+[[- end]]
+kill "$API_PID"
+wait "$API_PID" 2>/dev/null || true
+API_PID=""
+pnpm exec playwright test --project api-down --trace off

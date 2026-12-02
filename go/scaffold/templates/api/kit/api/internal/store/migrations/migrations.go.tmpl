@@ -1,0 +1,42 @@
+
+// Package migrations holds the tenant's migration stream: the NNNN_name.sql files beside this one.
+package migrations
+
+import (
+	"context"
+	"embed"
+	"fmt"
+
+	"[[.KitModule]]/acl"
+	"[[.KitModule]]/migrate"
+	"[[.KitModule]]/migrate/kit"
+	"[[.KitModule]]/store"
+)
+
+//go:embed *.sql
+var files embed.FS
+
+// Run applies the kit's stream, then the tenant's, then makes the role tables equal to roles.
+func Run(ctx context.Context, db *store.DB, roles acl.RoleSet) (err error) {
+	kitStream, err := kit.Stream(db.Dialect())
+	if err != nil {
+		return err
+	}
+	tenant := migrate.Stream{Name: "tenant", FS: files, Dialect: db.Dialect()}
+	if err := migrate.Run(ctx, db, kitStream, tenant); err != nil {
+		return err
+	}
+	tx, err := db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("migrations: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if _, err = tx.ExecContext(ctx, roles.Migration(db.Dialect())); err != nil {
+		return fmt.Errorf("migrations: apply roles.yaml: %w", err)
+	}
+	return tx.Commit()
+}

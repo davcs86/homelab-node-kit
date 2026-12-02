@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Validates edge-tenant.yml against the edge platform's manifest schema, vendored in the kit.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+go tool nodekit check --manifest

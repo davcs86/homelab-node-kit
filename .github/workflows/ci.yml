@@ -1,0 +1,327 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the codegen image
+        run: docker build -f codegen/Dockerfile -t nodekit-codegen .
+      - name: buf lint
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" nodekit-codegen lint
+      - name: buf breaking against the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if ! git ls-tree -r --name-only "origin/$BASE_REF" | grep -q '\.proto$'; then
+            echo "origin/$BASE_REF has no .proto files; nothing to compare."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/base"
+          git archive "origin/$BASE_REF" | tar -x -C "$RUNNER_TEMP/base"
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" -v "$RUNNER_TEMP/base:/base:ro" \
+            nodekit-codegen breaking --against /base
+      - name: Generated code is fresh
+        run: |
+          rm -rf go/gen go/internal/refsvc/gen ui/packages/node-kit-server/src/gen
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" nodekit-codegen generate
+          git add --intent-to-add --all
+          git diff --exit-code
+
+  go:
+    runs-on: ubuntu-24.04
+    # The PostgreSQL tests' server: storetest creates and drops one database per test on it. Under CI they cannot skip.
+    services:
+      postgres:
+        image: postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: --locale-provider=icu --icu-locale=tr-TR
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      # Test-only: trust auth, no password, on an ephemeral service reached on loopback, where plaintext is allowed.
+      NODEKIT_TEST_POSTGRES: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
+      - run: go vet ./...
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
+      - name: Install buf and the plugins the scaffold tests generate with (the codegen image's versions)
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.75.0
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install connectrpc.com/connect/cmd/protoc-gen-connect-go@v1.21.1
+          npm ci --prefix ../codegen --ignore-scripts --no-audit --no-fund
+          echo "$GITHUB_WORKSPACE/codegen/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: A PostgreSQL server with TLS on a non-loopback address, its certificates made now
+        # The TLS end-to-end test (store/postgres) reaches it as two non-loopback hosts: this runner's own address,
+        # which the certificate names, and Docker's bridge gateway, which it does not.
+        run: |
+          dir="$RUNNER_TEMP/postgres-tls"
+          address="$(ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+          bridge="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+          ../scripts/postgres-tls-certs.sh "$dir" "$address" "$bridge" "$address:55433" nodekit
+          sudo chown 70:70 "$dir/server-key.pem"
+          DATABASE_SECRET="$(cat "$dir/password")"
+          echo "::add-mask::${DATABASE_SECRET}"
+          docker run -d --name postgres-tls -p 55433:5432 -e POSTGRES_USER=nodekit -e "POSTGRES_PASSWORD=${DATABASE_SECRET}" \
+            -e "POSTGRES_INITDB_ARGS=--locale-provider=icu --icu-locale=tr-TR" \
+            -v "$dir/server.pem:/tls/server.pem:ro" -v "$dir/server-key.pem:/tls/server-key.pem:ro" \
+            postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5 \
+            -c ssl=on -c ssl_cert_file=/tls/server.pem -c ssl_key_file=/tls/server-key.pem -c max_connections=100 >/dev/null
+          ready() { docker exec postgres-tls pg_isready -q -h 127.0.0.1 -U nodekit; }
+          for _ in $(seq 1 60); do ready && break; sleep 1; done
+          ready
+          echo "NODEKIT_TEST_POSTGRES_TLS=$dir" >> "$GITHUB_ENV"
+      - name: PgBouncer 1.26 (the platform's package and settings) in front of that server, TLS on both sides
+        # Mirrors roles/db_host's pgbouncer.ini; the wildcard database, admin user and server TLS are the test's own.
+        run: |
+          tls="$RUNNER_TEMP/postgres-tls"
+          address="$(jq -r .server "$tls/tls.json")"
+          address="${address%:*}"
+          pooler="$RUNNER_TEMP/pgbouncer"
+          mkdir -p "$pooler" "$RUNNER_TEMP/postgres-tls-pooled"
+          cp "$tls/ca.pem" "$tls/pooler.pem" "$tls/pooler-key.pem" "$pooler/"
+          secret="$(cat "$tls/password")"
+          echo "::add-mask::${secret}"
+          printf '"nodekit" "%s"\n' "$secret" >"$pooler/userlist.txt"
+          cat >"$pooler/pgbouncer.ini" <<EOF
+          [databases]
+          * = host=${address} port=55433
+
+          [pgbouncer]
+          listen_addr = 0.0.0.0
+          listen_port = 6432
+          unix_socket_dir =
+          auth_type = scram-sha-256
+          auth_file = /etc/pgbouncer/ci/userlist.txt
+          admin_users = nodekit
+          pool_mode = transaction
+          max_client_conn = 200
+          default_pool_size = 20
+          max_prepared_statements = 100
+          ignore_startup_parameters = extra_float_digits
+          client_tls_sslmode = require
+          client_tls_cert_file = /etc/pgbouncer/ci/pooler.pem
+          client_tls_key_file = /etc/pgbouncer/ci/pooler-key.pem
+          client_tls_ca_file = /etc/pgbouncer/ci/ca.pem
+          server_tls_sslmode = verify-full
+          server_tls_ca_file = /etc/pgbouncer/ci/ca.pem
+          EOF
+          # Inside, PgBouncer runs as uid 70: the key and the user list are its alone, the rest world-readable.
+          sudo chown 70:70 "$pooler/pooler-key.pem" "$pooler/userlist.txt"
+          sudo chmod 600 "$pooler/pooler-key.pem" "$pooler/userlist.txt"
+          chmod 644 "$pooler/ca.pem" "$pooler/pooler.pem" "$pooler/pgbouncer.ini"
+          docker build -q -t nodekit-pgbouncer ../testdata/pgbouncer >/dev/null
+          docker run -d --name pgbouncer -p 56433:6432 -v "$pooler:/etc/pgbouncer/ci:ro" nodekit-pgbouncer >/dev/null
+          for _ in $(seq 1 30); do (exec 3<>"/dev/tcp/${address}/56433") 2>/dev/null && break; sleep 1; done
+          (exec 3<>"/dev/tcp/${address}/56433")
+          test "$(docker inspect --format '{{.State.Running}}' pgbouncer)" = true
+          q="sslmode=verify-full&sslrootcert=${tls}/ca.pem"
+          printf '{"admin": "postgres://nodekit:%s@%s:56433/pgbouncer?%s", "pooled": "postgres://nodekit:%s@%s:56433/postgres?%s"}\n' \
+            "$secret" "$address" "$q" "$secret" "$address" "$q" >"$pooler/pgbouncer.json"
+          cp "$tls"/ca.pem "$tls"/ca-key.pem "$RUNNER_TEMP/postgres-tls-pooled/"
+          jq --arg s "${address}:56433" '.server = $s' "$tls/tls.json" >"$RUNNER_TEMP/postgres-tls-pooled/tls.json"
+          echo "NODEKIT_TEST_PGBOUNCER=$pooler/pgbouncer.json" >> "$GITHUB_ENV"
+      - run: go test -race ./...
+      - name: The kit's suite and the TLS cases again, through PgBouncer; then PgBouncer must have served them
+        # scaffold is left out: its generated tenants' database tests run against PostgreSQL directly, not the pooler.
+        run: |
+          pooled="$(jq -r .pooled "$NODEKIT_TEST_PGBOUNCER")"
+          NODEKIT_TEST_POSTGRES="$pooled" NODEKIT_TEST_POSTGRES_TLS="$RUNNER_TEMP/postgres-tls-pooled" \
+            go test -race -count=1 $(go list ./... | grep -v /scaffold)
+          NODEKIT_TEST_PGBOUNCER_XACTS=1000 go test -count=1 -v -run TestPgBouncerIsInThePath ./store/postgres
+      - name: On failure, the PostgreSQL TLS server's and PgBouncer's logs
+        if: failure()
+        run: |
+          for c in postgres-tls pgbouncer; do echo "== $c"; docker logs "$c" 2>&1 | tail -n 100 || true; done
+
+  # The LDAP source against the platform's pinned directory image, run as the platform runs it, with LDAPS.
+  ldap:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Sign-in, groups, a refused write and another CA against the directory image
+        run: scripts/ldap-integration-test.sh
+
+  ui:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @hom3lab/node-kit-ui exec playwright install --with-deps chromium
+      - run: pnpm check
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
+
+  configs:
+    runs-on: ubuntu-24.04
+    outputs:
+      configs: ${{ steps.list.outputs.configs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: list
+        run: echo "configs=$(ls testdata/configs/*.yaml | jq -R -s -c 'split("\n")[:-1]')" >> "$GITHUB_OUTPUT"
+      - name: The generated-UI smoke script refuses a git work tree
+        run: scripts/generated-ui-smoke-test.sh
+
+  # Generates a tenant from each covering configuration and runs that tenant's own CI steps and smoke test.
+  generate:
+    needs: configs
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ${{ fromJSON(needs.configs.outputs.configs) }}
+    # For a tenant on PostgreSQL: its go test's server. Its smoke and UI scripts start their own.
+    services:
+      postgres:
+        image: postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: --locale-provider=icu --icu-locale=tr-TR
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      CONFIG: ${{ matrix.config }}
+      GOTOOLCHAIN: local
+      # Test-only: trust auth, no password, on an ephemeral service reached on loopback, where plaintext is allowed.
+      NODEKIT_TEST_POSTGRES: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Build the codegen image at the tag the tenant runs
+        run: |
+          kit="$(sed -n 's/^kit: *//p' "$CONFIG")"
+          docker build -f codegen/Dockerfile -t "ghcr.io/davcs86/homelab-node-kit/codegen:${kit}" .
+          echo "CODEGEN_IMAGE=ghcr.io/davcs86/homelab-node-kit/codegen:${kit}" >> "$GITHUB_ENV"
+      - name: nodekit new
+        run: go -C go run ./cmd/nodekit new --config "$GITHUB_WORKSPACE/$CONFIG" --kit-path "$GITHUB_WORKSPACE/go" "$RUNNER_TEMP/tenant"
+      - name: buf lint
+        working-directory: ${{ runner.temp }}/tenant
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" "$CODEGEN_IMAGE" lint
+      - name: Generated code is fresh
+        working-directory: ${{ runner.temp }}/tenant
+        run: |
+          git init -q
+          git add --all
+          go tool nodekit gen
+          git add --intent-to-add --all
+          git diff --exit-code
+      - name: gofmt
+        working-directory: ${{ runner.temp }}/tenant
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
+      - name: go vet
+        working-directory: ${{ runner.temp }}/tenant
+        run: go vet ./...
+      - name: staticcheck
+        working-directory: ${{ runner.temp }}/tenant
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - name: go test
+        working-directory: ${{ runner.temp }}/tenant
+        run: go test -race ./...
+      - name: nodekit check
+        working-directory: ${{ runner.temp }}/tenant
+        run: go tool nodekit check
+      - name: Manifest contract test
+        working-directory: ${{ runner.temp }}/tenant
+        run: scripts/edge-manifest-test.sh
+      - name: shellcheck
+        working-directory: ${{ runner.temp }}/tenant
+        run: shellcheck scripts/*.sh
+      - name: Build the image
+        working-directory: ${{ runner.temp }}/tenant
+        # The replace directive points outside the build context, so the kit goes in through vendor/.
+        run: |
+          go mod vendor
+          docker build -f api/Dockerfile --label "org.opencontainers.image.revision=${GITHUB_SHA}" -t tenant-api:ci .
+          rev="$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' tenant-api:ci)"
+          test "$rev" = "$GITHUB_SHA"
+      - name: Smoke test
+        working-directory: ${{ runner.temp }}/tenant
+        run: scripts/smoke.sh tenant-api:ci
+      - id: parts
+        run: echo "ui=$(test -d "$RUNNER_TEMP/tenant/ui" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.parts.outputs.ui == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
+      - name: "UI: build and exercise it against this checkout's kit packages"
+        if: steps.parts.outputs.ui == 'true'
+        # The script refuses a git work tree; this copy's repository only served the freshness check.
+        run: |
+          rm -rf "$RUNNER_TEMP/tenant/.git"
+          corepack enable
+          scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant"
+      - name: "UI: the image builds and runs as uid 10001 on a read-only root"
+        if: steps.parts.outputs.ui == 'true'
+        working-directory: ${{ runner.temp }}/tenant
+        run: |
+          docker build -t tenant-ui:ci ui
+          scripts/ui-smoke.sh tenant-ui:ci
+      - name: "UI: a role set whose administrator role is not named admin passes"
+        if: steps.parts.outputs.ui == 'true'
+        run: scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant" --renamed-admin
+      - name: "UI: a role set whose member role is not named member passes"
+        if: steps.parts.outputs.ui == 'true'
+        run: scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant" --renamed-member
+      - name: "UI: a role set without a member role skips the tests that need one and passes"
+        if: steps.parts.outputs.ui == 'true'
+        run: scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant" --without-member
+      - name: "UI: a role set without user administration or scopes skips those tests and passes"
+        if: steps.parts.outputs.ui == 'true'
+        run: scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant" --legacy-roles

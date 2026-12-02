@@ -1,0 +1,99 @@
+[[if .HasLocal -]]
+import { randomBytes } from 'node:crypto';
+[[end -]]
+import { expect, test, type Page } from '@playwright/test';
+import { adminSkipReason, member, [[if .HasLocal]]personRole, origin, ownAddress, [[else]]memberRoleSkipReason, [[end]]person, signIn } from './env';
+
+// One administrator at a time: the last test needs person to be the only one.
+test.describe.configure({ mode: 'serial' });
+
+const row = (page: Page, username: string) =>
+	page
+		.getByRole('row')
+		.filter({ has: page.getByRole('rowheader', { name: username, exact: true }) });
+[[- if .HasLocal]]
+
+const fresh = {
+	username: `e2e-${randomBytes(4).toString('hex')}`,
+	password: randomBytes(16).toString('hex')
+};
+
+async function editRole(page: Page, username: string, checked: boolean) {
+	await page.getByRole('button', { name: `Edit roles for ${username}`, exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: `Roles for ${username}` });
+	const box = dialog.getByRole('checkbox', { name: personRole, exact: true });
+	await box.click();
+	await (checked ? expect(box).toBeChecked() : expect(box).not.toBeChecked());
+	await page.keyboard.press('Escape');
+	await expect(dialog).toBeHidden();
+}
+
+test('an administrator creates, promotes, disables and enables a user', async ({ page, browser }) => {
+	await signIn(page, person);
+	const skip = await adminSkipReason(page);
+	test.skip(skip !== undefined, skip);
+	await page.goto('/');
+	await page.getByRole('link', { name: 'Users', exact: true }).click();
+	await expect(page).toHaveURL('/admin/users');
+	await expect(row(page, person.username)).toContainText('Active');
+
+	await page.getByRole('button', { name: 'Add user' }).click();
+	const add = page.getByRole('dialog', { name: 'Add user' });
+	await add.getByLabel('Username').fill(fresh.username);
+	await add.getByLabel('Password', { exact: true }).fill(fresh.password);
+	await add.getByLabel('Repeat the password').fill(fresh.password);
+	await add.getByRole('button', { name: 'Create user' }).click();
+	await expect(add).toBeHidden();
+	const user = row(page, fresh.username);
+	await expect(user).toContainText('Active');
+
+	await editRole(page, fresh.username, true);
+	await expect(user.getByText(personRole, { exact: true })).toBeVisible();
+
+	await page.getByRole('button', { name: `Disable ${fresh.username}`, exact: true }).click();
+	await expect(user).toContainText('Disabled');
+	const elsewhere = await browser.newContext({
+		baseURL: origin,
+		extraHTTPHeaders: ownAddress('admin: a disabled user cannot sign in')
+	});
+	const other = await elsewhere.newPage();
+	await other.goto('/login');
+	await other.getByLabel('Username').fill(fresh.username);
+	await other.getByLabel('Password').fill(fresh.password);
+	await other.getByRole('button', { name: 'Sign in', exact: true }).click();
+	await expect(other.getByText('The username or password is not right')).toBeVisible();
+	await elsewhere.close();
+
+	await page.getByRole('button', { name: `Enable ${fresh.username}`, exact: true }).click();
+	await expect(user).toContainText('Active');
+	await editRole(page, fresh.username, false);
+	await expect(user.getByText(personRole, { exact: true })).toHaveCount(0);
+});
+[[- end]]
+
+test('without the permission there is no admin navigation and the pages answer 403', async ({
+	page
+}) => {
+[[- if not .HasLocal]]
+	const reason = memberRoleSkipReason();
+	test.skip(reason !== undefined, reason);
+[[- end]]
+	await signIn(page, member);
+	await expect(page.getByRole('link', { name: 'Access tokens' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Users', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('link', { name: 'Roles', exact: true })).toHaveCount(0);
+	for (const path of ['/admin/users', '/admin/roles']) {
+		expect((await page.goto(path))?.status()).toBe(403);
+	}
+});
+
+test('disabling the last administrator shows the lock-out and changes nothing', async ({ page }) => {
+	await signIn(page, person);
+	const skip = await adminSkipReason(page);
+	test.skip(skip !== undefined, skip);
+	await page.goto('/admin/users');
+	await page.getByRole('button', { name: `Disable ${person.username}`, exact: true }).click();
+	await expect(page.getByRole('alert')).toHaveText(/would leave no one able to manage users/);
+	await page.reload();
+	await expect(row(page, person.username)).toContainText('Active');
+});

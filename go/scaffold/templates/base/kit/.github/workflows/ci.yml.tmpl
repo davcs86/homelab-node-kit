@@ -1,0 +1,153 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CODEGEN_IMAGE: [[.CodegenImage]]
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: buf lint
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" "$CODEGEN_IMAGE" lint
+      - name: buf breaking against the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if ! git ls-tree -r --name-only "origin/$BASE_REF" | grep -q '\.proto$'; then
+            echo "origin/$BASE_REF has no .proto files; nothing to compare."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/base"
+          git archive "origin/$BASE_REF" | tar -x -C "$RUNNER_TEMP/base"
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" -v "$RUNNER_TEMP/base:/base:ro" \
+            "$CODEGEN_IMAGE" breaking --against /base
+      - name: Generated code is fresh
+        run: |
+          go tool nodekit gen
+          git add --intent-to-add --all
+          git diff --exit-code
+
+  api:
+    runs-on: ubuntu-24.04
+[[- if .Postgres]]
+    # The tests' database server; storetest creates and drops one database per test on it.
+    services:
+      postgres:
+        image: [[.PostgresImage]]
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: [[.PostgresInitDBArgs]]
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      # Test-only: trust auth, no password, on an ephemeral service reached on loopback, where plaintext is allowed.
+      NODEKIT_TEST_POSTGRES: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
+[[- end]]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
+      - run: go vet ./...
+      - name: staticcheck
+        # Built with the module's Go: an older toolchain cannot load its packages.
+        env:
+          GOTOOLCHAIN: local
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - run: go test -race ./...
+      - name: Kit-owned files match nodekit.yaml
+        run: go tool nodekit check
+      - name: Manifest contract test
+        run: scripts/edge-manifest-test.sh
+
+[[- if .HasUI]]
+
+  ui:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm check
+      - name: End-to-end tests against the API built from this commit
+        run: pnpm test:e2e
+[[- end]]
+
+  image:
+    needs: [contracts, api[[if .HasUI]], ui[[end]]]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck scripts/*.sh
+      - run: docker build -f api/Dockerfile --label "org.opencontainers.image.revision=${GITHUB_SHA}" -t [[.Name]]-api:ci .
+      - name: The image carries this commit as its revision label
+        run: |
+          rev="$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' [[.Name]]-api:ci)"
+          echo "[[.Name]]-api: ${rev}"
+          test "$rev" = "$GITHUB_SHA"
+      - run: scripts/smoke.sh [[.Name]]-api:ci
+[[- if .HasUI]]
+      - run: docker build --label "org.opencontainers.image.revision=${GITHUB_SHA}" -t [[.Name]]-ui:ci ui
+      - run: scripts/ui-smoke.sh [[.Name]]-ui:ci
+[[- end]]
+      - name: Push by commit and print the digest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ref="[[.ImageRepo]]:${GITHUB_SHA}"
+          docker tag [[.Name]]-api:ci "$ref"
+          docker push "$ref"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")"
+          echo "$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+[[- if .HasUI]]
+          ref="[[.UIImageRepo]]:${GITHUB_SHA}"
+          docker tag [[.Name]]-ui:ci "$ref"
+          docker push "$ref"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")"
+          echo "$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+[[- end]]

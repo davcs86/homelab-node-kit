@@ -1,0 +1,31 @@
+import { defineConfig, type ReporterDescription } from '@playwright/test';
+
+// The list reporter leaves out skip reasons; report-skips prints them.
+const listReporter: ReporterDescription = ['list'];
+const skipsReporter: ReporterDescription = ['./e2e/report-skips.ts'];
+
+// scripts/ui-e2e.sh starts the API and the UI and sets these.
+const baseURL = process.env.E2E_ORIGIN;
+const executablePath = process.env.PW_CHROMIUM;
+
+export default defineConfig({
+	testDir: 'e2e',
+	testIgnore: 'visual/**',
+	workers: 1,
+	retries: 0,
+	reporter: [listReporter, skipsReporter],
+	use: {
+		baseURL,
+		// scripts/ui-e2e.sh starts the UI reading the client address from this header, as the image does.
+		extraHTTPHeaders: { 'x-forwarded-for': '198.51.100.10' },
+		reducedMotion: 'reduce',
+		launchOptions: executablePath ? { executablePath } : {}
+	},
+	projects: [
+		{ name: 'api-up', testIgnore: ['visual/**', 'api-down.spec.ts'[[if .HasLDAP]], 'directory-down.spec.ts'[[end]]] },
+[[- if .HasLDAP]]
+		{ name: 'directory-down', testMatch: 'directory-down.spec.ts' },
+[[- end]]
+		{ name: 'api-down', testMatch: 'api-down.spec.ts' }
+	]
+});

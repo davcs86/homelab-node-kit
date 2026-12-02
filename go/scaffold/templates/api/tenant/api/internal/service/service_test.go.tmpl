@@ -1,0 +1,229 @@
+package service_test
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"[[.KitModule]]/acl"
+	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"
+	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
+	"[[.KitModule]]/identity/local"
+	"[[.KitModule]]/identity/sessionsvc"
+	"[[.KitModule]]/rpc"
+	"[[.KitModule]]/session"
+	kitstore "[[.KitModule]]/store"[[if .Postgres]]
+	"[[.KitModule]]/store/storetest"[[end]]
+
+	aclfiles "[[.ModulePath]]/api/acl"
+	"[[.ModulePath]]/api/internal/service"
+	"[[.ModulePath]]/api/internal/store/migrations"
+	apiv1 "[[.ModulePath]]/gen/[[.Pkg]]/v1"
+	apiv1connect "[[.ModulePath]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
+)
+
+const internalToken = "test-internal-token-0123456789abcdef"
+
+type env struct {
+	db       *kitstore.DB
+	sessions identityv1connect.SessionServiceClient
+	client   apiv1connect.[[.Service]]Client
+	log      *syncBuffer
+}
+
+// syncBuffer collects the service's log lines; the server writes them on its own goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// newEnv serves the service and the kit's session service behind the kit's real chain over a fresh,
+// migrated database.
+func newEnv(t *testing.T) env {
+	t.Helper()
+	ctx := context.Background()
+	roles, err := acl.LoadRoles(aclfiles.FS, "roles.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+[[- if .Postgres]]
+	db := storetest.Open(t, "postgres")
+[[- else]]
+	db, err := kitstore.Open(ctx, kitstore.Config{Driver: "sqlite", DataDir: t.TempDir(), Name: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+[[- end]]
+	if err := migrations.Run(ctx, db, roles); err != nil {
+		t.Fatal(err)
+	}
+	internal, err := rpc.InternalTokenAuthenticator(internalToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := session.NewManager(db, internal, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discard := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	signIn, err := sessionsvc.New(db, local.NewSource(db), sessions, roles, sessionsvc.AuthModeLocal, discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	methods := maps.Clone(apiv1.Methods)
+	maps.Copy(methods, identityv1.Methods)
+	chain := rpc.NewHandler(methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles), rpc.WithLogger(discard))
+	logs := &syncBuffer{}
+	mux := http.NewServeMux()
+	mux.Handle(apiv1connect.New[[.Service]]Handler(service.New(db, slog.New(slog.NewJSONHandler(logs, nil))), chain))
+	mux.Handle(identityv1connect.NewSessionServiceHandler(signIn, chain))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return env{
+		db:       db,
+		sessions: identityv1connect.NewSessionServiceClient(srv.Client(), srv.URL),
+		client:   apiv1connect.New[[.Service]]Client(srv.Client(), srv.URL),
+		log:      logs,
+	}
+}
+
+// signIn creates a user holding roles, signs them in as the UI server does, and returns their session token.
+func (e env) signIn(t *testing.T, username string, roles ...string) (userID, token string) {
+	t.Helper()
+	ctx := context.Background()
+	const password = "a test password, long enough"
+	id, err := local.Create(ctx, e.db, username, password, roles...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := connect.NewRequest(&identityv1.SignInRequest{Username: username, Password: password, ClientAddress: "192.0.2.1"})
+	req.Header().Set("Authorization", "Bearer "+internalToken)
+	res, err := e.sessions.SignIn(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, res.Msg.GetSessionToken()
+}
+
+func as[T any](token string, msg *T) *connect.Request[T] {
+	req := connect.NewRequest(msg)
+	req.Header().Set("Authorization", "Bearer "+internalToken)
+	req.Header().Set(rpc.SessionHeader, token)
+	return req
+}
+
+func TestGetStatusIsPublic(t *testing.T) {
+	res, err := newEnv(t).client.GetStatus(context.Background(), connect.NewRequest(&apiv1.GetStatusRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Msg.GetOk() {
+		t.Fatal("status is not ok")
+	}
+}
+
+func TestAdminCreatesAndListsItems(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signIn(t, "tester", "admin")
+	ctx := context.Background()
+	created, err := e.client.CreateItem(ctx, as(token, &apiv1.CreateItemRequest{Title: "first"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.client.ListItems(ctx, as(token, &apiv1.ListItemsRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Msg.GetItems()) != 1 || res.Msg.GetItems()[0].GetId() != created.Msg.GetItem().GetId() {
+		t.Fatalf("items %v, want the one created", res.Msg.GetItems())
+	}
+}
+
+func TestEmptyTitleIsInvalid(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signIn(t, "tester", "admin")
+	_, err := e.client.CreateItem(context.Background(), as(token, &apiv1.CreateItemRequest{}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("err %v, want invalid_argument", err)
+	}
+}
+
+func TestStoreFailureIsLoggedNotLeaked(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signIn(t, "tester", "admin")
+	if _, err := e.db.Writer().Exec(`DROP TABLE items`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.client.CreateItem(context.Background(), as(token, &apiv1.CreateItemRequest{Title: "a private title"}))
+	if connect.CodeOf(err) != connect.CodeInternal {
+		t.Fatalf("err %v, want internal", err)
+	}
+	if strings.Contains(err.Error(), "items") {
+		t.Fatalf("the client sees the store error: %v", err)
+	}
+	logged := e.log.String()
+	if !strings.Contains(logged, [[if .Postgres]]`relation \"items\" does not exist`[[else]]"no such table"[[end]]) {
+		t.Fatalf("the store error is not logged; log:\n%s", logged)
+	}
+	if strings.Contains(logged, "a private title") {
+		t.Fatalf("the log carries request content:\n%s", logged)
+	}
+}
+
+func TestUserWithoutRoleIsDenied(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signIn(t, "tester")
+	_, err := e.client.CreateItem(context.Background(), as(token, &apiv1.CreateItemRequest{Title: "first"}))
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("err %v, want permission_denied", err)
+	}
+}
+[[- if .ACL.ResourceGrants]]
+
+func TestGrantShowsThatItemOnly(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	_, admin := e.signIn(t, "tester", "admin")
+	var ids []string
+	for _, title := range []string{"first", "second"} {
+		res, err := e.client.CreateItem(ctx, as(admin, &apiv1.CreateItemRequest{Title: title}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, res.Msg.GetItem().GetId())
+	}
+	viewer, token := e.signIn(t, "viewer")
+	if err := acl.Grant(ctx, e.db, viewer, "item", ids[0], "admin"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.client.ListItems(ctx, as(token, &apiv1.ListItemsRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Msg.GetItems()) != 1 || res.Msg.GetItems()[0].GetId() != ids[0] {
+		t.Fatalf("items %v, want only %s", res.Msg.GetItems(), ids[0])
+	}
+}
+[[- end]]

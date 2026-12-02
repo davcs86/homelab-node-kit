@@ -1,0 +1,128 @@
+syntax = "proto3";
+
+package nodekit.identity.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+import "nodekit/auth/v1/options.proto";
+
+option go_package = "github.com/davcs86/homelab-node-kit/go/gen/nodekit/identity/v1;identityv1";
+
+// Signing in and out, served by every tenant's API.
+service SessionService {
+  // Only the tenant's UI server calls it, passing the browser's address.
+  rpc SignIn(SignInRequest) returns (SignInResponse) {
+    option (nodekit.auth.v1.access) = {service: true};
+  }
+
+  // Revokes the session; an unknown token is not an error.
+  rpc SignOut(SignOutRequest) returns (SignOutResponse) {
+    option (nodekit.auth.v1.access) = {service: true};
+  }
+
+  // Only the tenant's UI server calls it, once it has verified the provider's ID token. Without link_session_token
+  // it signs the person in; with it, it links that session's user to the identity and replaces the session.
+  rpc CreateOIDCSession(CreateOIDCSessionRequest) returns (CreateOIDCSessionResponse) {
+    option (nodekit.auth.v1.access) = {service: true};
+  }
+
+  rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse) {
+    option (nodekit.auth.v1.access) = {authenticated: true};
+  }
+
+  // Revokes the user's other sessions and every access token; the calling session stays valid.
+  rpc ChangePassword(ChangePasswordRequest) returns (ChangePasswordResponse) {
+    option (nodekit.auth.v1.access) = {authenticated: true};
+  }
+}
+
+message User {
+  string id = 1;
+  string username = 2;
+  repeated string roles = 3;
+  repeated string permissions = 4;
+}
+
+message SignInRequest {
+  string username = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_len = 64
+  ];
+  string password = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // The browser's address: sign-in failures are limited per address and per username.
+  string client_address = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+}
+
+message SignInResponse {
+  // Returned once; only its hash is stored.
+  string session_token = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  User user = 3;
+}
+
+message SignOutRequest {
+  string session_token = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+message SignOutResponse {}
+
+message CreateOIDCSessionRequest {
+  // The ID token's iss; it must be the issuer the API is configured with.
+  string issuer = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_bytes = 512
+  ];
+  string subject = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_bytes = 255
+  ];
+  // preferred_username; empty when the provider sent none.
+  string username = 3 [(buf.validate.field).string.max_bytes = 255];
+  // Every group the provider lists; only <tenant>-<role> ones count.
+  repeated string groups = 4 [(buf.validate.field).repeated = {
+    max_items: 256
+    items: {
+      string: {
+        min_len: 1
+        max_bytes: 255
+      }
+    }
+  }];
+  // The browser's current session, when the person is linking their account; it is replaced.
+  string link_session_token = 5 [(buf.validate.field).string.max_bytes = 128];
+}
+
+message CreateOIDCSessionResponse {
+  // Returned once; only its hash is stored.
+  string session_token = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  User user = 3;
+}
+
+message WhoAmIRequest {}
+
+message WhoAmIResponse {
+  User user = 1;
+}
+
+message ChangePasswordRequest {
+  string current_password = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  string new_password = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+message ChangePasswordResponse {}

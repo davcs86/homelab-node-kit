@@ -1,0 +1,32 @@
+import { randomBytes } from 'node:crypto';
+import { expect, test } from '@playwright/test';
+import { person, signIn, tokenSkipReason } from './env';
+
+test('a person creates an access token, sees it once, and revokes it', async ({ page }) => {
+	const name = `e2e-${randomBytes(4).toString('hex')}`;
+	await signIn(page, person);
+	await page.getByRole('link', { name: 'Access tokens' }).click();
+	await expect(page).toHaveURL('/account/tokens');
+	const skip = await tokenSkipReason(page);
+	test.skip(skip !== undefined, skip);
+	const scopes = page.getByRole('group', { name: 'Scopes' }).getByRole('checkbox');
+	await page.getByLabel('Name').fill(name);
+	await scopes.first().check();
+	await page.getByRole('button', { name: 'Create token' }).click();
+
+	const shown = page.getByLabel('New token');
+	await expect(shown).toHaveValue(/^[A-Za-z0-9_-]{43}$/);
+	const token = await shown.inputValue();
+	expect(JSON.stringify(await page.context().storageState())).not.toContain(token);
+	await expect(page.getByRole('rowheader', { name, exact: true })).toBeVisible();
+
+	await page.reload();
+	await expect(page.getByLabel('New token')).toHaveCount(0);
+	expect(await page.content()).not.toContain(token);
+
+	await page.getByRole('button', { name: `Revoke ${name}`, exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: `Revoke ${name}?` });
+	await dialog.getByRole('button', { name: 'Revoke', exact: true }).click();
+	await expect(dialog).toBeHidden();
+	await expect(page.getByRole('rowheader', { name, exact: true })).toHaveCount(0);
+});

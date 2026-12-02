@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Test-only: a throwaway directory from the platform's pinned image, LDAPS on a certificate from a CA made here.
+# Needs bash, openssl and Docker; `directory.sh --help` says how to use it.
+# shellcheck disable=SC2016 # GraphQL variables are written $name: single quotes keep them from the shell
+set -euo pipefail
+
+HELP='usage:
+  directory.sh start <dir> <tenant> [<docker run option> ...]  writes <dir>/directory.env (LDAP_*, DIRECTORY_CONTAINER)
+  directory.sh person <dir> <uid> [<group> ...]                prints the new password of the person it adds
+  directory.sh stop <dir>
+Without options the LDAPS port is published on 127.0.0.1; options (ports to publish, a network) replace that, and a
+container sharing the directory'"'"'s network reaches it as ldaps://localhost:6360.'
+case "${1:-}" in -h | --help) echo "$HELP"; exit 0 ;; esac
+
+IMAGE="[[.LDAPImage]]"
+BASE_DN="dc=example,dc=test"
+
+die() { echo "directory.sh: $*" >&2; exit 1; }
+random() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+# Names go into JSON and DNs unescaped, so only these characters are allowed.
+name() { case "$1" in "" | *[!a-z0-9_-]*) die "name ${1@Q} must be [a-z0-9_-]+" ;; esac; }
+
+CMD="${1:-}"
+DIR="${2:?usage: directory.sh start|person|stop <dir> ...}"
+
+# call POSTs stdin to the directory's HTTP API from inside its container; its port is never published. The token goes
+# in by environment, never on a command line.
+call() {
+  local token=""
+  [ ! -f "$DIR/token" ] || token="$(cat "$DIR/token")"
+  LLDAP_TOKEN=$token docker exec -i -e LLDAP_TOKEN "$CONTAINER" sh -c \
+    'curl -fsS -H "Content-Type: application/json" ${LLDAP_TOKEN:+-H "Authorization: Bearer $LLDAP_TOKEN"} --data-binary @- "$1"' \
+    _ "http://127.0.0.1:17170$1"
+}
+
+gql() {
+  local out
+  out="$(printf '{"query":"%s","variables":%s}' "$1" "$2" | call /api/graphql)" || die "graphql: request failed"
+  if grep -q '"errors"' <<<"$out"; then die "graphql: $out"; fi
+  printf '%s' "$out"
+}
+
+group_id() {
+  gql '{groups{id displayName}}' '{}' | grep -o "\"id\":[0-9]*,\"displayName\":\"$1\"" | sed 's/"id":\([0-9]*\),.*/\1/' || true
+}
+
+ensure_group() {
+  local id
+  id="$(group_id "$1")"
+  if [ -z "$id" ]; then
+    id="$(gql 'mutation($n: String!){createGroup(name: $n){id}}' "{\"n\":\"$1\"}" | sed 's/.*"id":\([0-9]*\).*/\1/')"
+  fi
+  printf '%s' "$id"
+}
+
+# new_person creates uid in groups with a new password and prints it.
+new_person() {
+  local uid="$1" password group
+  shift
+  name "$uid"
+  local domain
+  domain="$(random 4).invalid"
+  gql 'mutation($u: CreateUserInput!){createUser(user: $u){id}}' "{\"u\":{\"id\":\"$uid\",\"email\":\"$uid@$domain\"}}" >/dev/null
+  password="$(random 18)"
+  # The password and the token go in by environment, never on a docker command line.
+  LLDAP_USER_PASSWORD=$password LLDAP_TOKEN=$(cat "$DIR/token") docker exec -e LLDAP_USER_PASSWORD -e LLDAP_TOKEN \
+    "$CONTAINER" sh -c '/app/lldap_set_password --base-url http://127.0.0.1:17170 --token="$LLDAP_TOKEN" --username "$1"' \
+    _ "$uid" >/dev/null || die "could not set the password of $uid"
+  for group in "$@"; do
+    name "$group"
+    gql 'mutation($u: String!, $g: Int!){addUserToGroup(userId: $u, groupId: $g){ok}}' \
+      "{\"u\":\"$uid\",\"g\":$(ensure_group "$group")}" >/dev/null
+  done
+  printf '%s\n' "$password"
+}
+
+start() {
+  local tenant="$1" publish=(-p 127.0.0.1::6360) port url admin
+  shift
+  name "$tenant"
+  mkdir -p "$DIR"
+  chmod 700 "$DIR"
+  (
+    cd "$DIR"
+    openssl ecparam -name prime256v1 -genkey -noout -out ca-key.pem
+    openssl req -x509 -new -key ca-key.pem -subj /CN=directory-test-ca -days 1 -out ca.pem 2>/dev/null
+    openssl ecparam -name prime256v1 -genkey -noout -out key.pem
+    openssl req -new -key key.pem -subj /CN=localhost -out server.csr 2>/dev/null
+    printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' >server.ext
+    openssl x509 -req -in server.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 1 -extfile server.ext \
+      -out cert.pem 2>/dev/null
+    # The directory runs as uid 10001 and reads these through read-only mounts.
+    chmod 644 cert.pem key.pem ca.pem
+  )
+  admin="$(random 18)"
+  # The directory's administrator, named and keyed for this run only.
+  echo "a$(random 6)" >"$DIR/admin"
+  printf '%s\n' "LLDAP_JWT_SECRET=$(random 24)" "LLDAP_KEY_SEED=$(random 24)" "LLDAP_LDAP_USER_PASS=$admin" \
+    "LLDAP_LDAP_USER_DN=$(cat "$DIR/admin")" \
+    "LLDAP_LDAP_BASE_DN=$BASE_DN" LLDAP_LDAPS_OPTIONS__ENABLED=true LLDAP_LDAPS_OPTIONS__PORT=6360 \
+    LLDAP_LDAPS_OPTIONS__CERT_FILE=/certs/cert.pem LLDAP_LDAPS_OPTIONS__KEY_FILE=/certs/key.pem >"$DIR/lldap.env"
+  chmod 600 "$DIR/lldap.env"
+  [ "$#" -eq 0 ] || publish=("$@")
+  CONTAINER="directory-$(random 6)"
+  echo "$CONTAINER" >"$DIR/container"
+  docker run -d --name "$CONTAINER" --user 10001:10001 --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --memory 128m --tmpfs /data:rw,uid=10001,gid=10001,mode=0700 --env-file "$DIR/lldap.env" \
+    -v "$DIR/cert.pem:/certs/cert.pem:ro" -v "$DIR/key.pem:/certs/key.pem:ro" "${publish[@]}" "$IMAGE" >/dev/null
+  for _ in $(seq 1 60); do
+    if docker exec "$CONTAINER" curl -fsS http://127.0.0.1:17170/health >/dev/null 2>&1; then break; fi
+    sleep 1
+  done
+  docker exec "$CONTAINER" curl -fsS http://127.0.0.1:17170/health >/dev/null 2>&1 || die "not ready within 60 s"
+  printf '{"username":"%s","password":"%s"}' "$(cat "$DIR/admin")" "$admin" | call /auth/simple/login |
+    sed -n 's/.*"token":"\([^"]*\)".*/\1/p' >"$DIR/token"
+  chmod 600 "$DIR/token"
+  [ -s "$DIR/token" ] || die "the administrator could not sign in"
+  ensure_group "$tenant" >/dev/null
+  # The tenant's service account: it may read every person and group, and change nothing.
+  local bind
+  bind="$(new_person "svc-$tenant" lldap_strict_readonly)"
+  if [ "$#" -eq 0 ]; then
+    port="$(docker port "$CONTAINER" 6360/tcp | head -n 1)"
+    url="ldaps://localhost:${port##*:}"
+  else
+    url="ldaps://localhost:6360"
+  fi
+  printf '%s\n' "DIRECTORY_CONTAINER=$CONTAINER" "LDAP_URL=$url" "LDAP_BASE_DN=$BASE_DN" \
+    "LDAP_BIND_DN=uid=svc-$tenant,ou=people,$BASE_DN" "LDAP_BIND_PASSWORD=$bind" "LDAP_CA_FILE=$DIR/ca.pem" >"$DIR/directory.env"
+  chmod 600 "$DIR/directory.env"
+}
+
+case "$CMD" in
+  start) start "${3:?usage: directory.sh start <dir> <tenant> [<docker run option> ...]}" "${@:4}" ;;
+  person)
+    CONTAINER="$(cat "$DIR/container")"
+    new_person "${3:?usage: directory.sh person <dir> <uid> [<group> ...]}" "${@:4}"
+    ;;
+  stop) [ ! -f "$DIR/container" ] || docker rm -f "$(cat "$DIR/container")" >/dev/null 2>&1 || true ;;
+  *) die "usage: directory.sh start|person|stop <dir> ..." ;;
+esac

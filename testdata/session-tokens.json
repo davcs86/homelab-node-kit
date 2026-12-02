@@ -1,0 +1,55 @@
+{
+  "description": "Session tokens: 32 random bytes, base64url without padding, 43 characters. Read by go/session and @hom3lab/node-kit-server tests.",
+  "valid": [
+    "FlACRwdr6arkogCX5zWQdlkzi8raBNH9MiE5tfpOACA",
+    "c_k3rq-KfqELEh0sZfkm1Uu9_Z14Q1WNnO8kWoFNCCo",
+    "XUAJNje0v9xb7xS8djO94CVdiVRNxcOkjwPvaZShZTo",
+    "-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_8"
+  ],
+  "invalid": [
+    {
+      "case": "empty",
+      "token": ""
+    },
+    {
+      "case": "42 characters",
+      "token": "FlACRwdr6arkogCX5zWQdlkzi8raBNH9MiE5tfpOAC"
+    },
+    {
+      "case": "44 characters",
+      "token": "FlACRwdr6arkogCX5zWQdlkzi8raBNH9MiE5tfpOACAA"
+    },
+    {
+      "case": "padded",
+      "token": "FlACRwdr6arkogCX5zWQdlkzi8raBNH9MiE5tfpOACA="
+    },
+    {
+      "case": "standard base64 alphabet",
+      "token": "+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/8"
+    },
+    {
+      "case": "inner space",
+      "token": "FlACRwdr6arkogCX5zWQ lkzi8raBNH9MiE5tfpOACA"
+    },
+    {
+      "case": "trailing newline",
+      "token": "FlACRwdr6arkogCX5zWQdlkzi8raBNH9MiE5tfpOACA\n"
+    },
+    {
+      "case": "leading newline",
+      "token": "\nFlACRwdr6arkogCX5zWQdlkzi8raBNH9MiE5tfpOACA"
+    },
+    {
+      "case": "header injection",
+      "token": "FlACRwdr6arkogCX5zWQdlkzi8raBNH9MiE5tfpOA\r\nX"
+    },
+    {
+      "case": "non-ASCII",
+      "token": "FlACRwdr6arkogCX5zWQdlkzi8raBNH9MiE5tfpOACé"
+    },
+    {
+      "case": "dot",
+      "token": "FlACRwdr6arkogCX5zWQdlkzi8raBNH9MiE5tfpOAC."
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+version: v2
+inputs:
+  - directory: proto
+    exclude_paths:
+      - proto/nodekit
+plugins:
+  - local: protoc-gen-go
+    out: .
+    opt: module=[[.ModulePath]]
+  - local: protoc-gen-connect-go
+    out: .
+    opt: module=[[.ModulePath]]
+  - local: protoc-gen-nodekit
+    out: .
+    opt: module=[[.ModulePath]]
+[[- if .HasUI]]
+  - local: protoc-gen-es
+    out: ui/src/lib/gen
+    opt: [target=ts, import_extension=js]
+    include_imports: true
+[[- end]]

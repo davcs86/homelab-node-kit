@@ -1,0 +1,35 @@
+<script lang="ts">
+	import { page } from '$app/state';
+	import { AppShell, buttonVariants } from '@hom3lab/node-kit-ui';
+	import { appName } from '../../lib/app.js';
+	import { nav } from '../../lib/nav.js';
+
+	let { data, children } = $props();
+	let signOutForm = $state<HTMLFormElement>();
+
+	const entries = $derived([
+		{ href: '/account', label: 'Account' },
+		{ href: '/account/tokens', label: 'Access tokens' },
+		...(data.canReadUsers
+			? [
+					{ href: '/admin/users', label: 'Users' },
+					{ href: '/admin/roles', label: 'Roles' }
+				]
+			: []),
+		...nav
+	]);
+</script>
+
+<form method="POST" action="/logout" bind:this={signOutForm} hidden></form>
+<AppShell {appName} user={data.user} onSignOut={() => signOutForm?.requestSubmit()}>
+	{#snippet nav()}
+		{#each entries as entry (entry.href)}
+			<a
+				href={entry.href}
+				class={buttonVariants({ variant: 'ghost' })}
+				aria-current={page.url.pathname === entry.href ? 'page' : undefined}>{entry.label}</a
+			>
+		{/each}
+	{/snippet}
+	{@render children()}
+</AppShell>

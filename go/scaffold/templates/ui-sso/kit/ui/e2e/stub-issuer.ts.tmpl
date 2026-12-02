@@ -1,0 +1,141 @@
+// A stand-in for the platform's OpenID provider, for scripts/ui-e2e.sh only: plain http on loopback, keys made at start.
+// Run with node; it signs in whoever POST /e2e/next named last, as the provider would after its own sign-in page.
+import { createHash, generateKeyPairSync, randomBytes, sign, timingSafeEqual } from 'node:crypto';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+
+type Person = { subject: string; username: string; groups: string[] | null };
+type Grant = { redirectUri: string; challenge: string; nonce: string; person: Person; authTime: number };
+
+function required(name: string): string {
+	const value = process.env[name];
+	if (!value) throw new Error(`${name} is not set; run the tests through scripts/ui-e2e.sh`);
+	return value;
+}
+
+const issuer = required('E2E_OIDC_ISSUER');
+const clientId = required('E2E_OIDC_CLIENT_ID');
+const clientSecret = required('E2E_OIDC_CLIENT_SECRET');
+const port = Number(new URL(issuer).port);
+const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const kid = randomBytes(8).toString('hex');
+const grants = new Map<string, Grant>();
+let next: Person | undefined;
+let lastAuthorize: Record<string, string> = {};
+
+const b64u = (v: string | Buffer) => Buffer.from(v).toString('base64url');
+const nowS = () => Math.floor(Date.now() / 1000);
+const same = (a: string, b: string) =>
+	a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+function json(res: ServerResponse, status: number, body: unknown) {
+	res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+	res.end(JSON.stringify(body));
+}
+
+async function body(req: IncomingMessage): Promise<string> {
+	const chunks: Buffer[] = [];
+	for await (const chunk of req) chunks.push(chunk as Buffer);
+	return Buffer.concat(chunks).toString('utf8');
+}
+
+function idToken(g: Grant): string {
+	const header = b64u(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid }));
+	const claims = b64u(
+		JSON.stringify({
+			iss: issuer,
+			aud: clientId,
+			sub: g.person.subject,
+			iat: nowS(),
+			exp: nowS() + 300,
+			auth_time: g.authTime,
+			nonce: g.nonce,
+			preferred_username: g.person.username,
+			groups: g.person.groups
+		})
+	);
+	const signature = sign('RSA-SHA256', Buffer.from(`${header}.${claims}`), keys.privateKey);
+	return `${header}.${claims}.${b64u(signature)}`;
+}
+
+function authorize(url: URL, res: ServerResponse) {
+	const q = Object.fromEntries(url.searchParams);
+	lastAuthorize = q;
+	if (
+		q.client_id !== clientId ||
+		q.response_type !== 'code' ||
+		q.code_challenge_method !== 'S256' ||
+		!q.redirect_uri ||
+		!q.state ||
+		!q.nonce ||
+		!q.code_challenge ||
+		!next
+	) {
+		return json(res, 400, { error: 'invalid_request' });
+	}
+	const code = randomBytes(24).toString('base64url');
+	grants.set(code, {
+		redirectUri: q.redirect_uri,
+		challenge: q.code_challenge,
+		nonce: q.nonce,
+		person: next,
+		authTime: nowS()
+	});
+	const back = new URL(q.redirect_uri);
+	back.searchParams.set('code', code);
+	back.searchParams.set('state', q.state);
+	back.searchParams.set('iss', issuer);
+	res.writeHead(302, { location: back.href });
+	res.end();
+}
+
+async function token(req: IncomingMessage, res: ServerResponse) {
+	const expected = `Basic ${Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`).toString('base64')}`;
+	if (!same(req.headers.authorization ?? '', expected)) return json(res, 401, { error: 'invalid_client' });
+	const form = new URLSearchParams(await body(req));
+	const code = form.get('code') ?? '';
+	const g = grants.get(code);
+	grants.delete(code);
+	const verifier = form.get('code_verifier') ?? '';
+	if (
+		!g ||
+		form.get('grant_type') !== 'authorization_code' ||
+		form.get('redirect_uri') !== g.redirectUri ||
+		b64u(createHash('sha256').update(verifier).digest()) !== g.challenge
+	) {
+		return json(res, 400, { error: 'invalid_grant' });
+	}
+	json(res, 200, {
+		access_token: randomBytes(24).toString('base64url'),
+		token_type: 'Bearer',
+		expires_in: 300,
+		id_token: idToken(g)
+	});
+}
+
+createServer((req, res) => {
+	const url = new URL(req.url ?? '/', issuer);
+	const route = `${req.method} ${url.pathname}`;
+	if (route === 'GET /.well-known/openid-configuration') {
+		return json(res, 200, {
+			issuer,
+			authorization_endpoint: `${issuer}/authorize`,
+			token_endpoint: `${issuer}/token`,
+			jwks_uri: `${issuer}/jwks`
+		});
+	}
+	if (route === 'GET /jwks') {
+		const jwk = keys.publicKey.export({ format: 'jwk' });
+		return json(res, 200, { keys: [{ ...jwk, kid, alg: 'RS256', use: 'sig' }] });
+	}
+	if (route === 'GET /authorize') return authorize(url, res);
+	if (route === 'POST /token') return void token(req, res);
+	if (route === 'POST /e2e/next') {
+		return void body(req).then((b) => {
+			next = JSON.parse(b) as Person;
+			json(res, 200, {});
+		});
+	}
+	if (route === 'GET /e2e/last-authorize') return json(res, 200, lastAuthorize);
+	if (route === 'GET /healthz') return json(res, 200, {});
+	json(res, 404, { error: 'not_found' });
+}).listen(port, '127.0.0.1');

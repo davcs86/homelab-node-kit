@@ -1,0 +1,24 @@
+import type { Reporter, TestCase, TestResult } from '@playwright/test/reporter';
+
+/** Prints each skipped test with its reason, which the list reporter leaves out, as `SKIPPED <file> › <title> -- <reason>`. */
+export default class ReportSkips implements Reporter {
+	private lines: string[] = [];
+
+	onTestEnd(test: TestCase, result: TestResult) {
+		if (result.status !== 'skipped') return;
+		const reasons = [...test.annotations, ...result.annotations]
+			.filter((a) => a.type === 'skip' && a.description)
+			.map((a) => a.description);
+		const file = test.location.file.split(/[\\/]/).pop();
+		const title = [file, ...test.titlePath().slice(3).filter(Boolean)].join(' › ');
+		this.lines.push(`SKIPPED ${title} -- ${[...new Set(reasons)].join('; ') || 'no reason given'}`);
+	}
+
+	onEnd() {
+		for (const line of this.lines) console.log(line);
+	}
+
+	printsToStdio() {
+		return false;
+	}
+}

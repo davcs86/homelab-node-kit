@@ -1,0 +1,85 @@
+/* Tenants override these custom properties, never component classes. */
+:root {
+	color-scheme: light;
+	--background: oklch(1 0 0);
+	--foreground: oklch(0.145 0 0);
+	--card: oklch(1 0 0);
+	--card-foreground: oklch(0.145 0 0);
+	--popover: oklch(1 0 0);
+	--popover-foreground: oklch(0.145 0 0);
+	--primary: oklch(0.205 0 0);
+	--primary-foreground: oklch(0.985 0 0);
+	--secondary: oklch(0.97 0 0);
+	--secondary-foreground: oklch(0.205 0 0);
+	--muted: oklch(0.97 0 0);
+	--muted-foreground: oklch(0.52 0 0);
+	--accent: oklch(0.97 0 0);
+	--accent-foreground: oklch(0.205 0 0);
+	--destructive: oklch(0.53 0.2 27);
+	--destructive-foreground: oklch(0.985 0 0);
+	--border: oklch(0.922 0 0);
+	--input: oklch(0.65 0 0);
+	--ring: oklch(0.45 0 0);
+	--overlay: oklch(0 0 0 / 50%);
+
+	--radius: 0.625rem;
+	--space-unit: 0.25rem;
+	--control-height: 2.75rem;
+
+	--font-body: 'Geist Variable', 'Geist', ui-sans-serif, system-ui, sans-serif;
+	--font-code: 'Geist Mono Variable', 'Geist Mono', ui-monospace, monospace;
+	--font-size-body: 1rem;
+	--line-height-body: 1.5;
+	--heading-weight: 600;
+}
+
+/* Keep the two dark blocks identical; the media block serves "auto" and a missing attribute. */
+:root[data-theme='dark'] {
+	color-scheme: dark;
+	--background: oklch(0.145 0 0);
+	--foreground: oklch(0.985 0 0);
+	--card: oklch(0.205 0 0);
+	--card-foreground: oklch(0.985 0 0);
+	--popover: oklch(0.205 0 0);
+	--popover-foreground: oklch(0.985 0 0);
+	--primary: oklch(0.922 0 0);
+	--primary-foreground: oklch(0.205 0 0);
+	--secondary: oklch(0.269 0 0);
+	--secondary-foreground: oklch(0.985 0 0);
+	--muted: oklch(0.269 0 0);
+	--muted-foreground: oklch(0.708 0 0);
+	--accent: oklch(0.269 0 0);
+	--accent-foreground: oklch(0.985 0 0);
+	--destructive: oklch(0.704 0.191 22.216);
+	--destructive-foreground: oklch(0.145 0 0);
+	--border: oklch(0.3 0 0);
+	--input: oklch(0.5 0 0);
+	--ring: oklch(0.708 0 0);
+	--overlay: oklch(0 0 0 / 70%);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme='light']) {
+		color-scheme: dark;
+		--background: oklch(0.145 0 0);
+		--foreground: oklch(0.985 0 0);
+		--card: oklch(0.205 0 0);
+		--card-foreground: oklch(0.985 0 0);
+		--popover: oklch(0.205 0 0);
+		--popover-foreground: oklch(0.985 0 0);
+		--primary: oklch(0.922 0 0);
+		--primary-foreground: oklch(0.205 0 0);
+		--secondary: oklch(0.269 0 0);
+		--secondary-foreground: oklch(0.985 0 0);
+		--muted: oklch(0.269 0 0);
+		--muted-foreground: oklch(0.708 0 0);
+		--accent: oklch(0.269 0 0);
+		--accent-foreground: oklch(0.985 0 0);
+		--destructive: oklch(0.704 0.191 22.216);
+		--destructive-foreground: oklch(0.145 0 0);
+		--border: oklch(0.3 0 0);
+		--input: oklch(0.5 0 0);
+		--ring: oklch(0.708 0 0);
+		--overlay: oklch(0 0 0 / 70%);
+	}
+}

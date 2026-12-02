@@ -1,0 +1,23 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test } from '@playwright/test';
+import { [[if .HasLocal]]directoryPerson as who[[else]]person as who[[end]], ownAddress, sessionCookie, signIn } from './env';
+
+test('a person in the directory signs in with the password they have there', async ({ page }) => {
+	await signIn(page, who);
+	await expect(page.getByText(`Signed in as ${who.username}`)).toBeVisible();
+});
+
+test.describe(() => {
+	test.use({ extraHTTPHeaders: ownAddress('ldap: wrong password') });
+
+	test('a wrong directory password gets the wrong-password answer, and the page passes axe', async ({ page }) => {
+		await page.goto('/login');
+		await page.getByLabel('Username').fill(who.username);
+		await page.getByLabel('Password').fill(`${who.password}-wrong`);
+		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+		await expect(page.getByText('The username or password is not right')).toBeVisible();
+		await expect(page).toHaveURL('/login');
+		expect((await page.context().cookies()).map((c) => c.name)).not.toContain(sessionCookie);
+		expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+	});
+});

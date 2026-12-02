@@ -1,0 +1,239 @@
+syntax = "proto3";
+
+package nodekit.identity.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "nodekit/auth/v1/options.proto";
+
+option go_package = "github.com/davcs86/homelab-node-kit/go/gen/nodekit/identity/v1;identityv1";
+
+// User administration, served by every tenant's API. Only a signed-in session may call a mutation.
+service AdminService {
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse) {
+    option (nodekit.auth.v1.access) = {
+      permission: "nodekit_users:read"
+      resource_type: "nodekit_user"
+    };
+  }
+
+  // Local users only: refused with FailedPrecondition when password sign-in is off.
+  rpc CreateUser(CreateUserRequest) returns (CreateUserResponse) {
+    option (nodekit.auth.v1.access) = {permission: "nodekit_users:manage"};
+  }
+
+  // Disabling revokes the user's sessions and access tokens. Refused with AdminRefusal.REASON_LAST_MANAGER
+  // when no other enabled user would hold nodekit_users:manage.
+  rpc SetUserDisabled(SetUserDisabledRequest) returns (SetUserDisabledResponse) {
+    option (nodekit.auth.v1.access) = {permission: "nodekit_users:manage"};
+  }
+
+  // Local users only: another source is refused with FailedPrecondition. Revokes the user's sessions and access tokens.
+  rpc ResetPassword(ResetPasswordRequest) returns (ResetPasswordResponse) {
+    option (nodekit.auth.v1.access) = {permission: "nodekit_users:manage"};
+  }
+
+  // Not limited to the roles or permissions the caller holds: nodekit_users:manage is the only gate.
+  rpc AssignRole(AssignRoleRequest) returns (AssignRoleResponse) {
+    option (nodekit.auth.v1.access) = {permission: "nodekit_users:manage"};
+  }
+
+  // Refused with AdminRefusal.REASON_LAST_MANAGER when no other enabled user would hold nodekit_users:manage.
+  rpc RevokeRole(RevokeRoleRequest) returns (RevokeRoleResponse) {
+    option (nodekit.auth.v1.access) = {permission: "nodekit_users:manage"};
+  }
+
+  // The roles in roles.yaml; read-only.
+  rpc ListRoles(ListRolesRequest) returns (ListRolesResponse) {
+    option (nodekit.auth.v1.access) = {permission: "nodekit_users:read"};
+  }
+}
+
+// Attached as a detail to a FailedPrecondition error the UI shows as its own message.
+message AdminRefusal {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // No enabled user would be left holding nodekit_users:manage.
+    REASON_LAST_MANAGER = 1;
+  }
+  Reason reason = 1;
+}
+
+message ManagedUser {
+  string id = 1;
+  string username = 2;
+  // Assigned roles; none for a user whose roles come from a directory.
+  repeated string roles = 3;
+  bool disabled = 4;
+  // The identity source: "local", or the directory's issuer.
+  string source = 5;
+}
+
+message ListUsersRequest {
+  // Maximum number of users to return, ordered by username.
+  int32 limit = 1 [(buf.validate.field).int32 = {
+    gte: 1
+    lte: 100
+  }];
+}
+
+message ListUsersResponse {
+  repeated ManagedUser users = 1;
+}
+
+message CreateUserRequest {
+  string username = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_len = 64
+  ];
+  string password = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // None unless given.
+  repeated string roles = 3 [
+    (buf.validate.field).repeated.max_items = 32,
+    (buf.validate.field).repeated.items.string = {
+      min_len: 1
+      max_len: 64
+    }
+  ];
+}
+
+message CreateUserResponse {
+  ManagedUser user = 1;
+}
+
+message SetUserDisabledRequest {
+  string user_id = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_len = 64
+  ];
+  bool disabled = 2;
+}
+
+message SetUserDisabledResponse {}
+
+message ResetPasswordRequest {
+  string user_id = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_len = 64
+  ];
+  string password = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+message ResetPasswordResponse {}
+
+message AssignRoleRequest {
+  string user_id = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_len = 64
+  ];
+  string role = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+message AssignRoleResponse {}
+
+message RevokeRoleRequest {
+  string user_id = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_len = 64
+  ];
+  string role = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+message RevokeRoleResponse {}
+
+message ListRolesRequest {}
+
+message Role {
+  string name = 1;
+  repeated string permissions = 2;
+}
+
+message ListRolesResponse {
+  repeated Role roles = 1;
+}
+
+// The caller's own personal access tokens. Only a signed-in session may create or revoke one.
+service AccessTokenService {
+  rpc ListTokens(ListTokensRequest) returns (ListTokensResponse) {
+    option (nodekit.auth.v1.access) = {authenticated: true};
+  }
+
+  // Every scope must be declared in roles.yaml and hold only permissions the caller holds.
+  rpc CreateToken(CreateTokenRequest) returns (CreateTokenResponse) {
+    option (nodekit.auth.v1.access) = {authenticated: true};
+  }
+
+  // An id the caller does not own answers NotFound, exactly as an unknown id does.
+  rpc RevokeToken(RevokeTokenRequest) returns (RevokeTokenResponse) {
+    option (nodekit.auth.v1.access) = {authenticated: true};
+  }
+}
+
+// Never carries the token itself.
+message AccessToken {
+  string id = 1;
+  string name = 2;
+  repeated string scopes = 3;
+  google.protobuf.Timestamp expires_at = 4;
+  // Unset for a token issued before creation times were recorded.
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message ListTokensRequest {}
+
+message ListTokensResponse {
+  repeated AccessToken tokens = 1;
+  // The scopes CreateToken would accept from the caller.
+  repeated string grantable_scopes = 2;
+}
+
+message CreateTokenRequest {
+  string name = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_len = 64
+  ];
+  repeated string scopes = 2 [
+    (buf.validate.field).repeated.min_items = 1,
+    (buf.validate.field).repeated.max_items = 32,
+    (buf.validate.field).repeated.items.string = {
+      min_len: 1
+      max_len: 64
+    }
+  ];
+  // From one hour to 365 days.
+  google.protobuf.Duration ttl = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 3600}
+      lte: {seconds: 31536000}
+    }
+  ];
+}
+
+message CreateTokenResponse {
+  // Returned once; only its hash is stored.
+  string token = 1;
+  AccessToken access_token = 2;
+}
+
+message RevokeTokenRequest {
+  string id = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+message RevokeTokenResponse {}

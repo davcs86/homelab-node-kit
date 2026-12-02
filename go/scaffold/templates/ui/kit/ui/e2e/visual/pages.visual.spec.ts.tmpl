@@ -1,0 +1,28 @@
+import { expect, test, type Page } from '@playwright/test';
+import { person, signIn } from '../env';
+
+// The username differs per run: shown as a fixed word, the baselines stay stable.
+async function fixedUsername(page: Page) {
+	// After hydration, which would put the name back.
+	await page.waitForLoadState('networkidle');
+	await page.evaluate((name) => {
+		const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			node.textContent = (node.textContent ?? '').replaceAll(name, 'person');
+		}
+	}, person.username);
+}
+
+test('login', async ({ page }) => {
+	await page.goto('/login');
+	await expect(page).toHaveScreenshot('login.png', { fullPage: true });
+});
+
+test('home and account', async ({ page }) => {
+	await signIn(page, person);
+	await fixedUsername(page);
+	await expect(page).toHaveScreenshot('home.png', { fullPage: true });
+	await page.goto('/account');
+	await fixedUsername(page);
+	await expect(page).toHaveScreenshot('account.png', { fullPage: true });
+});

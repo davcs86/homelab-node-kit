@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+package ref.v1;
+
+import "buf/validate/validate.proto";
+import "nodekit/auth/v1/options.proto";
+
+option go_package = "github.com/davcs86/homelab-node-kit/go/internal/refsvc/gen/ref/v1;refv1";
+
+// Reference service for the kit's own tests; every nodekit option appears at least once.
+service ReportService {
+  // List method (permission and resource type) and MCP tool.
+  rpc ListReports(ListReportsRequest) returns (ListReportsResponse) {
+    option (nodekit.auth.v1.access) = {
+      permission: "report:read"
+      resource_type: "report"
+    };
+    option (nodekit.auth.v1.mcp_tool) = {description: "List the reports the caller may see, newest first."};
+  }
+
+  // Permission with a resource field.
+  rpc UpdateReport(UpdateReportRequest) returns (UpdateReportResponse) {
+    option (nodekit.auth.v1.access) = {permission: "report:write"};
+  }
+
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse) {
+    option (nodekit.auth.v1.access) = {public: true};
+  }
+
+  rpc PurgeReports(PurgeReportsRequest) returns (PurgeReportsResponse) {
+    option (nodekit.auth.v1.access) = {service: true};
+  }
+
+  // Any signed-in user, no permission.
+  rpc GetCaller(GetCallerRequest) returns (GetCallerResponse) {
+    option (nodekit.auth.v1.access) = {authenticated: true};
+  }
+}
+
+message Report {
+  string id = 1;
+  string title = 2;
+  string body = 3;
+}
+
+message ListReportsRequest {
+  // Maximum number of reports to return.
+  int32 limit = 1 [(buf.validate.field).int32 = {
+    gte: 1
+    lte: 100
+  }];
+  // Only reports whose title contains this text.
+  string title_contains = 2;
+}
+
+message ListReportsResponse {
+  repeated Report reports = 1;
+}
+
+message UpdateReportRequest {
+  string report_id = 1 [
+    (nodekit.auth.v1.resource) = {type: "report"},
+    (buf.validate.field).required = true
+  ];
+  string title = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+message UpdateReportResponse {
+  Report report = 1;
+}
+
+message GetStatusRequest {}
+
+message GetStatusResponse {
+  bool ok = 1;
+}
+
+message PurgeReportsRequest {
+  // Reports older than this many days are purged.
+  int32 older_than_days = 1 [(buf.validate.field).required = true];
+}
+
+message PurgeReportsResponse {
+  int32 purged = 1;
+}
+
+message GetCallerRequest {}
+
+message GetCallerResponse {
+  string username = 1;
+}

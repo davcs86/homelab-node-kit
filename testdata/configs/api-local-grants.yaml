@@ -1,0 +1,11 @@
+kit: v0.0.0
+name: field-notes
+repository: github.com/example/field-notes
+image: {registry: ghcr.io/example}
+parts: [api]
+store: sqlite
+identity: [local]
+acl: {resource_grants: true}
+service_auth: token
+exposure: public
+external_accounts: existing

@@ -1,0 +1,27 @@
+images:
+  ui: {repository: [[.UIImageRepo]]}
+[[- if .HasSSO]]
+secrets:
+  session_seal_key: {source: generated, kind: token}
+oidc:
+  - {client: web, route: ui, redirect_path: /auth/callback}
+[[- end]]
+routes:
+  ui: {service: ui, port: [[.UIPort]]}
+services:
+  ui:
+    image: ui
+    env:
+      INTERNAL_API_TOKEN: "${secret.internal_api_token}"
+      API_BASE_URL: "http://${service.api.host}:8080"
+      ORIGIN: "${route.ui.origin}"
+[[- if .HasSSO]]
+      OIDC_ISSUER: "${platform.sso_issuer}"
+      OIDC_CLIENT_ID: "${oidc.web.id}"
+      OIDC_CLIENT_SECRET: "${oidc.web.secret}"
+      SESSION_SEAL_KEY: "${secret.session_seal_key}"
+    needs_sso_issuer: true
+[[- end]]
+    depends_on: [api]
+    mem_limit: 128m
+    healthcheck: {http: {port: [[.UIPort]], path: /healthz, runtime: node}}

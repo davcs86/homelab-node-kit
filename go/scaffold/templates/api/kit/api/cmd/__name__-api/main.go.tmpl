@@ -1,0 +1,275 @@
+
+// Command [[.Name]]-api serves [[.Name]]'s API: serve | admin <verb> | migrate.
+package main
+
+import (
+	"context"[[if or .Postgres .HasSSO]]
+	"errors"[[end]]
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"os"
+	"slices"
+	"time"
+
+	"[[.KitModule]]/acl"
+	"[[.KitModule]]/admincli"
+	"[[.KitModule]]/app"
+	"[[.KitModule]]/config"
+	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"
+	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
+	"[[.KitModule]]/health"
+	"[[.KitModule]]/identity"
+	"[[.KitModule]]/identity/adminsvc"[[if .HasLDAP]]
+	"[[.KitModule]]/identity/ldap"[[end]][[if .HasLocal]]
+	"[[.KitModule]]/identity/local"[[end]]
+	"[[.KitModule]]/identity/sessionsvc"[[if .HasMCP]]
+	"[[.KitModule]]/mcp"[[end]]
+	"[[.KitModule]]/rpc"
+	"[[.KitModule]]/session"
+	"[[.KitModule]]/store"[[if .Postgres]]
+	_ "[[.KitModule]]/store/postgres" // registers the postgres driver[[end]]
+
+	aclfiles "[[.ModulePath]]/api/acl"
+	"[[.ModulePath]]/api/internal/service"
+	"[[.ModulePath]]/api/internal/store/migrations"
+	apiv1 "[[.ModulePath]]/gen/[[.Pkg]]/v1"
+	apiv1connect "[[.ModulePath]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
+)
+[[- if or .HasSSO .HasLDAP]]
+
+// groupPrefix starts each directory group that grants a role: <tenant>-<role>.
+const groupPrefix = "[[.Name]]-"
+[[- end]]
+
+const (
+	listenAddr        = ":8080"
+	readHeaderTimeout = 10 * time.Second
+	sessionTTL        = 12 * time.Hour
+)
+
+[[- if .HasMCP]]
+
+// mcpListenAddr serves MCP only and is the listener the manifest routes to; listenAddr never is.
+const mcpListenAddr = ":[[.MCPPort]]"
+
+// The MCP listener's limits beyond readHeaderTimeout; a tool call must finish within mcpWriteTimeout.
+const (
+	mcpReadTimeout  = 30 * time.Second
+	mcpWriteTimeout = 60 * time.Second
+	mcpIdleTimeout  = 120 * time.Second
+)
+[[- end]]
+
+// identitySources are the sources compiled in, from nodekit.yaml.
+var identitySources = []string{[[range $i, $s := .Identity]][[if $i]], [[end]]"[[$s]]"[[end]]}
+
+// authModes are the AUTH_MODE values the compiled-in sources allow: local (passwords[[if .HasLDAP]], the directory's[[end]]), oidc (single sign-on), both.
+var authModes = []string{[[range $i, $s := .AuthModes]][[if $i]], [[end]]"[[$s]]"[[end]]}
+
+type settings struct {
+[[- if .Postgres]]
+	// DatabaseURL is the PostgreSQL connection string, a secret: no error or log line holds it.
+	DatabaseURL string `env:"DATABASE_URL,required"`
+	// DatabaseMaxConns caps the pool (0 to store.MaxConnsLimit), within the server's limit for this service's
+	// role; 0 means store.DefaultMaxConns.
+	DatabaseMaxConns int    `env:"DATABASE_MAX_CONNS"`
+	AuthMode         string `env:"AUTH_MODE" default:"[[.DefaultAuthMode]]"`
+[[- else]]
+	DataDir  string `env:"DATA_DIR" default:"/data"`
+	AuthMode string `env:"AUTH_MODE" default:"[[.DefaultAuthMode]]"`
+[[- end]]
+	// ExternalAccounts is nodekit.yaml's external_accounts: provision or existing.
+	ExternalAccounts string `env:"EXTERNAL_ACCOUNTS" default:"[[.ExternalAccounts]]"`
+[[- if .HasSSO]]
+	// OIDCIssuer is the provider whose sign-ins the UI server proves; needed unless AUTH_MODE is local.
+	OIDCIssuer string `env:"OIDC_ISSUER"`
+[[- end]]
+}
+
+type serveSettings struct {
+	InternalAPIToken string `env:"INTERNAL_API_TOKEN,required"`
+}
+
+func main() {
+	if err := run(context.Background(), os.Args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer) error {
+	var cfg settings
+	if err := config.Load(getenv, &cfg); err != nil {
+		return err
+	}
+	if !slices.Contains(authModes, cfg.AuthMode) {
+		return fmt.Errorf("config: AUTH_MODE must be one of %v", authModes)
+	}
+	[[if not (or .HasMCP .HasSSO .HasLDAP)]]_[[else]]accounts[[end]], err := identity.ParseExternalAccounts(cfg.ExternalAccounts)
+	if err != nil {
+		return fmt.Errorf("config: EXTERNAL_ACCOUNTS %w", err)
+	}
+
+	roles, err := acl.LoadRoles(aclfiles.FS, "roles.yaml")
+	if err != nil {
+		return err
+	}
+	var db *store.DB
+	defer func() {
+		if db != nil {
+			_ = db.Close()
+		}
+	}()
+	open := func(ctx context.Context) error {
+		var err error
+[[- if .Postgres]]
+		db, err = store.Open(ctx, store.Config{Driver: "postgres", DSN: cfg.DatabaseURL, MaxConns: cfg.DatabaseMaxConns})
+		switch {
+		case errors.Is(err, store.ErrConnectionString):
+			return fmt.Errorf("config: DATABASE_URL: %w", err)
+		case errors.Is(err, store.ErrMaxConns):
+			return fmt.Errorf("config: DATABASE_MAX_CONNS: %w", err)
+		case err != nil:
+[[- else]]
+		if db, err = store.Open(ctx, store.Config{Driver: "[[.Store]]", DataDir: cfg.DataDir, Name: "[[.Name]]"}); err != nil {
+[[- end]]
+			return err
+		}
+		return migrations.Run(ctx, db, roles)
+	}
+	return app.Run(ctx, app.Spec{
+		Args:   args,
+		Stdout: stdout,
+		Serve: func(ctx context.Context, log *slog.Logger) ([]*http.Server, error) {
+			var s serveSettings
+			if err := config.Load(getenv, &s); err != nil {
+				return nil, err
+			}
+[[- if .HasMCP]]
+			var ms mcp.Settings
+			if err := config.Load(getenv, &ms); err != nil {
+				return nil, err
+			}
+[[- end]]
+[[- if and .HasSSO .HasMCP]]
+			// A user is found by (issuer, subject): two issuers would make web users strangers on MCP.
+			if cfg.OIDCIssuer != "" && ms.OAuthIssuer != "" && cfg.OIDCIssuer != ms.OAuthIssuer {
+				return nil, errors.New("config: OIDC_ISSUER and MCP_OAUTH_ISSUER must name the same issuer")
+			}
+[[- end]]
+[[- if or .HasSSO .HasLDAP]]
+			var signIn []sessionsvc.Option
+[[- end]]
+[[- if .HasLDAP]]
+			// Password sign-in asks the directory; its settings are refused here, at start-up, never at a sign-in.
+			if cfg.AuthMode != sessionsvc.AuthModeOIDC {
+				var ls ldap.Settings
+				if err := config.Load(getenv, &ls); err != nil {
+					return nil, err
+				}
+				directory, err := ldap.New(ls, "[[.Name]]")
+				if err != nil {
+					return nil, err
+				}
+				signIn = append(signIn, sessionsvc.WithLDAP(sessionsvc.LDAP{Source: directory, GroupPrefix: groupPrefix, Accounts: accounts}))
+			}
+[[- end]]
+[[- if .HasSSO]]
+			if cfg.AuthMode != sessionsvc.AuthModeLocal {
+				if cfg.OIDCIssuer == "" {
+					return nil, errors.New("config: OIDC_ISSUER is required unless AUTH_MODE is local")
+				}
+				signIn = append(signIn, sessionsvc.WithOIDC(sessionsvc.OIDC{Issuer: cfg.OIDCIssuer, GroupPrefix: groupPrefix, Accounts: accounts}))
+			}
+[[- end]]
+			if err := open(ctx); err != nil {
+				return nil, err
+			}
+			svc := service.New(db, log)
+			h, err := newHandler(db, roles, svc, s.InternalAPIToken, cfg.AuthMode, log[[if or .HasSSO .HasLDAP]], signIn...[[end]])
+			if err != nil {
+				return nil, err
+			}
+			servers := []*http.Server{{Addr: listenAddr, Handler: h, ReadHeaderTimeout: readHeaderTimeout}}[[if .HasMCP]]
+			m, err := newMCPHandler(db, roles, svc, ms, accounts, log)
+			if err != nil {
+				return nil, err
+			}
+			servers = append(servers, &http.Server{
+				Addr: mcpListenAddr, Handler: m, ReadHeaderTimeout: readHeaderTimeout,
+				ReadTimeout: mcpReadTimeout, WriteTimeout: mcpWriteTimeout, IdleTimeout: mcpIdleTimeout,
+			})[[end]]
+			return servers, nil
+		},
+		Admin: func(ctx context.Context, args []string) error {
+			if err := open(ctx); err != nil {
+				return err
+			}
+			return admincli.Run(ctx, admincli.Env{DB: db, Roles: roles, Stdin: stdin, Stdout: stdout, Stderr: stderr,
+				Sources: identitySources, AuthMode: cfg.AuthMode}, args)
+		},
+		Migrate: open,
+	})
+}
+
+// newHandler serves the tenant's RPCs and the kit's session, admin and access-token services behind one
+// interceptor chain, and /healthz. signIn configures the session service (sessionsvc.WithOIDC, sessionsvc.WithLDAP).
+func newHandler(db *store.DB, roles acl.RoleSet, svc *service.Service, internalToken, authMode string, log *slog.Logger, signIn ...sessionsvc.Option) (http.Handler, error) {
+	internal, err := rpc.InternalTokenAuthenticator(internalToken)
+	if err != nil {
+		return nil, fmt.Errorf("config: INTERNAL_API_TOKEN: %w", err)
+	}
+	sessions, err := session.NewManager(db, internal, sessionTTL)
+	if err != nil {
+		return nil, err
+	}
+	sessionService, err := sessionsvc.New(db, [[if .HasLocal]]local.NewSource(db)[[else]]nil[[end]], sessions, roles, authMode, log, signIn...)
+	if err != nil {
+		return nil, err
+	}
+	admin, err := adminsvc.New(db, roles, authMode, log[[if not .HasLocal]], adminsvc.WithoutLocalSource()[[end]])
+	if err != nil {
+		return nil, err
+	}
+	methods := maps.Clone(apiv1.Methods)
+	for procedure, rule := range identityv1.Methods {
+		if _, taken := methods[procedure]; taken {
+			return nil, fmt.Errorf("the contracts and the kit both define %s", procedure)
+		}
+		methods[procedure] = rule
+	}
+	chain := rpc.NewHandler(methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles), rpc.WithLogger(log))
+	mux := http.NewServeMux()
+	mux.Handle(apiv1connect.New[[.Service]]Handler(svc, chain))
+	mux.Handle(identityv1connect.NewSessionServiceHandler(sessionService, chain))
+	mux.Handle(identityv1connect.NewAdminServiceHandler(admin, chain))
+	mux.Handle(identityv1connect.NewAccessTokenServiceHandler(admin, chain))
+	mux.Handle("GET /healthz", health.Handler(db.Check()))
+	return mux, nil
+}
+[[- if .HasMCP]]
+
+// newMCPHandler serves the tools on /mcp through a chain holding only the tool methods and the MCP
+// authenticators: the internal token must never be accepted here.
+func newMCPHandler(db *store.DB, roles acl.RoleSet, svc *service.Service, s mcp.Settings, accounts identity.ExternalAccounts, log *slog.Logger) (http.Handler, error) {
+	tools, err := mcp.LoadTools(apiv1.MCPTools)
+	if err != nil {
+		return nil, err
+	}
+	methods, err := mcp.Methods(apiv1.Methods, tools)
+	if err != nil {
+		return nil, err
+	}
+	guard, err := mcp.NewGuard(identitySources, s, accounts, db, roles, "[[.Name]]", log)
+	if err != nil {
+		return nil, err
+	}
+	chain := rpc.NewHandler(methods, guard.Authenticators, acl.NewAuthorizer(db, roles), rpc.WithLogger(log))
+	mux := http.NewServeMux()
+	mux.Handle(apiv1connect.New[[.Service]]Handler(svc, chain))
+	return guard.Handler(mcp.NewServer(tools, mcp.ConnectDispatcher(mux))), nil
+}
+[[- end]]

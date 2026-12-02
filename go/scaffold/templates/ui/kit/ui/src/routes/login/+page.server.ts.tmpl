@@ -1,0 +1,84 @@
+[[if .HasPassword -]]
+import { fail, isHttpError, redirect } from '@sveltejs/kit';
+import { auth, sessionCookie } from '@hom3lab/node-kit-server';
+import { appName } from '../../lib/app.js';
+[[- end]]
+import { server } from '../../lib/server/api.js';
+import type { [[if .HasPassword]]Actions[[end]][[if and .HasPassword .HasSSO]], [[end]][[if .HasSSO]]PageServerLoad[[end]] } from './$types';
+[[- if .HasSSO]]
+
+// Each reason the single sign-on callback sends back here, as the person reads it.
+const SSO_MESSAGES: Record<string, string> = {
+	no_access: 'This account may not sign in here: it holds no role here, or it is disabled.',
+	unavailable: 'Single sign-on is not available right now, try again later',
+	no_groups:
+		'Single sign-on did not say which groups you are in, so you cannot be signed in. Ask an administrator.',
+	session_ended: 'Your session ended, sign in again',
+	retry: 'That sign-in was interrupted or replaced by another one. Sign in again.',
+	failed: 'Single sign-on failed, try again'
+};
+
+// A colliding username can be linked only by its owner signing in with the password, or else by an operator.
+const linkRequired = (password: boolean) =>
+	password
+		? 'An account with this username already exists. Sign in with its password, then link single sign-on on your account page.'
+		: 'An account with this username already exists. Ask an administrator to link your single sign-on account to it.';
+
+export const load: PageServerLoad = ({ url }) => {
+	const { offer } = server();
+	const reason = url.searchParams.get('sso');
+	return {
+		offer,
+		message:
+			reason === null
+				? undefined
+				: reason === 'link_required'
+					? linkRequired(offer.password)
+					: (SSO_MESSAGES[reason] ?? SSO_MESSAGES.failed)
+	};
+};
+[[- end]]
+[[- if .HasLDAP]]
+
+// What a refused sign-in through the directory tells the person, by the API's answer; 401 is a wrong password.
+const DIRECTORY_ANSWERS: Record<number, string> = {
+	403: 'This account may not sign in here: it holds no role here, or it is disabled.',
+	409: 'An account with this username already exists. Ask an administrator to link your directory account to it.',
+	503: 'Sign-in is unavailable right now, try again later'
+};
+[[- end]]
+[[- if .HasPassword]]
+
+export const actions: Actions = {
+	default: async (event) => {
+[[- if .HasSSO]]
+		if (!server().offer.password) return fail(403, { message: 'Sign in with single sign-on' });
+[[- end]]
+		const form = await event.request.formData();
+		const username = form.get('username');
+		const password = form.get('password');
+		if (typeof username !== 'string' || !username || typeof password !== 'string' || !password) {
+			return fail(400, { message: 'Enter your username and password' });
+		}
+		const previous = sessionCookie.read(event.cookies, appName);
+		try {
+			await auth.signIn(event, server().api, { username, password });
+		} catch (err) {
+			if (!isHttpError(err)) throw err;
+			const message =
+				err.status === 401
+					? 'The username or password is not right'
+					: [[if .HasLDAP]](DIRECTORY_ANSWERS[err.status] ?? err.body.message)[[else]]err.body.message[[end]];
+			return fail(err.status, { message });
+		}
+		// Only a successful sign-in replaces the browser's session; ending the old one is best effort.
+		if (previous !== undefined) {
+			await server()
+				.api.forService(event)
+				.session.signOut({ sessionToken: previous })
+				.catch(() => {});
+		}
+		redirect(303, '/');
+	}
+};
+[[- end]]
