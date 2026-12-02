@@ -94,13 +94,21 @@ start-up, naming the setting. The service account can read every person and grou
 tenant's. Roles map from `<tenant>-<role>` groups exactly as for single sign-on, counted only for a member of the group
 named after the tenant, and the person is admitted through the same decision (`useradmin.Admin.Admit`), so
 `external_accounts`, the lock-out guard, disabled users and auditing behave alike; the identity is (`ldap`, the
-person's `entryUUID`). A wrong password, an unknown username and a username several entries hold get one answer, never
-sooner than 500 ms after the attempt began, so their timing tells them apart only on a directory slower than that; a
-directory that cannot answer gets a distinct "sign-in is unavailable" (Connect `unavailable`), changes nothing, and is
-logged with its reason. Each directory operation has a 5 s limit (dial, bind, search), each sign-in holds at most one
+person's `entryUUID`). Membership in the tenant's group is read before any bind: a person outside it is never bound
+as, gets the wrong-password answer whether the password is right or not, and an account linked to them loses its
+roles (audit outcome `not_in_tenant`). The service account's own entry is never taken for a person. A wrong password,
+an unknown username, a username several entries hold and a person outside the tenant get one answer, never sooner than
+500 ms after the attempt began. The floor hides how long the directory took to decide (an unknown name is answered
+without a second bind); it does not hide a directory slower than 500 ms, nor the answer itself, which other limits
+bound: 5 failures per minute per address and per username. A directory that cannot answer gets a distinct "sign-in is
+unavailable" (Connect `unavailable`), changes nothing, and is logged with the kit's reason and the kind of failure,
+never the directory's own text. The attempt leaves the failure count only when no password was checked for it.
+Every refused sign-in is audited with the attempted username (its first 64 bytes, escaped), so a password typed into
+the username field is recorded; a throttled username or address is audited once per minute. Each directory operation has a 5 s limit (dial, bind, search), each sign-in holds at most one
 connection at a time, and at most 8 sign-ins use the directory at once (others wait up to 5 s, then get the
-unavailable answer). Sessions are not refreshed: roles change at the next sign-in, as for single sign-on, and no API
-call reaches the directory. `scripts/ldap-integration-test.sh` runs the source against the platform's pinned image
+unavailable answer). Sessions are not refreshed: roles change at the next sign-in attempt, as for single sign-on, and
+no API call reaches the directory; a person removed from the directory keeps their sessions and access tokens until
+then. `scripts/ldap-integration-test.sh` runs the source against the platform's pinned image
 (`lldap/lldap:v0.6.3-alpine-rootless`, digest in `go/scaffold/render.go`), which an LDAP tenant's smoke and end-to-end
 scripts also start through its `scripts/directory.sh`.
 

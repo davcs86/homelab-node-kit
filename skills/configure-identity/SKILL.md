@@ -1,6 +1,6 @@
 ---
 name: configure-identity
-description: Choose and configure how people sign in to a node-kit tenant - local passwords, single sign-on through the edge platform's OpenID provider, the platform's LDAP directory, or several - including AUTH_MODE, role groups, external_accounts, linking a local account, and what the platform must provide. Use when a tenant adds or changes sso, AUTH_MODE, roles for SSO users or who may get an account.
+description: Choose and configure how people sign in to a node-kit tenant - local passwords, single sign-on through the edge platform's OpenID provider, the platform's LDAP directory, or several - including AUTH_MODE, role groups, external_accounts, linking a local account, and what the platform must provide. Use when a tenant adds or changes sso or ldap, AUTH_MODE, roles for directory users or who may get an account.
 ---
 
 # Configure identity
@@ -40,11 +40,18 @@ setting, when one breaks the transport rule:
   platform's directory refuses it.
 
 The service account can read every person and every group in the directory, not only this tenant's (it changes
-nothing); treat `LDAP_BIND_PASSWORD` accordingly. Wrong password, unknown username and a username held by several
-entries all get the same answer, never sooner than 500 ms after the attempt began. A directory that cannot answer (down, a TLS failure, the service account refused, a
-failed read) is not "no groups": sign-in is refused with "sign-in is unavailable", distinct from a wrong password,
-nothing is recorded or cleared, existing sessions run to their expiry, and the API logs `sessionsvc: directory
-unavailable` with the reason. Failed attempts are limited per address and username as for local passwords.
+nothing); treat `LDAP_BIND_PASSWORD` accordingly; its own entry is never taken for a person. Membership in the
+tenant's group is read before the person is bound as: someone outside it gets the wrong-password answer, right
+password or not, and an account linked to them loses its roles. Wrong password, unknown username, a username held by
+several entries and a person outside the tenant all get the same answer, never sooner than 500 ms after the attempt
+began: the floor hides how long the directory took (an unknown name costs one bind fewer), not a directory slower than
+that. A directory that cannot answer (down, a TLS failure, the service account refused, a failed read) is not "no
+groups": sign-in is refused with "sign-in is unavailable", distinct from a wrong password, nothing is recorded or
+cleared, existing sessions run to their expiry, and the API logs `sessionsvc: directory unavailable` with the kit's
+reason and the kind of failure, never the directory's text. Failed attempts are limited per address and username as for
+local passwords; an attempt leaves the count only when no password was checked for it (with `[local, ldap]` the local
+one always is). Each refused sign-in is audited with the attempted username, its first 64 bytes escaped, so a password
+typed into the username field is recorded; a throttled key is audited once per minute.
 
 With `[local, ldap]` the local password is tried first. A directory person whose username a local user holds creates
 nothing until an operator links them: `<tenant>-api admin link <username> --issuer ldap --subject <entryUUID>` (the
@@ -70,8 +77,9 @@ every other group is ignored. So:
 
 Groups are read at each sign-in (with `ldap`, by the service account from the person's `memberOf`). Sessions are never
 refreshed from the directory or the provider, so no API call reaches either. After a change, every session and
-personal access token of that person keeps the roles of their last sign-in until they sign in again, or until they
-are disabled in the tenant; nothing syncs in the background. A sign-in whose groups give no role here is refused, and it clears the roles
+personal access token of that person keeps the roles of their last sign-in until they try to sign in again, or until
+they are disabled in the tenant; nothing syncs in the background. A person removed from the directory keeps working
+sessions and tokens until then. A sign-in whose groups give no role here is refused, and it clears the roles
 recorded before. A sign-in or MCP token that carries no `groups` at all is refused and changes nothing: the
 provider must release the claim (`groups: true` on the client). Disabling a user in the tenant refuses their sign-in whatever their groups.
 
