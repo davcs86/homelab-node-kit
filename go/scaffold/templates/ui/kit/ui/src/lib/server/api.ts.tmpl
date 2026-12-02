@@ -1,24 +1,61 @@
 import * as privateEnv from '$app/env/private';
-import { createApiClient, loadEnv, type ApiClient } from '@hom3lab/node-kit-server';
-import { appName } from '../app.js';
+import {
+	createApiClient,[[if .HasSSO]]
+	createOidcFlow,[[end]]
+	loadEnv,
+	type ApiClient[[if .HasSSO]],
+	type OidcFlow[[end]]
+} from '@hom3lab/node-kit-server';
+import { appName[[if .HasSSO]], authModes, defaultAuthMode, type AuthMode[[end]] } from '../app.js';
 
-type Env = { apiBaseUrl: string; internalApiToken: string; origin: string };
+type Env = {
+	apiBaseUrl: string;
+	internalApiToken: string;
+	origin: string;
+[[- if .HasSSO]]
+	authMode?: AuthMode;
+	oidcIssuer?: string;
+	oidcClientId?: string;
+	oidcClientSecret?: string;
+	sessionSealKey?: string;
+[[- end]]
+};
 
 const url = (value: string) => {
 	if (!/^https?:$/.test(new URL(value).protocol)) throw new Error('not http(s)');
 	return value;
 };
+[[- if .HasSSO]]
 
-let loaded: { env: Env; api: ApiClient } | undefined;
+const authMode = (value: string): AuthMode => {
+	const mode = authModes.find((m) => m === value);
+	if (!mode) throw new Error('not an auth mode');
+	return mode;
+};
+
+/** Which sign-in the person is offered: a password, the provider, or both. */
+export type SignInOffer = { password: boolean; sso: boolean };
+[[- end]]
+
+type Server = { env: Env; api: ApiClient[[if .HasSSO]]; mode: AuthMode; offer: SignInOffer; oidc: OidcFlow | null[[end]] };
+
+let loaded: Server | undefined;
 
 /** The environment and the API client, read once, on first use. */
-export function server(): { env: Env; api: ApiClient } {
+export function server(): Server {
 	if (loaded) return loaded;
 	const env = loadEnv<Env>(
 		{
 			apiBaseUrl: { name: 'API_BASE_URL', parse: url },
 			internalApiToken: { name: 'INTERNAL_API_TOKEN', parse: String },
 			origin: { name: 'ORIGIN', parse: url }
+[[- if .HasSSO]],
+			authMode: { name: 'AUTH_MODE', parse: authMode, optional: true },
+			oidcIssuer: { name: 'OIDC_ISSUER', parse: String, optional: true },
+			oidcClientId: { name: 'OIDC_CLIENT_ID', parse: String, optional: true },
+			oidcClientSecret: { name: 'OIDC_CLIENT_SECRET', parse: String, optional: true },
+			sessionSealKey: { name: 'SESSION_SEAL_KEY', parse: String, optional: true }
+[[- end]]
 		},
 		privateEnv
 	);
@@ -27,5 +64,32 @@ export function server(): { env: Env; api: ApiClient } {
 		internalToken: env.internalApiToken,
 		appName
 	});
+[[- if .HasSSO]]
+	const mode = env.authMode ?? defaultAuthMode;
+	const offer = { password: mode !== 'oidc', sso: mode !== 'local' };
+	let oidc: OidcFlow | null = null;
+	if (offer.sso) {
+		const { oidcIssuer, oidcClientId, oidcClientSecret, sessionSealKey } = env;
+		const missing = Object.entries({
+			OIDC_ISSUER: oidcIssuer,
+			OIDC_CLIENT_ID: oidcClientId,
+			OIDC_CLIENT_SECRET: oidcClientSecret,
+			SESSION_SEAL_KEY: sessionSealKey
+		}).flatMap(([name, value]) => (value ? [] : [name]));
+		if (missing.length > 0 || !oidcIssuer || !oidcClientId || !oidcClientSecret || !sessionSealKey) {
+			throw new Error(`invalid environment: ${missing.join(', ')} (AUTH_MODE ${mode} signs in through the provider)`);
+		}
+		oidc = createOidcFlow({
+			issuer: oidcIssuer,
+			clientId: oidcClientId,
+			clientSecret: oidcClientSecret,
+			origin: env.origin,
+			appName,
+			sealKey: sessionSealKey
+		});
+	}
+	return (loaded = { env, api, mode, offer, oidc });
+[[- else]]
 	return (loaded = { env, api });
+[[- end]]
 }

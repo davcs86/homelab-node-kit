@@ -54,7 +54,8 @@
 
 <UsersScreen
 	users={data.users}
-	roles={data.roles}
+	roles={data.roles}[[if .HasSSO]]
+	localAccounts={data.localAccounts}[[end]]
 	{busy}
 	{created}
 	{passwordReset}

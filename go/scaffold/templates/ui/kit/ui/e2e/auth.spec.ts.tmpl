@@ -1,13 +1,14 @@
 import { expect, test } from '@playwright/test';
-import { nobody, origin, ownAddress, person, sessionCookie, signIn } from './env';
+import { [[if .HasLocal]]nobody, origin, ownAddress, [[end]]person, sessionCookie, signIn } from './env';
 
 test('an anonymous visitor is sent to /login', async ({ page }) => {
 	for (const path of ['/', '/account', '/no-such-page']) {
 		await page.goto(path);
 		await expect(page).toHaveURL('/login');
 	}
-	await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+	await expect(page.getByRole('button', { name: '[[if .HasLocal]]Sign in[[else]]Sign in with SSO[[end]]', exact: true })).toBeVisible();
 });
+[[- if .HasLocal]]
 
 test.describe(() => {
 	test.use({ extraHTTPHeaders: ownAddress('auth: wrong password') });
@@ -16,13 +17,14 @@ test.describe(() => {
 		await page.goto('/login');
 		await page.getByLabel('Username').fill(person.username);
 		await page.getByLabel('Password').fill(`${person.password}-wrong`);
-		await page.getByRole('button', { name: 'Sign in' }).click();
+		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 		await expect(page.getByText('The username or password is not right')).toBeVisible();
 		await expect(page).toHaveURL('/login');
 		await expect(page.getByLabel('Username')).toHaveValue(person.username);
 		expect((await page.context().cookies()).map((c) => c.name)).not.toContain(sessionCookie);
 	});
 });
+[[- end]]
 
 test('signing in lands on the home page, which names the user', async ({ page }) => {
 	await signIn(page, person);
@@ -53,6 +55,7 @@ test('signing in again ends the session the browser held', async ({ page }) => {
 	await page.goto('/');
 	await expect(page).toHaveURL('/login');
 });
+[[- if .HasLocal]]
 
 test.describe(() => {
 	test.use({ extraHTTPHeaders: ownAddress('auth: failed sign-in keeps the session') });
@@ -62,7 +65,7 @@ test.describe(() => {
 		await page.goto('/login');
 		await page.getByLabel('Username').fill(nobody());
 		await page.getByLabel('Password').fill(`${person.password}-wrong`);
-		await page.getByRole('button', { name: 'Sign in' }).click();
+		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 		await expect(page.getByText('The username or password is not right')).toBeVisible();
 		await page.goto('/');
 		await expect(page.getByText(`Signed in as ${person.username}`)).toBeVisible();
@@ -98,6 +101,7 @@ test('a cross-origin POST to a form action is refused', async ({ request }) => {
 	});
 	expect(same.status()).toBe(401);
 });
+[[- end]]
 
 test('the server renders the theme cookie', async ({ request }) => {
 	for (const theme of ['light', 'dark']) {

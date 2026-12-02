@@ -79,6 +79,10 @@ admin.spec.ts › disabling the last administrator shows the lock-out and change
 tokens.spec.ts › a person creates an access token, sees it once, and revokes it
 EOF
 )"
+  # Without local passwords there is no user to create, so that test does not exist.
+  if ! grep -Eq '^identity: *\[.*\blocal\b' "$TENANT/nodekit.yaml"; then
+    expected="$(grep -v 'creates, promotes' <<<"$expected")"
+  fi
 fi
 if [ "$skipped" != "$expected" ]; then
   echo "skipped tests differ from what this role set allows:" >&2

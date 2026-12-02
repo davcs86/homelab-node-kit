@@ -5,7 +5,14 @@ import { readTheme } from '@hom3lab/node-kit-ui';
 import { server } from './lib/server/api.js';
 
 // Reachable without a session; every other path redirects an anonymous visitor to /login.
-const PUBLIC = new Set(['/login', '/logout', '/healthz', '/healthz/api']);
+const PUBLIC = new Set([
+	'/login',
+	'/logout',
+	'/healthz',
+	'/healthz/api'[[if .HasSSO]],
+	'/auth/login',
+	'/auth/callback'[[end]]
+]);
 
 const signedIn: Handle = async ({ event, resolve }) => {
 	if (!PUBLIC.has(event.url.pathname) && (await event.locals.user) === null) {

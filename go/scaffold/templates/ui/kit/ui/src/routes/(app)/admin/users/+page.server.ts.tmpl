@@ -20,7 +20,9 @@ export const load: PageServerLoad = async (event) => {
 				roles,
 				disabled
 			})),
-			roles: roles.roles.map((r) => r.name)
+			roles: roles.roles.map((r) => r.name)[[if .HasSSO]],
+			// Under oidc every user signs in through the provider: no password and no assigned role.
+			localAccounts: server().offer.password[[end]]
 		};
 	} catch (err) {
 		throw toHttpError(err);

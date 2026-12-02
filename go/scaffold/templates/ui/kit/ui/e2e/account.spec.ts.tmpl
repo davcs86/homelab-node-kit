@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+[[- if .HasLocal]]
 import { changer, member, ownAddress, signIn } from './env';
 
 test.describe(() => {
@@ -19,7 +20,7 @@ test.describe(() => {
 		await page.goto('/login');
 		await page.getByLabel('Username').fill(changer.username);
 		await page.getByLabel('Password').fill(changer.password);
-		await page.getByRole('button', { name: 'Sign in' }).click();
+		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 		await expect(page.getByText('The username or password is not right')).toBeVisible();
 
 		await signIn(page, { username: changer.username, password: next });
@@ -36,3 +37,14 @@ test('a wrong current password keeps the form filled', async ({ page }) => {
 	await expect(page.getByText('The current password is wrong')).toBeVisible();
 	await expect(page.getByLabel('New password', { exact: true })).toHaveValue(`${member.password}-next`);
 });
+[[- else]]
+import { person, signIn } from './env';
+
+test('a person signed in through the provider has no password to change', async ({ page }) => {
+	await signIn(page, person);
+	await page.goto('/account');
+	await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible();
+	await expect(page.getByLabel('Current password')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Link single sign-on' })).toHaveCount(0);
+});
+[[- end]]

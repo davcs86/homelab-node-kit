@@ -1,10 +1,14 @@
 <script lang="ts">
+[[- if .HasLocal]]
 	import { applyAction, deserialize } from '$app/forms';
+[[- end]]
 	import { LoginScreen } from '@hom3lab/node-kit-ui';
 	import { appName } from '../../lib/app.js';
 
-	let busy = $state(false);
+	[[if .HasSSO]]let { data } = $props();
+	[[end]]let busy = $state(false);
 	let error = $state<string>();
+[[- if .HasLocal]]
 
 	async function signIn(credentials: { username: string; password: string }) {
 		busy = true;
@@ -28,8 +32,34 @@
 			busy = false;
 		}
 	}
+[[- end]]
+[[- if .HasSSO]]
+
+	/** A full navigation: the provider's page replaces this one. */
+	function signInWithSso() {
+		busy = true;
+		error = undefined;
+		const form = document.createElement('form');
+		form.method = 'POST';
+		form.action = '/auth/login';
+		document.body.append(form);
+		form.submit();
+	}
+[[- end]]
 </script>
 
 <svelte:head><title>Sign in · {appName}</title></svelte:head>
 
+[[if .HasSSO -]]
+<LoginScreen
+	{appName}
+	{busy}
+	error={error ?? data.message}
+	passwordAvailable={data.offer.password}
+	ssoAvailable={data.offer.sso}
+	onSubmit={[[if .HasLocal]]signIn[[else]]() => {}[[end]]}
+	onSso={signInWithSso}
+/>
+[[- else -]]
 <LoginScreen {appName} {busy} {error} ssoAvailable={false} onSubmit={signIn} />
+[[- end]]

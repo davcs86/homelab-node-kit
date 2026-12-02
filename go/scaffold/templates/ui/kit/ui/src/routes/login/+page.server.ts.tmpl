@@ -1,11 +1,37 @@
+[[if .HasLocal -]]
 import { fail, isHttpError, redirect } from '@sveltejs/kit';
 import { auth, sessionCookie } from '@hom3lab/node-kit-server';
 import { appName } from '../../lib/app.js';
+[[- end]]
 import { server } from '../../lib/server/api.js';
-import type { Actions } from './$types';
+import type { [[if .HasLocal]]Actions[[end]][[if and .HasLocal .HasSSO]], [[end]][[if .HasSSO]]PageServerLoad[[end]] } from './$types';
+[[- if .HasSSO]]
+
+// Each reason the single sign-on callback sends back here, as the person reads it.
+const SSO_MESSAGES: Record<string, string> = {
+	link_required:
+		'An account with this username already exists. Sign in with its password, then link single sign-on on your account page.',
+	no_access: 'This account may not sign in here.',
+	unavailable: 'Single sign-on is not available right now, try again later',
+	session_ended: 'Your session ended, sign in again',
+	failed: 'Single sign-on failed, try again'
+};
+
+export const load: PageServerLoad = ({ url }) => {
+	const reason = url.searchParams.get('sso');
+	return {
+		offer: server().offer,
+		message: reason === null ? undefined : (SSO_MESSAGES[reason] ?? SSO_MESSAGES.failed)
+	};
+};
+[[- end]]
+[[- if .HasLocal]]
 
 export const actions: Actions = {
 	default: async (event) => {
+[[- if .HasSSO]]
+		if (!server().offer.password) return fail(403, { message: 'Sign in with single sign-on' });
+[[- end]]
 		const form = await event.request.formData();
 		const username = form.get('username');
 		const password = form.get('password');
@@ -31,3 +57,4 @@ export const actions: Actions = {
 		redirect(303, '/');
 	}
 };
+[[- end]]

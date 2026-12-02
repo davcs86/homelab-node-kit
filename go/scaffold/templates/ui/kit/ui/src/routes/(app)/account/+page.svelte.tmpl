@@ -1,12 +1,26 @@
 <script lang="ts">
-	import { applyAction, deserialize } from '$app/forms';
-	import { AccountScreen } from '@hom3lab/node-kit-ui';
+	[[if .HasLocal]]import { applyAction, deserialize } from '$app/forms';
+	[[end]]import { AccountScreen } from '@hom3lab/node-kit-ui';
 	import { appName } from '../../../lib/app.js';
 
 	let { data } = $props();
 	let busy = $state(false);
 	let saved = $state(false);
 	let error = $state<string>();
+[[- if .HasSSO]]
+	let linking = $state(false);
+
+	/** A full navigation: the provider asks the person to sign in again. */
+	function linkSso() {
+		linking = true;
+		const form = document.createElement('form');
+		form.method = 'POST';
+		form.action = '/auth/link';
+		document.body.append(form);
+		form.submit();
+	}
+[[- end]]
+[[- if .HasLocal]]
 
 	async function changePassword(change: { current: string; next: string }) {
 		busy = true;
@@ -32,8 +46,25 @@
 			busy = false;
 		}
 	}
+[[- end]]
 </script>
 
 <svelte:head><title>Account · {appName}</title></svelte:head>
 
+[[if .HasSSO -]]
+<AccountScreen
+	user={data.user}
+	{busy}
+	{saved}
+	{error}
+	onChangePassword={[[if .HasLocal]]changePassword[[else]]() => {}[[end]]}
+	passwordChange={data.passwordChange}
+	ssoLinkAvailable={data.ssoLink}
+	ssoLinkBusy={linking}
+	ssoLinked={data.ssoLinked}
+	ssoLinkError={data.ssoLinkError}
+	onLinkSso={linkSso}
+/>
+[[- else -]]
 <AccountScreen user={data.user} {busy} {saved} {error} onChangePassword={changePassword} />
+[[- end]]
