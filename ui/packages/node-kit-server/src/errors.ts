@@ -5,6 +5,9 @@ import { AdminRefusal_Reason, AdminRefusalSchema } from './gen/nodekit/identity/
 // Fixed texts: the API's own message never reaches the browser.
 const ANSWERS: Partial<Record<Code, [number, string]>> = {
 	[Code.InvalidArgument]: [400, 'The request is not valid'],
+	[Code.NotFound]: [404, 'That no longer exists'],
+	[Code.AlreadyExists]: [409, 'That name is already taken'],
+	[Code.FailedPrecondition]: [409, 'That is not possible for this account'],
 	[Code.Unauthenticated]: [401, 'Sign in to continue'],
 	[Code.PermissionDenied]: [403, 'You do not have access to this'],
 	[Code.ResourceExhausted]: [429, 'Too many attempts, try again later'],

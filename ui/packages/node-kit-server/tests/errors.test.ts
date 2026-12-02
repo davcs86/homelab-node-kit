@@ -16,7 +16,10 @@ describe('toHttpError', () => {
 				503
 			],
 			[new ConnectError('internal detail', Code.Internal), 500],
-			[new ConnectError('internal detail', Code.NotFound), 500],
+			[new ConnectError('internal detail', Code.NotFound), 404],
+			[new ConnectError('internal detail', Code.AlreadyExists), 409],
+			[new ConnectError('internal detail', Code.FailedPrecondition), 409],
+			[new ConnectError('internal detail', Code.Aborted), 500],
 			[new TypeError('internal detail'), 500]
 		];
 		for (const [err, status] of cases) {
