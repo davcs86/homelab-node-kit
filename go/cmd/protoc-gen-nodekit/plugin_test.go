@@ -241,7 +241,7 @@ func TestMCPToolSchemaCarriesValidateRules(t *testing.T) {
 	want := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
-		"required":             []any{"limit", "title", "email", "ratio", "tags", "kind", "flag", "amount"},
+		"required":             []any{"limit", "title", "email", "ratio", "tags", "kind", "flag", "amount", "code"},
 		"properties": map[string]any{
 			"limit":   int32s(map[string]any{"minimum": n(1), "maximum": n(100)}),
 			"title":   map[string]any{"type": "string", "minLength": n(1), "maxLength": n(200)},
@@ -258,6 +258,7 @@ func TestMCPToolSchemaCarriesValidateRules(t *testing.T) {
 			"amount":  int32s(map[string]any{"not": map[string]any{"const": n(0)}}),
 			"lenient": int32s(nil),
 			"opt":     int32s(map[string]any{"minimum": n(5)}),
+			"code":    map[string]any{"type": "string", "not": map[string]any{"enum": []any{""}}},
 			"a":       map[string]any{"type": "string"},
 			"b":       int32s(nil),
 		},
@@ -425,6 +426,8 @@ func testFile(methods ...*descriptorpb.MethodDescriptorProto) *descriptorpb.File
 						Type: &validate.FieldRules_Int32{Int32: &validate.Int32Rules{GreaterThan: &validate.Int32Rules_Gte{Gte: 5}}}})),
 					optional(withOpts(field("opt", 12, int32t, ""), rules(&validate.FieldRules{Type: &validate.FieldRules_Int32{Int32: &validate.Int32Rules{
 						GreaterThan: &validate.Int32Rules_Gte{Gte: 5}}}})), 1),
+					withOpts(field("code", 15, str, ""), rules(&validate.FieldRules{Type: &validate.FieldRules_String_{String_: &validate.StringRules{
+						NotIn: []string{""}}}})),
 					inOneof(field("a", 13, str, ""), 0),
 					inOneof(field("b", 14, int32t, ""), 0),
 				},

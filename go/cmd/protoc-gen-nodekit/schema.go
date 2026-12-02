@@ -401,6 +401,11 @@ func zeroFails(fd protoreflect.FieldDescriptor, s map[string]any) bool {
 		if in, ok := s["enum"].([]any); ok && !slices.Contains(in, any("")) {
 			return true
 		}
+		if not, ok := s["not"].(map[string]any); ok {
+			if out, ok := not["enum"].([]any); ok && slices.Contains(out, any("")) {
+				return true
+			}
+		}
 		return positive(s["minLength"])
 	case fd.Kind() == protoreflect.BoolKind:
 		return s["const"] == true
