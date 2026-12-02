@@ -6,7 +6,7 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 |---|---|
 | `proto/nodekit/auth/v1/options.proto` | Options every RPC carries: `access` (a permission, `public`, `service`, or `authenticated` for any signed-in user; `resource_type` marks a list method), `mcp_tool`, and the `resource` field option |
 | `go/` | The Go module `github.com/davcs86/homelab-node-kit/go` |
-| `go/cmd/protoc-gen-nodekit/` | Protobuf plugin that writes `permissions.gen.go`, `permissions.gen.ts` and `mcp_tools.gen.json` per package; with `emit=ts`, only `permissions.gen.ts` |
+| `go/cmd/protoc-gen-nodekit/` | Protobuf plugin that writes `permissions.gen.go` (which embeds the tool list as `MCPTools`), `permissions.gen.ts` and `mcp_tools.gen.json` per package; a tool's input schema states the protovalidate bounds, sizes, choices and oneof exclusivity it can; with `emit=ts`, only `permissions.gen.ts` |
 | `go/rpc/` | The Connect interceptor chain: every call is authenticated, validated and authorized against the generated access table, and logged as one JSON line |
 | `go/principal/`, `go/acl/` | The caller type; `roles.yaml` (roles, scopes, service permissions) and its generated role migration, assignments, per-resource grants, and the `Authorizer` the chain asks, read from the database on every call |
 | `go/identity/`, `go/session/` | Identity sources (`identity/local/`: argon2id passwords) and user lookup by `(issuer, subject)`; sessions and personal access tokens stored as SHA-256 hashes; the session authenticator accepts a session only beside the internal token (`rpc.InternalTokenAuthenticator`, the one source of the internal service principal) |
@@ -14,6 +14,7 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `go/identity/adminsvc/` | `nodekit.identity.v1.AdminService` (users and roles, behind `nodekit_users:read` and `nodekit_users:manage`) and `AccessTokenService` (a signed-in user's own tokens); mutations need a session, never a service or an access token, and write one audit line each |
 | `go/useradmin/` | The user-administration operations the admin CLI and `AdminService` share; a disable or role revocation that would leave no enabled user holding `nodekit_users:manage` is refused |
 | `go/admincli/` | The `admin` verbs: `create`, `list`, `disable`, `enable`, `reset-password`, `assign`, `revoke`, `grant`, `ungrant`, `token create`; passwords on stdin only |
+| `go/mcp/` | MCP: the RPCs marked `mcp_tool` served over Streamable HTTP (official Go SDK), each call dispatched in process as a Connect call through a chain whose rules hold the tool methods only; the listener's guard (401, 403, 503) with personal access tokens (`PATVerifier`) or OAuth access tokens (`OAuthVerifier`: RS256 `at+jwt`, exact issuer and audience, a required scope, JWKS from the issuer's discovery document, roles from `groups` or userinfo, protected-resource metadata) |
 | `go/store/`, `go/migrate/` | The database as one writer and a read-only pool (SQLite under `store/sqlite/`), and the runner that applies numbered SQL files from independent streams, each with its own version row; `migrate/kit/` is the kit's own stream, run before the tenant's |
 | `go/app/`, `go/config/`, `go/health/` | Entry point (`serve`, `admin`, `migrate`), environment loading, `/healthz` |
 | `go/internal/refsvc/` | Reference service the kit's own tests run against, served in memory; its generated code is committed under `gen/` |
@@ -24,6 +25,7 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `testdata/session-tokens.json` | Valid and invalid session tokens; `go/session` and `node-kit-server` are both tested against it |
 | `scripts/generated-ui-smoke.sh` | Kit CI only: builds and tests a throwaway generated copy's UI against this checkout's packed UI packages (it rewrites that copy's `ui/package.json`); `--legacy-roles` first strips user administration and scopes from its `roles.yaml` and requires those tests to skip; refuses a git work tree, as `scripts/generated-ui-smoke-test.sh` checks |
 | `skills/add-screen/` | How an agent adds a screen to a generated UI |
+| `skills/add-mcp-tool/` | How an agent exposes an RPC as an MCP tool and tests it through MCP |
 
 A method without an `access` option fails code generation.
 
@@ -76,6 +78,13 @@ TypeScript for the tenant's contracts in `ui/src/lib/gen/`, and the manifest's `
 UI is the only routed service; the API stays unpublished. `ui/pnpm-lock.yaml` is the tenant's, written by its first
 `pnpm install`; `ui/README.md` lists a tenant's first-run steps. A tenant runs its UI tests from `ui/` with
 `pnpm check` and `pnpm test:e2e`, against the published packages.
+
+With `mcp` in `parts`, the API serves a second listener on `:8081` with `/mcp` only, and the manifest routes it
+(`routes.mcp`, `kind: mcp`, a 1 MiB body limit equal to the listener's cap); `:8080` stays unrouted. Its tools are
+the contract's methods marked `mcp_tool` (the sample `ListItems` is one), each a call through the same chain to the
+same service method. Without `sso` among the identity sources the listener accepts personal access tokens only;
+with `sso` (a later kit version) OAuth access tokens from `MCP_OAUTH_ISSUER` for `MCP_OAUTH_RESOURCE`, and personal
+access tokens too only with `MCP_ACCEPT_ACCESS_TOKENS=true`.
 
 ## Code generation
 
