@@ -57,6 +57,9 @@ func TestInvalidAccessFails(t *testing.T) {
 		"resource on repeated field": {perm("report:read"), "RepeatedResourceRequest", false, bad, "singular string or integer"},
 		"resource on message field":  {perm("report:read"), "MessageResourceRequest", false, bad, "singular string or integer"},
 		"resource on bytes field":    {perm("report:read"), "BytesResourceRequest", false, bad, "singular string or integer"},
+		"list type on public":        {&authv1.Access{Rule: public.Rule, ResourceType: "report"}, "Empty", false, bad, "resource_type needs a permission"},
+		"list type on service":       {&authv1.Access{Rule: service.Rule, ResourceType: "report"}, "Empty", false, bad, "resource_type needs a permission"},
+		"list type and field":        {listOf("report:read", "report"), "ResourceRequest", false, bad, "resource_type and a resource field"},
 		"mcp tool on public":         {public, "Empty", true, bad, "MCP tool needs a permission"},
 		"mcp tool on service":        {service, "Empty", true, bad, "MCP tool needs a permission"},
 	}
@@ -187,6 +190,17 @@ func TestResourceFieldRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `"/test.v1.TestService/Read": {Permission: PermReportRead, ResourceType: "report", ResourceField: "report_id"},`
+	if !strings.Contains(files["test/v1/permissions.gen.go"], want) {
+		t.Fatalf("permissions.gen.go lacks %q:\n%s", want, files["test/v1/permissions.gen.go"])
+	}
+}
+
+func TestListResourceTypeRecorded(t *testing.T) {
+	files, err := run(t, testFile(method("List", "Empty", listOf("report:read", "report"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"/test.v1.TestService/List": {Permission: PermReportRead, ResourceType: "report"},`
 	if !strings.Contains(files["test/v1/permissions.gen.go"], want) {
 		t.Fatalf("permissions.gen.go lacks %q:\n%s", want, files["test/v1/permissions.gen.go"])
 	}
@@ -362,6 +376,10 @@ func withTool(o *descriptorpb.MethodOptions, description string) *descriptorpb.M
 
 func perm(p string) *authv1.Access {
 	return &authv1.Access{Rule: &authv1.Access_Permission{Permission: p}}
+}
+
+func listOf(p, resourceType string) *authv1.Access {
+	return &authv1.Access{Rule: &authv1.Access_Permission{Permission: p}, ResourceType: resourceType}
 }
 
 func field(name string, num int32, typ *descriptorpb.FieldDescriptorProto_Type, typeName string) *descriptorpb.FieldDescriptorProto {

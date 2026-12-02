@@ -8,6 +8,6 @@ type MethodAccess struct {
 	Public        bool
 	Service       bool
 	ResourceType  string
-	ResourceField string
+	ResourceField string // empty with ResourceType set: a list method
 	MCPTool       bool
 }

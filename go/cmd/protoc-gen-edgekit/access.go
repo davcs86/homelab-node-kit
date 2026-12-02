@@ -88,12 +88,21 @@ func methodAccess(m *protogen.Method) (rpc.MethodAccess, error) {
 		return a, fmt.Errorf("%s: option (edgekit.auth.v1.access) must set exactly one of permission, public or service", name)
 	}
 
+	if rt := access.GetResourceType(); rt != "" {
+		if a.Permission == "" {
+			return a, fmt.Errorf("%s: resource_type needs a permission rule, not public or service", name)
+		}
+		a.ResourceType = rt
+	}
+
 	for _, f := range m.Input.Fields {
 		res, _ := proto.GetExtension(f.Desc.Options(), authv1.E_Resource).(*authv1.Resource)
 		if res == nil {
 			continue
 		}
 		switch {
+		case access.GetResourceType() != "":
+			return a, fmt.Errorf("%s: resource_type and a resource field (%s) are both set; the field already names the type", name, f.Desc.Name())
 		case a.ResourceField != "":
 			return a, fmt.Errorf("%s: request has more than one resource field (%s, %s)", name, a.ResourceField, f.Desc.Name())
 		case res.GetType() == "":

@@ -23,21 +23,21 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/rpc"
 )
 
-// headerAuth turns test headers into principals: x-test-user (with x-test-roles) or x-test-service.
+// headerAuth turns test headers into principals: x-test-user or x-test-service, with x-test-roles.
 type headerAuth struct{}
 
 func (headerAuth) Authenticate(_ context.Context, h http.Header) (principal.Principal, bool, error) {
+	var roles []string
+	if r := h.Get("x-test-roles"); r != "" {
+		roles = strings.Split(r, ",")
+	}
 	switch {
 	case h.Get("x-test-bad") != "":
 		return principal.Principal{}, false, errors.New("bad credential")
 	case h.Get("x-test-user") != "":
-		var roles []string
-		if r := h.Get("x-test-roles"); r != "" {
-			roles = strings.Split(r, ",")
-		}
 		return principal.Principal{Kind: principal.User, UserID: h.Get("x-test-user"), Username: h.Get("x-test-user"), Roles: roles}, true, nil
 	case h.Get("x-test-service") != "":
-		return principal.Principal{Kind: principal.Service, Service: h.Get("x-test-service")}, true, nil
+		return principal.Principal{Kind: principal.Service, Service: h.Get("x-test-service"), Roles: roles}, true, nil
 	}
 	return principal.Principal{}, false, nil
 }
@@ -210,11 +210,25 @@ func TestServiceOnlyMethodRefusesUsers(t *testing.T) {
 	_, err := e.client.PurgeReports(context.Background(), withHeaders(msg, "x-test-user", "u1", "x-test-roles", "editor"))
 	wantCode(t, err, connect.CodePermissionDenied)
 
-	if _, err := e.client.PurgeReports(context.Background(), withHeaders(msg, "x-test-service", "billing")); err != nil {
-		t.Fatalf("service refused: %v", err)
+	if _, err := e.client.PurgeReports(context.Background(), withHeaders(msg, "x-test-service", principal.InternalService)); err != nil {
+		t.Fatalf("internal service refused: %v", err)
 	}
 	if n := e.svc.Calls(refv1connect.ReportServicePurgeReportsProcedure); n != 1 {
 		t.Fatalf("service method ran %d times, want 1", n)
+	}
+}
+
+func TestOtherServiceNeedsAPermission(t *testing.T) {
+	e := newEnv(t, refv1.Methods)
+	_, err := e.client.PurgeReports(context.Background(), withHeaders(&refv1.PurgeReportsRequest{OlderThanDays: 30}, "x-test-service", "other"))
+	wantCode(t, err, connect.CodePermissionDenied)
+
+	req := withHeaders(&refv1.UpdateReportRequest{ReportId: "r1", Title: "x"}, "x-test-service", "other", "x-test-roles", "editor")
+	if _, err := e.client.UpdateReport(context.Background(), req); err != nil {
+		t.Fatalf("service allowed by the authorizer refused: %v", err)
+	}
+	if n := e.svc.Calls(refv1connect.ReportServicePurgeReportsProcedure); n != 0 {
+		t.Fatalf("service-only method ran %d times", n)
 	}
 }
 
@@ -237,10 +251,7 @@ func TestResourceIDReachesAuthorizer(t *testing.T) {
 }
 
 func TestListMethodReceivesVisibleResources(t *testing.T) {
-	// No contract option yet yields a list rule, so the table entry is built here.
-	methods := maps.Clone(refv1.Methods)
-	methods[refv1connect.ReportServiceListReportsProcedure] = rpc.MethodAccess{Permission: refv1.PermReportRead, ResourceType: "report", MCPTool: true}
-	e := newEnv(t, methods)
+	e := newEnv(t, refv1.Methods)
 	e.authz.grants = map[string]map[string]map[string][]string{"u2": {"report": {"r1": {refv1.PermReportRead}, "r3": {refv1.PermReportRead}}}}
 
 	ids := func(res *connect.Response[refv1.ListReportsResponse]) []string {

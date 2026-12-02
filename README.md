@@ -4,7 +4,7 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 
 | Path | What it is |
 |---|---|
-| `proto/edgekit/auth/v1/options.proto` | Options every RPC carries: `access` (a permission, `public` or `service`), `mcp_tool`, and the `resource` field option |
+| `proto/edgekit/auth/v1/options.proto` | Options every RPC carries: `access` (a permission, `public` or `service`; `resource_type` marks a list method), `mcp_tool`, and the `resource` field option |
 | `go/` | The Go module `github.com/davcs86/homelab-node-kit/go` |
 | `go/cmd/protoc-gen-edgekit/` | Protobuf plugin that writes `permissions.gen.go`, `permissions.gen.ts` and `mcp_tools.gen.json` per package |
 | `go/rpc/` | The Connect interceptor chain: every call is authenticated, validated and authorized against the generated access table, and logged as one JSON line |

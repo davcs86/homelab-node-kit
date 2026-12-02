@@ -137,7 +137,7 @@ func (c *chain) admit(ctx context.Context, req connect.AnyRequest, who *principa
 	case rule.Public:
 		return ctx, nil
 	case rule.Service:
-		if p.Kind != principal.Service {
+		if p.Kind != principal.Service || p.Service != principal.InternalService {
 			return ctx, denied()
 		}
 		return ctx, nil

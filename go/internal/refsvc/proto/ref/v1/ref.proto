@@ -9,9 +9,12 @@ option go_package = "github.com/davcs86/homelab-node-kit/go/internal/refsvc/gen/
 
 // Reference service for the kit's own tests; every edgekit option appears at least once.
 service ReportService {
-  // Permission and MCP tool.
+  // List method (permission and resource type) and MCP tool.
   rpc ListReports(ListReportsRequest) returns (ListReportsResponse) {
-    option (edgekit.auth.v1.access) = {permission: "report:read"};
+    option (edgekit.auth.v1.access) = {
+      permission: "report:read"
+      resource_type: "report"
+    };
     option (edgekit.auth.v1.mcp_tool) = {description: "List the reports the caller may see, newest first."};
   }
 

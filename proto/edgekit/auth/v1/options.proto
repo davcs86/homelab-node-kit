@@ -16,6 +16,9 @@ message Access {
     // Only service principals may call. Must be true when set.
     bool service = 3;
   }
+  // Marks a list method: it returns resources of this type. Only with permission, and
+  // not when a request field carries the resource option.
+  string resource_type = 4;
 }
 
 // Exposes a unary method as an MCP tool.

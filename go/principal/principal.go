@@ -23,6 +23,9 @@ func (k Kind) String() string {
 	}
 }
 
+// InternalService names the tenant's own internal caller, the only one service-only methods admit.
+const InternalService = "internal"
+
 // Principal is who is calling: a user with roles, a named service, or anonymous.
 type Principal struct {
 	Kind     Kind

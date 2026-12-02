@@ -30,7 +30,10 @@ type Access struct {
 	//	*Access_Permission
 	//	*Access_Public
 	//	*Access_Service
-	Rule          isAccess_Rule `protobuf_oneof:"rule"`
+	Rule isAccess_Rule `protobuf_oneof:"rule"`
+	// Marks a list method: it returns resources of this type. Only with permission, and
+	// not when a request field carries the resource option.
+	ResourceType  string `protobuf:"bytes,4,opt,name=resource_type,json=resourceType,proto3" json:"resource_type,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -97,6 +100,13 @@ func (x *Access) GetService() bool {
 		}
 	}
 	return false
+}
+
+func (x *Access) GetResourceType() string {
+	if x != nil {
+		return x.ResourceType
+	}
+	return ""
 }
 
 type isAccess_Rule interface {
@@ -261,13 +271,14 @@ var File_edgekit_auth_v1_options_proto protoreflect.FileDescriptor
 
 const file_edgekit_auth_v1_options_proto_rawDesc = "" +
 	"\n" +
-	"\x1dedgekit/auth/v1/options.proto\x12\x0fedgekit.auth.v1\x1a google/protobuf/descriptor.proto\"h\n" +
+	"\x1dedgekit/auth/v1/options.proto\x12\x0fedgekit.auth.v1\x1a google/protobuf/descriptor.proto\"\x8d\x01\n" +
 	"\x06Access\x12 \n" +
 	"\n" +
 	"permission\x18\x01 \x01(\tH\x00R\n" +
 	"permission\x12\x18\n" +
 	"\x06public\x18\x02 \x01(\bH\x00R\x06public\x12\x1a\n" +
-	"\aservice\x18\x03 \x01(\bH\x00R\aserviceB\x06\n" +
+	"\aservice\x18\x03 \x01(\bH\x00R\aservice\x12#\n" +
+	"\rresource_type\x18\x04 \x01(\tR\fresourceTypeB\x06\n" +
 	"\x04rule\"+\n" +
 	"\aMcpTool\x12 \n" +
 	"\vdescription\x18\x01 \x01(\tR\vdescription\"\x1e\n" +

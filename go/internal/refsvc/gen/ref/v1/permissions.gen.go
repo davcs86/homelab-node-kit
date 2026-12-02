@@ -12,7 +12,7 @@ const (
 )
 
 var Methods = map[string]rpc.MethodAccess{
-	"/ref.v1.ReportService/ListReports":  {Permission: PermReportRead, MCPTool: true},
+	"/ref.v1.ReportService/ListReports":  {Permission: PermReportRead, ResourceType: "report", MCPTool: true},
 	"/ref.v1.ReportService/UpdateReport": {Permission: PermReportWrite, ResourceType: "report", ResourceField: "report_id"},
 	"/ref.v1.ReportService/GetStatus":    {Public: true},
 	"/ref.v1.ReportService/PurgeReports": {Service: true},

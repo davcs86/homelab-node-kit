@@ -162,8 +162,11 @@ func accessLiteral(a rpc.MethodAccess) string {
 	case a.Service:
 		parts = append(parts, "Service: true")
 	}
+	if a.ResourceType != "" {
+		parts = append(parts, "ResourceType: "+strconv.Quote(a.ResourceType))
+	}
 	if a.ResourceField != "" {
-		parts = append(parts, "ResourceType: "+strconv.Quote(a.ResourceType), "ResourceField: "+strconv.Quote(a.ResourceField))
+		parts = append(parts, "ResourceField: "+strconv.Quote(a.ResourceField))
 	}
 	if a.MCPTool {
 		parts = append(parts, "MCPTool: true")

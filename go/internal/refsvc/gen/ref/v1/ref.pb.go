@@ -472,9 +472,9 @@ const file_ref_v1_ref_proto_rawDesc = "" +
 	"\x13PurgeReportsRequest\x12.\n" +
 	"\x0folder_than_days\x18\x01 \x01(\x05B\x06\xbaH\x03\xc8\x01\x01R\rolderThanDays\".\n" +
 	"\x14PurgeReportsResponse\x12\x16\n" +
-	"\x06purged\x18\x01 \x01(\x05R\x06purged2\x9f\x03\n" +
-	"\rReportService\x12\x91\x01\n" +
-	"\vListReports\x12\x1a.ref.v1.ListReportsRequest\x1a\x1b.ref.v1.ListReportsResponse\"I\x8a\xb5\x18\r\n" +
+	"\x06purged\x18\x01 \x01(\x05R\x06purged2\xa7\x03\n" +
+	"\rReportService\x12\x99\x01\n" +
+	"\vListReports\x12\x1a.ref.v1.ListReportsRequest\x1a\x1b.ref.v1.ListReportsResponse\"Q\x8a\xb5\x18\x15\"\x06report\n" +
 	"\vreport:read\x92\xb5\x184\n" +
 	"2List the reports the caller may see, newest first.\x12]\n" +
 	"\fUpdateReport\x12\x1b.ref.v1.UpdateReportRequest\x1a\x1c.ref.v1.UpdateReportResponse\"\x12\x8a\xb5\x18\x0e\n" +

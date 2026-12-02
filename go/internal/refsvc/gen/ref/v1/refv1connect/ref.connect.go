@@ -48,7 +48,7 @@ const (
 
 // ReportServiceClient is a client for the ref.v1.ReportService service.
 type ReportServiceClient interface {
-	// Permission and MCP tool.
+	// List method (permission and resource type) and MCP tool.
 	ListReports(context.Context, *connect.Request[v1.ListReportsRequest]) (*connect.Response[v1.ListReportsResponse], error)
 	// Permission with a resource field.
 	UpdateReport(context.Context, *connect.Request[v1.UpdateReportRequest]) (*connect.Response[v1.UpdateReportResponse], error)
@@ -124,7 +124,7 @@ func (c *reportServiceClient) PurgeReports(ctx context.Context, req *connect.Req
 
 // ReportServiceHandler is an implementation of the ref.v1.ReportService service.
 type ReportServiceHandler interface {
-	// Permission and MCP tool.
+	// List method (permission and resource type) and MCP tool.
 	ListReports(context.Context, *connect.Request[v1.ListReportsRequest]) (*connect.Response[v1.ListReportsResponse], error)
 	// Permission with a resource field.
 	UpdateReport(context.Context, *connect.Request[v1.UpdateReportRequest]) (*connect.Response[v1.UpdateReportResponse], error)
