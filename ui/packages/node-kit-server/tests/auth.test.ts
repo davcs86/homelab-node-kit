@@ -1,0 +1,131 @@
+import { Code, ConnectError } from '@connectrpc/connect';
+import { isHttpError, type RequestEvent } from '@sveltejs/kit';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { auth, createApiClient, sessionHandle } from '../src/index.js';
+import {
+	CLIENT_ADDRESS,
+	DOWN_URL,
+	EXPIRES_AT,
+	INTERNAL_TOKEN,
+	PASSWORD,
+	SESSION_TOKEN,
+	USER,
+	USERNAME,
+	fakeEvent,
+	startStubApi
+} from './stub-api.js';
+
+const COOKIE = '__Secure-reports_session';
+let stub: Awaited<ReturnType<typeof startStubApi>>;
+let api: ReturnType<typeof createApiClient>;
+const down = createApiClient({
+	baseUrl: DOWN_URL,
+	internalToken: INTERNAL_TOKEN,
+	appName: 'reports'
+});
+
+beforeAll(async () => {
+	stub = await startStubApi();
+	api = createApiClient({
+		baseUrl: stub.baseUrl,
+		internalToken: INTERNAL_TOKEN,
+		appName: 'reports'
+	});
+});
+afterAll(() => stub.close());
+beforeEach(() => {
+	stub.state.fail = undefined;
+});
+
+const signedIn = () => fakeEvent({ cookies: { [COOKIE]: SESSION_TOKEN } });
+
+describe('auth', () => {
+	it('signIn sets the cookie and returns the user', async () => {
+		const { event, calls } = fakeEvent();
+		const user = await auth.signIn(event, api, { username: USERNAME, password: PASSWORD });
+		expect(user.id).toBe(USER.id);
+		expect(stub.state.seen.at(-1)!.body).toMatchObject({ clientAddress: CLIENT_ADDRESS });
+		expect(stub.state.seen.at(-1)!.headers['x-session-token']).toBeUndefined();
+		expect(calls).toEqual([
+			{
+				op: 'set',
+				name: COOKIE,
+				value: SESSION_TOKEN,
+				opts: { path: '/', httpOnly: true, secure: true, sameSite: 'lax', expires: EXPIRES_AT }
+			}
+		]);
+	});
+
+	it('signIn passes on a refusal and sets no cookie', async () => {
+		const { event, calls } = fakeEvent();
+		const err = await auth
+			.signIn(event, api, { username: USERNAME, password: 'wrong' })
+			.catch((e) => e);
+		expect(err).toBeInstanceOf(ConnectError);
+		expect(err.code).toBe(Code.Unauthenticated);
+		expect(calls).toEqual([]);
+	});
+
+	it('signOut revokes the session and clears the cookie', async () => {
+		const { event, jar } = signedIn();
+		await auth.signOut(event, api);
+		expect(stub.state.seen.at(-1)).toMatchObject({
+			procedure: 'SignOut',
+			body: { sessionToken: SESSION_TOKEN }
+		});
+		expect(jar.has(COOKIE)).toBe(false);
+	});
+
+	it('signOut clears the cookie even when the API is down', async () => {
+		const { event, jar, calls } = signedIn();
+		await auth.signOut(event, down);
+		expect(jar.has(COOKIE)).toBe(false);
+		expect(calls.map((c) => c.op)).toEqual(['delete']);
+	});
+
+	it('currentUser returns the user for a valid session', async () => {
+		const user = await auth.currentUser(signedIn().event, api);
+		expect(user?.username).toBe(USERNAME);
+	});
+
+	it('currentUser clears the cookie on unauthenticated', async () => {
+		const { event, jar } = fakeEvent({ cookies: { [COOKIE]: 'revoked' } });
+		expect(await auth.currentUser(event, api)).toBeNull();
+		expect(jar.has(COOKIE)).toBe(false);
+	});
+
+	it('currentUser keeps the cookie and throws 503 when the API is unavailable', async () => {
+		for (const [client, fail] of [
+			[down, undefined],
+			[api, Code.Unavailable]
+		] as const) {
+			stub.state.fail = fail;
+			const { event, jar } = signedIn();
+			const err = await auth.currentUser(event, client).catch((e) => e);
+			expect(isHttpError(err, 503)).toBe(true);
+			expect(jar.get(COOKIE)).toBe(SESSION_TOKEN);
+		}
+	});
+
+	it('currentUser returns null without a cookie and asks nothing', async () => {
+		const before = stub.state.seen.length;
+		expect(await auth.currentUser(fakeEvent().event, api)).toBeNull();
+		expect(stub.state.seen.length).toBe(before);
+	});
+});
+
+describe('sessionHandle', () => {
+	it('puts the user in locals, asking the API once and only when read', async () => {
+		const { event } = signedIn();
+		const before = stub.state.seen.length;
+		const resolve = async (e: RequestEvent) => {
+			expect(stub.state.seen.length).toBe(before);
+			const [a, b] = await Promise.all([e.locals.user, e.locals.user]);
+			expect(a?.id).toBe(USER.id);
+			expect(b).toBe(a);
+			return new Response('ok');
+		};
+		await sessionHandle(api)({ event, resolve });
+		expect(stub.state.seen.length).toBe(before + 1);
+	});
+});

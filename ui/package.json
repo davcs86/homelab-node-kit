@@ -1,0 +1,24 @@
+{
+	"private": true,
+	"type": "module",
+	"packageManager": "pnpm@10.28.0+sha512.05df71d1421f21399e053fde567cea34d446fa02c76571441bfc1c7956e98e363088982d940465fd34480d4d90a0668bc12362f8aa88000a64e83d0b0e47be48",
+	"scripts": {
+		"check": "pnpm -r check",
+		"lint": "prettier --check . && eslint .",
+		"format": "prettier --write .",
+		"test": "pnpm -r test",
+		"build": "pnpm -r build"
+	},
+	"devDependencies": {
+		"@eslint/js": "10.0.1",
+		"eslint": "10.15.0",
+		"eslint-config-prettier": "10.1.8",
+		"globals": "17.14.0",
+		"prettier": "3.10.1",
+		"typescript": "6.0.3",
+		"typescript-eslint": "8.73.0"
+	},
+	"engines": {
+		"node": ">=24"
+	}
+}

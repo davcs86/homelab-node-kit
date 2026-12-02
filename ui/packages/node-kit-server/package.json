@@ -1,0 +1,52 @@
+{
+	"name": "@hom3lab/node-kit-server",
+	"version": "0.0.0",
+	"description": "The SvelteKit server side of a node-kit tenant UI: environment, origin check, session cookie, API client, sign-in and health routes.",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/davcs86/homelab-node-kit.git",
+		"directory": "ui/packages/node-kit-server"
+	},
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"node": "./dist/index.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"dist"
+	],
+	"publishConfig": {
+		"access": "public"
+	},
+	"scripts": {
+		"build": "rm -rf dist && tsc -p tsconfig.build.json",
+		"check": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run"
+	},
+	"dependencies": {
+		"@bufbuild/protobuf": "2.17.0",
+		"@connectrpc/connect": "2.3.0",
+		"@connectrpc/connect-web": "2.3.0"
+	},
+	"peerDependencies": {
+		"@sveltejs/kit": "^3.1.1"
+	},
+	"devDependencies": {
+		"@connectrpc/connect-node": "2.3.0",
+		"@sveltejs/kit": "3.3.1",
+		"@sveltejs/vite-plugin-svelte": "7.3.1",
+		"@types/node": "24.19.2",
+		"svelte": "5.57.3",
+		"typescript": "6.0.3",
+		"vite": "8.3.8",
+		"vitest": "5.1.0"
+	},
+	"engines": {
+		"node": ">=24"
+	}
+}

@@ -17,6 +17,7 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `go/internal/refsvc/` | Reference service the kit's own tests run against, served in memory; its generated code is committed under `gen/` |
 | `codegen/Dockerfile` | The codegen image: buf and every plugin, pinned once (`protoc-gen-es` by `codegen/package-lock.json`) |
 | `go/cmd/nodekit/`, `go/scaffold/` | The scaffolder: `nodekit new`, `add`, `check`, `upgrade`, `gen`; templates under `go/scaffold/templates/`, the edge manifest schema vendored under `go/scaffold/edgeschema/` |
+| `ui/packages/node-kit-server/` | `@hom3lab/node-kit-server`, the SvelteKit server side of a tenant UI: environment, origin check, session cookie, the typed Connect client, sign-in and health routes; its generated code is committed under `src/gen/` |
 | `testdata/configs/` | The covering set of `nodekit.yaml` files that CI generates tenants from |
 
 A method without an `access` option fails code generation.
@@ -33,6 +34,13 @@ go test -race ./...
 The scaffold tests generate and test real tenant repositories: they need `buf`, `protoc-gen-go` and
 `protoc-gen-connect-go` on `PATH` at the versions in `codegen/Dockerfile`, and network access for Go modules
 and the protovalidate dependency.
+
+The UI packages (from `ui/`, Node 24 and pnpm):
+
+```sh
+pnpm install --frozen-lockfile
+pnpm check && pnpm lint && pnpm test && pnpm build
+```
 
 ## Generating a tenant
 
