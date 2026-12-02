@@ -22,7 +22,7 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `ui/packages/node-kit-server/` | `@hom3lab/node-kit-server`, the SvelteKit server side of a tenant UI: environment, origin check, session cookie, the typed Connect client, sign-in and health routes; its generated code is committed under `src/gen/` |
 | `testdata/configs/` | The covering set of `nodekit.yaml` files that CI generates tenants from |
 | `testdata/session-tokens.json` | Valid and invalid session tokens; `go/session` and `node-kit-server` are both tested against it |
-| `scripts/generated-ui-smoke.sh` | Kit CI only: builds and tests a throwaway generated copy's UI against this checkout's packed UI packages (it rewrites that copy's `ui/package.json`); refuses a git work tree, as `scripts/generated-ui-smoke-test.sh` checks |
+| `scripts/generated-ui-smoke.sh` | Kit CI only: builds and tests a throwaway generated copy's UI against this checkout's packed UI packages (it rewrites that copy's `ui/package.json`); `--legacy-roles` first strips user administration and scopes from its `roles.yaml` and requires those tests to skip; refuses a git work tree, as `scripts/generated-ui-smoke-test.sh` checks |
 | `skills/add-screen/` | How an agent adds a screen to a generated UI |
 
 A method without an `access` option fails code generation.

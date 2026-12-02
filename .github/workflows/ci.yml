@@ -193,3 +193,6 @@ jobs:
         run: |
           docker build -t tenant-ui:ci ui
           scripts/ui-smoke.sh tenant-ui:ci
+      - name: "UI: a role set without user administration or scopes skips those tests and passes"
+        if: steps.parts.outputs.ui == 'true'
+        run: scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant" --legacy-roles

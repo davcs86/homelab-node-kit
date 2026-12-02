@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { origin, person, sessionCookie, signIn } from './env';
+import { nobody, origin, ownAddress, person, sessionCookie, signIn } from './env';
 
 test('an anonymous visitor is sent to /login', async ({ page }) => {
 	for (const path of ['/', '/account', '/no-such-page']) {
@@ -9,15 +9,19 @@ test('an anonymous visitor is sent to /login', async ({ page }) => {
 	await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
 });
 
-test('a wrong password shows the error and keeps the username', async ({ page }) => {
-	await page.goto('/login');
-	await page.getByLabel('Username').fill(person.username);
-	await page.getByLabel('Password').fill(`${person.password}-wrong`);
-	await page.getByRole('button', { name: 'Sign in' }).click();
-	await expect(page.getByText('The username or password is not right')).toBeVisible();
-	await expect(page).toHaveURL('/login');
-	await expect(page.getByLabel('Username')).toHaveValue(person.username);
-	expect((await page.context().cookies()).map((c) => c.name)).not.toContain(sessionCookie);
+test.describe(() => {
+	test.use({ extraHTTPHeaders: ownAddress('auth: wrong password') });
+
+	test('a wrong password shows the error and keeps the username', async ({ page }) => {
+		await page.goto('/login');
+		await page.getByLabel('Username').fill(person.username);
+		await page.getByLabel('Password').fill(`${person.password}-wrong`);
+		await page.getByRole('button', { name: 'Sign in' }).click();
+		await expect(page.getByText('The username or password is not right')).toBeVisible();
+		await expect(page).toHaveURL('/login');
+		await expect(page.getByLabel('Username')).toHaveValue(person.username);
+		expect((await page.context().cookies()).map((c) => c.name)).not.toContain(sessionCookie);
+	});
 });
 
 test('signing in lands on the home page, which names the user', async ({ page }) => {
@@ -50,15 +54,19 @@ test('signing in again ends the session the browser held', async ({ page }) => {
 	await expect(page).toHaveURL('/login');
 });
 
-test('a failed sign-in leaves the session the browser holds working', async ({ page }) => {
-	await signIn(page, person);
-	await page.goto('/login');
-	await page.getByLabel('Username').fill(person.username);
-	await page.getByLabel('Password').fill(`${person.password}-wrong`);
-	await page.getByRole('button', { name: 'Sign in' }).click();
-	await expect(page.getByText('The username or password is not right')).toBeVisible();
-	await page.goto('/');
-	await expect(page.getByText(`Signed in as ${person.username}`)).toBeVisible();
+test.describe(() => {
+	test.use({ extraHTTPHeaders: ownAddress('auth: failed sign-in keeps the session') });
+
+	test('a failed sign-in leaves the session the browser holds working', async ({ page }) => {
+		await signIn(page, person);
+		await page.goto('/login');
+		await page.getByLabel('Username').fill(nobody());
+		await page.getByLabel('Password').fill(`${person.password}-wrong`);
+		await page.getByRole('button', { name: 'Sign in' }).click();
+		await expect(page.getByText('The username or password is not right')).toBeVisible();
+		await page.goto('/');
+		await expect(page.getByText(`Signed in as ${person.username}`)).toBeVisible();
+	});
 });
 
 test('a cross-origin POST to a form action is refused', async ({ request }) => {
@@ -84,8 +92,8 @@ test('a cross-origin POST to a form action is refused', async ({ request }) => {
 		expect(await json.text()).toBe('Bad origin');
 	}
 	const same = await request.post('/login', {
-		form: { username: person.username, password: `${person.password}-wrong` },
-		headers: { origin },
+		form: { username: nobody(), password: `${person.password}-wrong` },
+		headers: { origin, ...ownAddress('auth: same-origin post') },
 		maxRedirects: 0
 	});
 	expect(same.status()).toBe(401);

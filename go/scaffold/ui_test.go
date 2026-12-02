@@ -32,7 +32,7 @@ var adminPages = []string{
 	"ui/src/routes/(app)/admin/users/+page.server.ts", "ui/src/routes/(app)/admin/users/+page.svelte",
 	"ui/src/routes/(app)/admin/roles/+page.server.ts", "ui/src/routes/(app)/admin/roles/+page.svelte",
 	"ui/src/routes/(app)/account/tokens/+page.server.ts", "ui/src/routes/(app)/account/tokens/+page.svelte",
-	"ui/e2e/admin.spec.ts", "ui/e2e/access-tokens.spec.ts",
+	"ui/e2e/admin.spec.ts", "ui/e2e/tokens.spec.ts",
 }
 
 func manifestOf(t *testing.T, dir string) map[string]any {

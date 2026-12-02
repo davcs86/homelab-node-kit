@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { member, origin, person, signIn } from './env';
+import { adminSkipReason, member, origin, ownAddress, person, signIn } from './env';
 
 // One administrator at a time: the last test needs person to be the only one.
 test.describe.configure({ mode: 'serial' });
@@ -27,6 +27,9 @@ async function editRole(page: Page, username: string, checked: boolean) {
 
 test('an administrator creates, promotes, disables and enables a user', async ({ page, browser }) => {
 	await signIn(page, person);
+	const skip = await adminSkipReason(page);
+	test.skip(skip !== undefined, skip);
+	await page.goto('/');
 	await page.getByRole('link', { name: 'Users', exact: true }).click();
 	await expect(page).toHaveURL('/admin/users');
 	await expect(row(page, person.username)).toContainText('Active');
@@ -46,7 +49,10 @@ test('an administrator creates, promotes, disables and enables a user', async ({
 
 	await page.getByRole('button', { name: `Disable ${fresh.username}`, exact: true }).click();
 	await expect(user).toContainText('Disabled');
-	const elsewhere = await browser.newContext({ baseURL: origin });
+	const elsewhere = await browser.newContext({
+		baseURL: origin,
+		extraHTTPHeaders: ownAddress('admin: a disabled user cannot sign in')
+	});
 	const other = await elsewhere.newPage();
 	await other.goto('/login');
 	await other.getByLabel('Username').fill(fresh.username);
@@ -75,6 +81,8 @@ test('without the permission there is no admin navigation and the pages answer 4
 
 test('disabling the last administrator shows the lock-out and changes nothing', async ({ page }) => {
 	await signIn(page, person);
+	const skip = await adminSkipReason(page);
+	test.skip(skip !== undefined, skip);
 	await page.goto('/admin/users');
 	await page.getByRole('button', { name: `Disable ${person.username}`, exact: true }).click();
 	await expect(page.getByRole('alert')).toHaveText(/would leave no one able to manage users/);

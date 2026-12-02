@@ -1,15 +1,16 @@
 import { randomBytes } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { person, signIn } from './env';
+import { NO_SCOPE, person, signIn } from './env';
 
-// Named to run before the specs whose failed sign-ins count against the API's per-address limit.
 test('a person creates an access token, sees it once, and revokes it', async ({ page }) => {
 	const name = `e2e-${randomBytes(4).toString('hex')}`;
 	await signIn(page, person);
 	await page.getByRole('link', { name: 'Access tokens' }).click();
 	await expect(page).toHaveURL('/account/tokens');
+	const scopes = page.getByRole('group', { name: 'Scopes' }).getByRole('checkbox');
+	test.skip((await scopes.count()) === 0, NO_SCOPE);
 	await page.getByLabel('Name').fill(name);
-	await page.getByRole('group', { name: 'Scopes' }).getByRole('checkbox').first().check();
+	await scopes.first().check();
 	await page.getByRole('button', { name: 'Create token' }).click();
 
 	const shown = page.getByLabel('New token');

@@ -11,6 +11,8 @@ export default defineConfig({
 	retries: 0,
 	use: {
 		baseURL,
+		// scripts/ui-e2e.sh starts the UI reading the client address from this header, as the image does.
+		extraHTTPHeaders: { 'x-forwarded-for': '198.51.100.10' },
 		reducedMotion: 'reduce',
 		launchOptions: executablePath ? { executablePath } : {}
 	},

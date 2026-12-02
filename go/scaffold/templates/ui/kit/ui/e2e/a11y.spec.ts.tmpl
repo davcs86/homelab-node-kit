@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
-import { origin, person, signIn } from './env';
+import { adminSkipReason, origin, person, signIn } from './env';
 
 for (const theme of ['light', 'dark'] as const) {
 	test.describe(`${theme} theme`, () => {
@@ -18,6 +18,10 @@ for (const theme of ['light', 'dark'] as const) {
 		for (const path of ['/', '/account', '/account/tokens', '/admin/users', '/admin/roles']) {
 			test(`${path} passes axe`, async ({ page }) => {
 				await signIn(page, person);
+				if (path.startsWith('/admin/')) {
+					const skip = await adminSkipReason(page);
+					test.skip(skip !== undefined, skip);
+				}
 				await page.goto(path);
 				await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
 				expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);

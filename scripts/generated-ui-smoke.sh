@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Kit CI only: generated-ui-smoke.sh <generated-copy>, never a git work tree. Installs that copy's UI from this
-# checkout's packed UI packages; needs Go, pnpm and Chromium (PW_CHROMIUM, else installed here).
+# Kit CI only: generated-ui-smoke.sh <generated-copy> [--legacy-roles], never a git work tree. Installs that copy's UI
+# from this checkout's packed UI packages; needs Go, pnpm and Chromium (PW_CHROMIUM, else installed here).
+# --legacy-roles first strips the user-administration permissions and scopes from its roles.yaml: those tests must skip.
 set -euo pipefail
 
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
-TENANT="$(cd "${1:?usage: generated-ui-smoke.sh <tenant-dir>}" && pwd)"
+TENANT="$(cd "${1:?usage: generated-ui-smoke.sh <tenant-dir> [--legacy-roles]}" && pwd)"
+LEGACY="${2:-}"
+[ -z "$LEGACY" ] || [ "$LEGACY" = --legacy-roles ] || { echo "usage: generated-ui-smoke.sh <tenant-dir> [--legacy-roles]" >&2; exit 2; }
 PACKS="$TENANT/ui/.kit-packages"
 
 # It rewrites ui/package.json and deletes baselines, so it runs only where git positively says "no repository"
@@ -48,11 +51,24 @@ pkg.pnpm = { ...pkg.pnpm, overrides };
 fs.writeFileSync(file, JSON.stringify(pkg, null, '\t') + '\n');
 JS
 
+if [ -n "$LEGACY" ]; then
+  roles="$TENANT/api/acl/roles.yaml"
+  sed -e 's/, nodekit_users:read, nodekit_users:manage//' -e '/^# Scopes/,$d' "$roles" >"$roles.new"
+  mv "$roles.new" "$roles"
+  if grep -Eq '^[^#]*nodekit_users|^scopes:' "$roles"; then echo "--legacy-roles: could not strip $roles" >&2; exit 1; fi
+fi
+
 cd "$TENANT/ui"
 pnpm install --no-frozen-lockfile
 [ -n "${PW_CHROMIUM:-}" ] || pnpm exec playwright install --with-deps chromium
 pnpm check
-bash ../scripts/ui-e2e.sh
+E2E_LOG="$(mktemp)"
+bash ../scripts/ui-e2e.sh | tee "$E2E_LOG"
+if [ -n "$LEGACY" ]; then
+  grep -Eq '[0-9]+ skipped' "$E2E_LOG" || { echo "--legacy-roles: no test was skipped" >&2; exit 1; }
+  grep -E '^\s+-\s' "$E2E_LOG" >&2 || true
+fi
+rm -f "$E2E_LOG"
 
 # No baselines ship with the kit: writing them once proves the visual configuration runs.
 bash ../scripts/ui-e2e.sh visual --update-snapshots

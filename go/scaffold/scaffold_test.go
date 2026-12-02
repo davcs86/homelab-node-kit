@@ -864,3 +864,31 @@ func TestReferencesFollowConfig(t *testing.T) {
 		}
 	}
 }
+
+// legacyRoles is a roles.yaml written before the kit had user-administration permissions.
+const legacyRoles = "roles:\n  admin: [item:read, item:write]\n"
+
+// A tenant whose roles.yaml predates user administration upgrades cleanly and is told what to add.
+func TestUpgradeOfAnOlderRoleSetPrintsANotice(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	if n := Notices(dir); len(n) != 0 {
+		t.Fatalf("notices for the generated role set: %v", n)
+	}
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(RolesFile)), []byte(legacyRoles), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Upgrade(context.Background(), dir, "v0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if problems, err := Check(dir); err != nil || len(problems) > 0 {
+		t.Fatalf("after upgrade: problems %v, err %v", problems, err)
+	}
+	for _, cmd := range [][]string{{"tool", "nodekit", "upgrade"}, {"tool", "nodekit", "check"}} {
+		out := run(t, dir, "go", cmd...)
+		for _, want := range []string{"notice: " + RolesFile, "nodekit_users:read, nodekit_users:manage]"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("go %s printed no %q:\n%s", strings.Join(cmd, " "), want, out)
+			}
+		}
+	}
+}

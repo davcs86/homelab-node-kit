@@ -107,6 +107,18 @@ and the `(app)` layout gives each page `data.user` (`username`, `roles`) and `da
    ```
 
    Create what the test needs through the API, never as a fixed account or a literal password: the run's accounts
-   come from `ui/e2e/env.ts`. Run `pnpm check` and `pnpm test:e2e` in `ui/`; the script starts the API and the UI.
+   come from `ui/e2e/env.ts`. The API limits failed sign-ins per client address and per username, so a test that
+   fails a sign-in on purpose takes its own address and fails with a username no other test fails with:
+
+   ```ts
+   import { nobody, ownAddress } from './env';
+
+   test.describe(() => {
+   	test.use({ extraHTTPHeaders: ownAddress('items: a wrong password') }); // a label no other test uses
+   	test('…', async ({ page }) => {
+   		/* sign in as nobody() with any password */
+   	});
+   });
+   ``` Run `pnpm check` and `pnpm test:e2e` in `ui/`; the script starts the API and the UI.
    For a visual baseline add `ui/e2e/visual/items.visual.spec.ts`, run `pnpm test:visual:update`, look at the
    images and commit them.

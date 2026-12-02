@@ -84,6 +84,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			if err != nil {
 				return err
 			}
+			printNotices(stdout, root)
 			if len(problems) > 0 {
 				return fmt.Errorf("nodekit check:\n  %s", strings.Join(problems, "\n  "))
 			}
@@ -98,7 +99,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return inRoot(func(root string) error { return scaffold.Upgrade(ctx, root, version) })
+		return inRoot(func(root string) error {
+			if err := scaffold.Upgrade(ctx, root, version); err != nil {
+				return err
+			}
+			printNotices(stdout, root)
+			return nil
+		})
 	case "gen":
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 			return errUsage
@@ -106,6 +113,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return inRoot(func(root string) error { return scaffold.Gen(ctx, root) })
 	default:
 		return errUsage
+	}
+}
+
+func printNotices(w io.Writer, root string) {
+	for _, n := range scaffold.Notices(root) {
+		fmt.Fprintln(w, "notice:", n)
 	}
 }
 
