@@ -1,5 +1,6 @@
 import { Code, ConnectError } from '@connectrpc/connect';
 import { error, isHttpError, type HttpError } from '@sveltejs/kit';
+import { AdminRefusal_Reason, AdminRefusalSchema } from './gen/nodekit/identity/v1/admin_pb.js';
 
 // Fixed texts: the API's own message never reaches the browser.
 const ANSWERS: Partial<Record<Code, [number, string]>> = {
@@ -25,4 +26,13 @@ export function toHttpError(err: unknown): HttpError {
 	} catch (e) {
 		return e as HttpError;
 	}
+}
+
+/** Whether `err` is the API refusing a change that would leave no one able to manage users. */
+export function lastManagerRefused(err: unknown): boolean {
+	return (
+		err instanceof ConnectError &&
+		err.code === Code.FailedPrecondition &&
+		err.findDetails(AdminRefusalSchema).some((d) => d.reason === AdminRefusal_Reason.LAST_MANAGER)
+	);
 }

@@ -7,4 +7,8 @@ export { sessionCookie } from './cookie.js';
 export { createApiClient, type ApiClient, type ApiClientOptions, type Clients } from './client.js';
 export { auth, sessionHandle, type User } from './auth.js';
 export { healthRoutes } from './health.js';
-export { toHttpError } from './errors.js';
+export { toHttpError, lastManagerRefused } from './errors.js';
+export {
+	PermNodekitUsersManage,
+	PermNodekitUsersRead
+} from './gen/nodekit/identity/v1/permissions.gen.js';

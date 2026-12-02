@@ -3,6 +3,7 @@ import { createClient, type Client, type Interceptor } from '@connectrpc/connect
 import { createConnectTransport } from '@connectrpc/connect-web';
 import type { RequestEvent } from '@sveltejs/kit';
 import { sessionCookie } from './cookie.js';
+import { AccessTokenService, AdminService } from './gen/nodekit/identity/v1/admin_pb.js';
 import { SessionService } from './gen/nodekit/identity/v1/session_pb.js';
 
 // A call that takes longer fails as deadline_exceeded, which toHttpError answers with 503.
@@ -19,6 +20,8 @@ export type ApiClientOptions = {
 
 export type Clients = {
 	session: Client<typeof SessionService>;
+	admin: Client<typeof AdminService>;
+	accessTokens: Client<typeof AccessTokenService>;
 	service<S extends DescService>(desc: S): Client<S>;
 };
 
@@ -26,6 +29,8 @@ export type ApiClient = Clients & {
 	readonly appName: string;
 	/** Clients that also carry the signed-in user's session and the browser's address. */
 	forRequest(event: RequestEvent): Clients;
+	/** Clients that carry the browser's address but never a session: for the service-only SignIn and SignOut. */
+	forService(event: RequestEvent): Clients;
 	/** Whether the API's `/healthz` answers 200. */
 	apiHealthy(): Promise<boolean>;
 };
@@ -54,6 +59,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 		});
 		return {
 			session: createClient(SessionService, transport),
+			admin: createClient(AdminService, transport),
+			accessTokens: createClient(AccessTokenService, transport),
 			service: (desc) => createClient(desc, transport)
 		};
 	};
@@ -67,6 +74,9 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 				'x-client-address': event.getClientAddress(),
 				...(token === undefined ? {} : { 'x-session-token': token })
 			});
+		},
+		forService(event) {
+			return clients({ 'x-client-address': event.getClientAddress() });
 		},
 		async apiHealthy() {
 			try {

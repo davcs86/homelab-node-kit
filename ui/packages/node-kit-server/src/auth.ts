@@ -26,8 +26,9 @@ export const auth = {
 		api: ApiClient,
 		credentials: { username: string; password: string }
 	): Promise<User> {
-		const res = await api.session
-			.signIn({ ...credentials, clientAddress: event.getClientAddress() })
+		const res = await api
+			.forService(event)
+			.session.signIn({ ...credentials, clientAddress: event.getClientAddress() })
 			.catch((err: unknown) => {
 				throw toHttpError(err);
 			});
@@ -43,7 +44,7 @@ export const auth = {
 		sessionCookie.clear(event.cookies, api.appName);
 		if (token === undefined) return;
 		try {
-			await api.session.signOut({ sessionToken: token });
+			await api.forService(event).session.signOut({ sessionToken: token });
 		} catch {
 			// The browser is signed out either way; the session lapses at its expiry.
 		}

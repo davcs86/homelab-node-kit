@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createApiClient } from '../src/index.js';
+import { Code, ConnectError } from '@connectrpc/connect';
+import { createApiClient, lastManagerRefused } from '../src/index.js';
 import {
 	CLIENT_ADDRESS,
 	INTERNAL_TOKEN,
@@ -45,6 +46,47 @@ describe('createApiClient', () => {
 		const seen = stub.state.seen.at(-1)!;
 		expect(seen.headers['x-session-token']).toBeUndefined();
 		expect(seen.headers['x-client-address']).toEqual([CLIENT_ADDRESS]);
+	});
+
+	it('forService sends the client address and never a session', async () => {
+		const api = createApiClient({
+			baseUrl: stub.baseUrl,
+			internalToken: INTERNAL_TOKEN,
+			appName: 'reports'
+		});
+		const { event } = fakeEvent({ cookies: { '__Secure-reports_session': SESSION_TOKEN } });
+		await api.forService(event).session.signOut({ sessionToken: 'x' });
+		const seen = stub.state.seen.at(-1)!;
+		expect(seen.headers['authorization']).toEqual([`Bearer ${INTERNAL_TOKEN}`]);
+		expect(seen.headers['x-client-address']).toEqual([CLIENT_ADDRESS]);
+		expect(seen.headers['x-session-token']).toBeUndefined();
+	});
+
+	it('has clients for the admin and access-token services', async () => {
+		const api = createApiClient({
+			baseUrl: stub.baseUrl,
+			internalToken: INTERNAL_TOKEN,
+			appName: 'reports'
+		});
+		const { event } = fakeEvent({ cookies: { '__Secure-reports_session': SESSION_TOKEN } });
+		const clients = api.forRequest(event);
+		expect((await clients.admin.listRoles({})).roles.map((r) => r.name)).toEqual(['admin']);
+		expect(stub.state.seen.at(-1)!.headers['x-session-token']).toEqual([SESSION_TOKEN]);
+		expect((await clients.accessTokens.listTokens({})).grantableScopes).toEqual(['items.read']);
+	});
+
+	it('lastManagerRefused recognises the lock-out refusal only', async () => {
+		const api = createApiClient({
+			baseUrl: stub.baseUrl,
+			internalToken: INTERNAL_TOKEN,
+			appName: 'reports'
+		});
+		const refused = await api.admin
+			.setUserDisabled({ userId: 'u1', disabled: true })
+			.catch((e) => e);
+		expect(lastManagerRefused(refused)).toBe(true);
+		expect(lastManagerRefused(new ConnectError('x', Code.FailedPrecondition))).toBe(false);
+		expect(lastManagerRefused(new Error('x'))).toBe(false);
 	});
 
 	it('uses the fetch it is given', async () => {

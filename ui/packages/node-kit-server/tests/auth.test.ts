@@ -84,6 +84,15 @@ describe('auth', () => {
 		expect(jar.has(COOKIE)).toBe(false);
 	});
 
+	it('signOut forwards the client address and no session token', async () => {
+		const { event } = signedIn();
+		await auth.signOut(event, api);
+		const seen = stub.state.seen.at(-1)!;
+		expect(seen.procedure).toBe('SignOut');
+		expect(seen.headers['x-client-address']).toEqual([CLIENT_ADDRESS]);
+		expect(seen.headers['x-session-token']).toBeUndefined();
+	});
+
 	it('signOut clears the cookie even when the API is down', async () => {
 		const { event, jar, calls } = signedIn();
 		await auth.signOut(event, down);

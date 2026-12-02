@@ -5,6 +5,12 @@ import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
 import type { RequestEvent } from '@sveltejs/kit';
+import {
+	AccessTokenService,
+	AdminRefusal_Reason,
+	AdminRefusalSchema,
+	AdminService
+} from '../src/gen/nodekit/identity/v1/admin_pb.js';
 import { SessionService, UserSchema } from '../src/gen/nodekit/identity/v1/session_pb.js';
 
 export const INTERNAL_TOKEN = 'internal-token-of-at-least-32-characters';
@@ -28,7 +34,11 @@ const headersOf = (req: IncomingMessage) => {
 	return out;
 };
 
-/** An in-process SessionService that records every request; `fail` makes every RPC fail with that code. */
+const unimplemented = () => {
+	throw new ConnectError('not in the stub', Code.Unimplemented);
+};
+
+/** An in-process SessionService, with a few admin and token methods, that records every request; `fail` makes every RPC fail with that code. */
 export async function startStubApi() {
 	const state = { healthy: true, fail: undefined as Code | undefined, seen: [] as Seen[] };
 	let current: Record<string, string[]> = {};
@@ -37,7 +47,35 @@ export async function startStubApi() {
 		if (state.fail !== undefined) throw new ConnectError('secret internal detail', state.fail);
 	};
 	const handler = connectNodeAdapter({
-		routes: (router) =>
+		routes: (router) => {
+			router.service(AdminService, {
+				listRoles() {
+					record('ListRoles', {});
+					return { roles: [{ name: 'admin', permissions: ['nodekit_users:read'] }] };
+				},
+				setUserDisabled(req) {
+					record('SetUserDisabled', req);
+					throw new ConnectError('no other manager', Code.FailedPrecondition, undefined, [
+						{
+							desc: AdminRefusalSchema,
+							value: { reason: AdminRefusal_Reason.LAST_MANAGER }
+						}
+					]);
+				},
+				listUsers: unimplemented,
+				createUser: unimplemented,
+				resetPassword: unimplemented,
+				assignRole: unimplemented,
+				revokeRole: unimplemented
+			});
+			router.service(AccessTokenService, {
+				listTokens() {
+					record('ListTokens', {});
+					return { grantableScopes: ['items.read'] };
+				},
+				createToken: unimplemented,
+				revokeToken: unimplemented
+			});
 			router.service(SessionService, {
 				signIn(req) {
 					record('SignIn', req);
@@ -61,10 +99,9 @@ export async function startStubApi() {
 					}
 					return { user: USER };
 				},
-				changePassword() {
-					throw new ConnectError('not in the stub', Code.Unimplemented);
-				}
-			})
+				changePassword: unimplemented
+			});
+		}
 	});
 	const server = createServer((req, res) => {
 		if (req.url === '/healthz') {
