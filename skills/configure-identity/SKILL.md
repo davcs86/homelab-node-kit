@@ -39,7 +39,8 @@ every other group is ignored. So:
 Groups are read at each sign-in. After a change, every session and personal access token of that person keeps the
 roles of their last sign-in until they sign in through the provider again, or until they are disabled in the tenant;
 nothing syncs in the background. A sign-in whose groups give no role here is refused, and it clears the roles
-recorded before. Disabling a user in the tenant refuses their sign-in whatever their groups.
+recorded before. A sign-in or MCP token that carries no `groups` at all is refused and changes nothing: the
+provider must release the claim (`groups: true` on the client). Disabling a user in the tenant refuses their sign-in whatever their groups.
 
 ## Who gets an account
 

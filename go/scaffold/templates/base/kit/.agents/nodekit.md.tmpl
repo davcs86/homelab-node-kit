@@ -79,7 +79,8 @@
   are its `groups` claim's `[[.Name]]-<role>` groups, narrowed to its scopes; the provider answers no userinfo for
   an MCP client. The platform's provider puts no username in an MCP access token, so MCP never creates an
   account there: a person signs in once through the web app first (or an operator runs `admin create-external`);
-  until then MCP answers 403 naming that remedy. A provider that does put `preferred_username` in the access token
+  until then MCP answers 403 naming that remedy. A token granted `groups` but carrying no `groups` claim gets the
+  same 403, not `insufficient_scope`, and changes nothing. A provider that does put `preferred_username` in the access token
   gets an account on first MCP use. Personal access tokens are accepted too only with
   `MCP_ACCEPT_ACCESS_TOKENS=true`. `OIDC_ISSUER` and `MCP_OAUTH_ISSUER` must be the same issuer; the API refuses
   to start otherwise. The internal token is refused on the MCP listener, and no MCP caller can reach user
@@ -107,7 +108,8 @@
 - Roles come from the provider's groups `[[.Name]]-<role>` only, re-read at every sign-in through it: after a group
   is added or removed, every session and personal access token of that person keeps the roles of their last sign-in
   until they sign in again or are disabled here; nothing syncs in the background. A sign-in that finds no role group
-  is refused and clears the roles recorded before. Disabling a user here refuses their sign-in whatever their groups.
+  is refused and clears the roles recorded before; one that carries no `groups` at all (ID token and userinfo) is
+  refused without asking the API, and changes nothing. Disabling a user here refuses their sign-in whatever their groups.
   The provider also admits only people in the group `[[.Name]]`; the kit does nothing about that group.
 - Every role in `api/acl/roles.yaml` must be a valid group name: matching `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` and at
   most 32 characters (no `_` or `.`); `nodekit check` fails otherwise.
