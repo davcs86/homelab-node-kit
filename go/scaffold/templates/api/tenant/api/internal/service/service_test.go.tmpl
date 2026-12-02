@@ -1,0 +1,159 @@
+package service_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/davcs86/homelab-node-kit/go/acl"
+	"github.com/davcs86/homelab-node-kit/go/identity/local"
+	"github.com/davcs86/homelab-node-kit/go/rpc"
+	"github.com/davcs86/homelab-node-kit/go/session"
+	kitstore "github.com/davcs86/homelab-node-kit/go/store"
+
+	aclfiles "[[.Module]]/api/acl"
+	"[[.Module]]/api/internal/service"
+	"[[.Module]]/api/internal/store/migrations"
+	apiv1 "[[.Module]]/gen/[[.Pkg]]/v1"
+	apiv1connect "[[.Module]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
+)
+
+const internalToken = "test-internal-token-0123456789abcdef"
+
+type env struct {
+	db       *kitstore.DB
+	sessions *session.Manager
+	client   apiv1connect.[[.Service]]Client
+}
+
+// newEnv serves the service behind the kit's real chain over a fresh, migrated database.
+func newEnv(t *testing.T) env {
+	t.Helper()
+	ctx := context.Background()
+	roles, err := acl.LoadRoles(aclfiles.FS, "roles.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := kitstore.Open(ctx, kitstore.Config{Driver: "sqlite", DataDir: t.TempDir(), Name: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := migrations.Run(ctx, db, roles); err != nil {
+		t.Fatal(err)
+	}
+	internal, err := rpc.InternalTokenAuthenticator(internalToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := session.NewManager(db, internal, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := rpc.NewHandler(apiv1.Methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles),
+		rpc.WithLogger(slog.New(slog.NewJSONHandler(io.Discard, nil))))
+	mux := http.NewServeMux()
+	mux.Handle(apiv1connect.New[[.Service]]Handler(service.New(db), chain))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return env{db: db, sessions: sessions, client: apiv1connect.New[[.Service]]Client(srv.Client(), srv.URL)}
+}
+
+// signIn creates a user holding roles and returns a session token for them.
+func (e env) signIn(t *testing.T, username string, roles ...string) (userID, token string) {
+	t.Helper()
+	ctx := context.Background()
+	id, err := local.Create(ctx, e.db, username, "a test password, long enough", roles...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err = e.sessions.Create(ctx, id, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, token
+}
+
+func as[T any](token string, msg *T) *connect.Request[T] {
+	req := connect.NewRequest(msg)
+	req.Header().Set("Authorization", "Bearer "+internalToken)
+	req.Header().Set(rpc.SessionHeader, token)
+	return req
+}
+
+func TestGetStatusIsPublic(t *testing.T) {
+	res, err := newEnv(t).client.GetStatus(context.Background(), connect.NewRequest(&apiv1.GetStatusRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Msg.GetOk() {
+		t.Fatal("status is not ok")
+	}
+}
+
+func TestAdminCreatesAndListsItems(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signIn(t, "tester", "admin")
+	ctx := context.Background()
+	created, err := e.client.CreateItem(ctx, as(token, &apiv1.CreateItemRequest{Title: "first"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.client.ListItems(ctx, as(token, &apiv1.ListItemsRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Msg.GetItems()) != 1 || res.Msg.GetItems()[0].GetId() != created.Msg.GetItem().GetId() {
+		t.Fatalf("items %v, want the one created", res.Msg.GetItems())
+	}
+}
+
+func TestEmptyTitleIsInvalid(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signIn(t, "tester", "admin")
+	_, err := e.client.CreateItem(context.Background(), as(token, &apiv1.CreateItemRequest{}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("err %v, want invalid_argument", err)
+	}
+}
+
+func TestUserWithoutRoleIsDenied(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signIn(t, "tester")
+	_, err := e.client.CreateItem(context.Background(), as(token, &apiv1.CreateItemRequest{Title: "first"}))
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("err %v, want permission_denied", err)
+	}
+}
+[[- if .ACL.ResourceGrants]]
+
+func TestGrantShowsThatItemOnly(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	_, admin := e.signIn(t, "tester", "admin")
+	var ids []string
+	for _, title := range []string{"first", "second"} {
+		res, err := e.client.CreateItem(ctx, as(admin, &apiv1.CreateItemRequest{Title: title}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, res.Msg.GetItem().GetId())
+	}
+	viewer, token := e.signIn(t, "viewer")
+	if err := acl.Grant(ctx, e.db, viewer, "item", ids[0], "admin"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.client.ListItems(ctx, as(token, &apiv1.ListItemsRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Msg.GetItems()) != 1 || res.Msg.GetItems()[0].GetId() != ids[0] {
+		t.Fatalf("items %v, want only %s", res.Msg.GetItems(), ids[0])
+	}
+}
+[[- end]]

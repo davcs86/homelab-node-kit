@@ -1,0 +1,123 @@
+
+// Command [[.Name]]-api serves [[.Name]]'s API: serve | admin <verb> | migrate.
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/davcs86/homelab-node-kit/go/acl"
+	"github.com/davcs86/homelab-node-kit/go/admincli"
+	"github.com/davcs86/homelab-node-kit/go/app"
+	"github.com/davcs86/homelab-node-kit/go/config"
+	"github.com/davcs86/homelab-node-kit/go/health"
+	"github.com/davcs86/homelab-node-kit/go/rpc"
+	"github.com/davcs86/homelab-node-kit/go/session"
+	"github.com/davcs86/homelab-node-kit/go/store"
+
+	aclfiles "[[.Module]]/api/acl"
+	"[[.Module]]/api/internal/service"
+	"[[.Module]]/api/internal/store/migrations"
+	apiv1 "[[.Module]]/gen/[[.Pkg]]/v1"
+	apiv1connect "[[.Module]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
+)
+
+const (
+	listenAddr        = ":8080"
+	readHeaderTimeout = 10 * time.Second
+	sessionTTL        = 12 * time.Hour
+)
+
+// identitySources are the sources compiled in, from nodekit.yaml; AUTH_MODE selects one.
+var identitySources = []string{[[range $i, $s := .Identity]][[if $i]], [[end]]"[[$s]]"[[end]]}
+
+type settings struct {
+	DataDir  string `env:"DATA_DIR" default:"/data"`
+	AuthMode string `env:"AUTH_MODE" default:"[[.DefaultAuthMode]]"`
+}
+
+type serveSettings struct {
+	InternalAPIToken string `env:"INTERNAL_API_TOKEN,required"`
+}
+
+func main() {
+	if err := run(context.Background(), os.Args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer) error {
+	var cfg settings
+	if err := config.Load(getenv, &cfg); err != nil {
+		return err
+	}
+	if !slices.Contains(identitySources, cfg.AuthMode) {
+		return fmt.Errorf("config: AUTH_MODE must be one of %v", identitySources)
+	}
+	roles, err := acl.LoadRoles(aclfiles.FS, "roles.yaml")
+	if err != nil {
+		return err
+	}
+	var db *store.DB
+	defer func() {
+		if db != nil {
+			_ = db.Close()
+		}
+	}()
+	open := func(ctx context.Context) error {
+		var err error
+		if db, err = store.Open(ctx, store.Config{Driver: "[[.Store]]", DataDir: cfg.DataDir, Name: "[[.Name]]"}); err != nil {
+			return err
+		}
+		return migrations.Run(ctx, db, roles)
+	}
+	return app.Run(ctx, app.Spec{
+		Args:   args,
+		Stdout: stdout,
+		Serve: func(ctx context.Context, log *slog.Logger) ([]*http.Server, error) {
+			var s serveSettings
+			if err := config.Load(getenv, &s); err != nil {
+				return nil, err
+			}
+			if err := open(ctx); err != nil {
+				return nil, err
+			}
+			h, err := newHandler(db, roles, s.InternalAPIToken, log)
+			if err != nil {
+				return nil, err
+			}
+			return []*http.Server{{Addr: listenAddr, Handler: h, ReadHeaderTimeout: readHeaderTimeout}}, nil
+		},
+		Admin: func(ctx context.Context, args []string) error {
+			if err := open(ctx); err != nil {
+				return err
+			}
+			return admincli.Run(ctx, admincli.Env{DB: db, Roles: roles, Stdin: stdin, Stdout: stdout, Stderr: stderr}, args)
+		},
+		Migrate: open,
+	})
+}
+
+// newHandler serves the RPCs behind the kit's interceptor chain, and /healthz.
+func newHandler(db *store.DB, roles acl.RoleSet, internalToken string, log *slog.Logger) (http.Handler, error) {
+	internal, err := rpc.InternalTokenAuthenticator(internalToken)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err := session.NewManager(db, internal, sessionTTL)
+	if err != nil {
+		return nil, err
+	}
+	chain := rpc.NewHandler(apiv1.Methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles), rpc.WithLogger(log))
+	mux := http.NewServeMux()
+	mux.Handle(apiv1connect.New[[.Service]]Handler(service.New(db), chain))
+	mux.Handle("GET /healthz", health.Handler(db.Check()))
+	return mux, nil
+}

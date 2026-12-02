@@ -1,0 +1,10 @@
+
+// Package acl embeds roles.yaml, the roles and the permissions each holds.
+package acl
+
+import "embed"
+
+// FS holds roles.yaml.
+//
+//go:embed roles.yaml
+var FS embed.FS

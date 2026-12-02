@@ -1,0 +1,249 @@
+package scaffold
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"text/template"
+	"unicode"
+)
+
+// Header marks a kit-owned file; it is the first line, or the second after a shebang.
+const Header = "nodekit: generated, do not edit"
+
+// KitModule is the kit's Go module, which a tenant repository requires at its kit version.
+const KitModule = "github.com/davcs86/homelab-node-kit/go"
+
+// goVersion is the go directive of a tenant's go.mod; it follows the kit's.
+const goVersion = "1.27.4"
+
+// imageOwner owns the tenant's image repositories and the codegen image on ghcr.io.
+const imageOwner = "davcs86"
+
+// SumFile records the hash of every kit-owned file as nodekit last wrote it.
+const SumFile = "nodekit.sum"
+
+// ManifestFile is the tenant's manifest for the edge platform.
+const ManifestFile = "edge-tenant.yml"
+
+// Owner says who changes a file after it is first written.
+type Owner int
+
+const (
+	// Kit files carry Header and are rewritten by add, upgrade and gen; check fails when they drift.
+	Kit Owner = iota
+	// Tenant files are written once, when absent, and never touched again.
+	Tenant
+)
+
+// File is one generated file. Link, when set, makes it a symbolic link to Link and Data is unused.
+type File struct {
+	Path  string
+	Owner Owner
+	Data  []byte
+	Mode  fs.FileMode
+	Link  string
+}
+
+// Part is a unit of a tenant repository that nodekit.yaml's parts can select.
+type Part struct {
+	Files func(Config) ([]File, error)
+}
+
+var (
+	partsMu sync.RWMutex
+	parts   = map[string]Part{"api": {Files: templateFiles("api")}}
+)
+
+// RegisterPart makes a part available by name; registering a name twice panics.
+func RegisterPart(name string, p Part) {
+	partsMu.Lock()
+	defer partsMu.Unlock()
+	if _, ok := parts[name]; ok {
+		panic("scaffold: part " + name + " is already registered")
+	}
+	parts[name] = p
+}
+
+//go:embed all:templates
+var templates embed.FS
+
+// data is what the templates see.
+type data struct {
+	Config
+	// Pkg is the proto package's first segment and its directory; GoPkg is its Go package name.
+	Pkg, GoPkg, Service, Module string
+	ImageRepo, CodegenImage     string
+	DefaultAuthMode             string
+	Header                      string
+}
+
+func newData(cfg Config) data {
+	pascal := ""
+	for _, w := range strings.Split(cfg.Name, "-") {
+		r := []rune(w)
+		pascal += string(unicode.ToUpper(r[0])) + string(r[1:])
+	}
+	return data{
+		Config:          cfg,
+		Pkg:             strings.ReplaceAll(cfg.Name, "-", "_"),
+		GoPkg:           strings.ReplaceAll(cfg.Name, "-", "") + "v1",
+		Service:         pascal + "Service",
+		Module:          cfg.Name,
+		ImageRepo:       "ghcr.io/" + imageOwner + "/" + cfg.Name + "-api",
+		CodegenImage:    CodegenImage(cfg.Kit),
+		DefaultAuthMode: cfg.Identity[0],
+		Header:          Header,
+	}
+}
+
+// CodegenImage is the kit's codegen image at version.
+func CodegenImage(version string) string {
+	return "ghcr.io/" + imageOwner + "/homelab-node-kit/codegen:" + version
+}
+
+// templateFiles renders templates/<dir>/kit and templates/<dir>/tenant. In paths, __name__ and
+// __pkg__ stand for the tenant name and proto package; every file ends in .tmpl.
+func templateFiles(dir string) func(Config) ([]File, error) {
+	return func(cfg Config) ([]File, error) {
+		d := newData(cfg)
+		var out []File
+		for _, owner := range []Owner{Kit, Tenant} {
+			root := path.Join("templates", dir, map[Owner]string{Kit: "kit", Tenant: "tenant"}[owner])
+			if _, err := fs.Stat(templates, root); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			err := fs.WalkDir(templates, root, func(p string, e fs.DirEntry, err error) error {
+				if err != nil || e.IsDir() {
+					return err
+				}
+				src, err := templates.ReadFile(p)
+				if err != nil {
+					return err
+				}
+				rel := strings.TrimSuffix(strings.TrimPrefix(p, root+"/"), ".tmpl")
+				rel = strings.NewReplacer("__name__", d.Name, "__pkg__", d.Pkg).Replace(rel)
+				tmpl, err := template.New(p).Delims("[[", "]]").Option("missingkey=error").Parse(string(src))
+				if err != nil {
+					return err
+				}
+				var b bytes.Buffer
+				if err := tmpl.Execute(&b, d); err != nil {
+					return err
+				}
+				out = append(out, File{Path: rel, Owner: owner, Data: b.Bytes()})
+				return nil
+			})
+			if err != nil {
+				return nil, fmt.Errorf("scaffold: render %s: %w", dir, err)
+			}
+		}
+		return out, nil
+	}
+}
+
+// Render returns every file cfg generates, kit-owned ones with their header, sorted by path.
+func Render(cfg Config) ([]File, error) {
+	all, err := templateFiles("base")(cfg)
+	if err != nil {
+		return nil, err
+	}
+	all = append(all, File{Path: "CLAUDE.md", Owner: Kit, Link: "AGENTS.md"})
+	partsMu.RLock()
+	defer partsMu.RUnlock()
+	for _, name := range cfg.Parts {
+		p, ok := parts[name]
+		if !ok {
+			return nil, fmt.Errorf("scaffold: unknown part %q", name)
+		}
+		files, err := p.Files(cfg)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, files...)
+	}
+	seen := map[string]bool{}
+	for i := range all {
+		f := &all[i]
+		if seen[f.Path] {
+			return nil, fmt.Errorf("scaffold: %s is generated twice", f.Path)
+		}
+		seen[f.Path] = true
+		if f.Mode == 0 {
+			f.Mode = 0o644
+			if strings.HasSuffix(f.Path, ".sh") {
+				f.Mode = 0o755
+			}
+		}
+		if f.Owner == Kit && f.Link == "" {
+			if f.Data, err = withHeader(f.Path, f.Data); err != nil {
+				return nil, err
+			}
+		}
+	}
+	all = append(all, sumFile(all))
+	slices.SortFunc(all, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
+	return all, nil
+}
+
+// withHeader puts Header first, in the comment syntax of the file's language, after any shebang.
+func withHeader(p string, body []byte) ([]byte, error) {
+	var line string
+	switch ext := path.Ext(p); {
+	case ext == ".go" || ext == ".proto":
+		line = "// " + Header
+	case ext == ".md":
+		line = "<!-- " + Header + " -->"
+	case ext == ".sql":
+		line = "-- " + Header
+	case ext == ".yaml" || ext == ".yml" || ext == ".sh" || ext == ".lock" || ext == ".sum" ||
+		path.Base(p) == "Dockerfile" || path.Base(p) == ".dockerignore":
+		line = "# " + Header
+	default:
+		return nil, fmt.Errorf("scaffold: no comment syntax known for kit-owned %s", p)
+	}
+	if bytes.HasPrefix(body, []byte("#!")) {
+		shebang, rest, _ := bytes.Cut(body, []byte("\n"))
+		return slices.Concat(shebang, []byte("\n"+line+"\n"), rest), nil
+	}
+	return slices.Concat([]byte(line+"\n"), body), nil
+}
+
+// digest is what SumFile records for f.
+func digest(f File) string {
+	h := sha256.New()
+	if f.Link != "" {
+		h.Write([]byte("symlink:" + f.Link))
+	} else {
+		h.Write(f.Data)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func sumFile(files []File) File {
+	var kit []File
+	for _, f := range files {
+		if f.Owner == Kit {
+			kit = append(kit, f)
+		}
+	}
+	slices.SortFunc(kit, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
+	lines := make([]string, len(kit))
+	for i, f := range kit {
+		lines[i] = digest(f) + "  " + f.Path
+	}
+	return File{
+		Path:  SumFile,
+		Owner: Kit,
+		Mode:  0o644,
+		Data:  []byte("# " + Header + "\n" + strings.Join(lines, "\n") + "\n"),
+	}
+}

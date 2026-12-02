@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+package [[.Pkg]].v1;
+
+import "buf/validate/validate.proto";
+import "nodekit/auth/v1/options.proto";
+
+option go_package = "[[.Module]]/gen/[[.Pkg]]/v1;[[.GoPkg]]";
+
+// [[.Service]] is [[.Name]]'s API. Every method names who may call it.
+service [[.Service]] {
+  // Reports that the service is up. Anyone may call.
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse) {
+    option (nodekit.auth.v1.access) = {public: true};
+  }
+
+  // Adds an item.
+  rpc CreateItem(CreateItemRequest) returns (CreateItemResponse) {
+    option (nodekit.auth.v1.access) = {permission: "item:write"};
+  }
+
+  // Lists the items the caller may see.
+  rpc ListItems(ListItemsRequest) returns (ListItemsResponse) {
+    option (nodekit.auth.v1.access) = {
+      permission: "item:read"[[if .ACL.ResourceGrants]]
+      resource_type: "item"[[end]]
+    };
+  }
+}
+
+message Item {
+  string id = 1;
+  string title = 2;
+}
+
+message GetStatusRequest {}
+
+message GetStatusResponse {
+  bool ok = 1;
+}
+
+message CreateItemRequest {
+  string title = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 200
+  }];
+}
+
+message CreateItemResponse {
+  Item item = 1;
+}
+
+message ListItemsRequest {}
+
+message ListItemsResponse {
+  repeated Item items = 1;
+}

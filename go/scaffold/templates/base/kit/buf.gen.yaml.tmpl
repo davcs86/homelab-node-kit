@@ -1,0 +1,15 @@
+version: v2
+inputs:
+  - directory: proto
+    exclude_paths:
+      - proto/nodekit
+plugins:
+  - local: protoc-gen-go
+    out: .
+    opt: module=[[.Module]]
+  - local: protoc-gen-connect-go
+    out: .
+    opt: module=[[.Module]]
+  - local: protoc-gen-nodekit
+    out: .
+    opt: module=[[.Module]]

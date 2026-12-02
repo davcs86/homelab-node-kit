@@ -15,6 +15,8 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `go/app/`, `go/config/`, `go/health/` | Entry point (`serve`, `admin`, `migrate`), environment loading, `/healthz` |
 | `go/internal/refsvc/` | Reference service the kit's own tests run against, served in memory; its generated code is committed under `gen/` |
 | `codegen/Dockerfile` | The codegen image: buf and every plugin, pinned once |
+| `go/cmd/nodekit/`, `go/scaffold/` | The scaffolder: `nodekit new`, `add`, `check`, `upgrade`, `gen`; templates under `go/scaffold/templates/`, the edge manifest schema vendored under `go/scaffold/edgeschema/` |
+| `testdata/configs/` | The covering set of `nodekit.yaml` files that CI generates tenants from |
 
 A method without an `access` option fails code generation.
 
@@ -26,6 +28,23 @@ gofmt -l .
 go vet ./...
 go test -race ./...
 ```
+
+The scaffold tests generate and test real tenant repositories: they need `buf`, `protoc-gen-go` and
+`protoc-gen-connect-go` on `PATH` at the versions in `codegen/Dockerfile`, and network access for Go modules
+and the protovalidate dependency.
+
+## Generating a tenant
+
+```sh
+go -C go run ./cmd/nodekit new --config ../testdata/configs/api-local.yaml --kit-path "$PWD/go" /tmp/reports
+```
+
+`--kit-path` points the tenant's `go.mod` at this checkout until the kit is released. `nodekit new` ends by running
+`nodekit gen`, which uses the codegen image `ghcr.io/davcs86/homelab-node-kit/codegen:<kit>`; set
+`NODEKIT_CODEGEN=local` to use `buf` and the plugins on `PATH` instead. Inside a tenant the scaffolder runs as
+`go tool nodekit`, pinned by the tenant's `go.mod`. Files whose first line (second after a shebang) is
+`nodekit: generated, do not edit` belong to the kit; `nodekit.sum` records them, and `add` and `upgrade` refuse to
+run when one was edited. Every other file is written once and never touched again.
 
 ## Code generation
 

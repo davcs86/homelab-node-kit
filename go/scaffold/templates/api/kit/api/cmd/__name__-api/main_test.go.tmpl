@@ -1,0 +1,148 @@
+
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/davcs86/homelab-node-kit/go/acl"
+	"github.com/davcs86/homelab-node-kit/go/store"
+	"go.yaml.in/yaml/v3"
+
+	aclfiles "[[.Module]]/api/acl"
+	"[[.Module]]/api/internal/store/migrations"
+	apiv1 "[[.Module]]/gen/[[.Pkg]]/v1"
+)
+
+const testInternalToken = "test-internal-token-0123456789abcdef"
+
+func openDB(t *testing.T) (*store.DB, acl.RoleSet) {
+	t.Helper()
+	ctx := context.Background()
+	roles, err := acl.LoadRoles(aclfiles.FS, "roles.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(ctx, store.Config{Driver: "[[.Store]]", DataDir: t.TempDir(), Name: "[[.Name]]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := migrations.Run(ctx, db, roles); err != nil {
+		t.Fatal(err)
+	}
+	return db, roles
+}
+
+func newServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	db, roles := openDB(t)
+	h, err := newHandler(db, roles, testInternalToken, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestHealthz(t *testing.T) {
+	res, err := http.Get(newServer(t).URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestEveryNonPublicMethodRefusesAnonymousCallers(t *testing.T) {
+	srv := newServer(t)
+	for procedure, rule := range apiv1.Methods {
+		if rule.Public {
+			continue
+		}
+		res, err := http.Post(srv.URL+procedure, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s: status %d, want 401", procedure, res.StatusCode)
+		}
+	}
+}
+
+func TestMigrateCreatesNoUser(t *testing.T) {
+	db, _ := openDB(t)
+	var n int
+	if err := db.Reader().QueryRow(`SELECT count(*) FROM users`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("%d users after migrate, want 0", n)
+	}
+}
+
+func TestRolesTablesEqualRolesYAML(t *testing.T) {
+	db, _ := openDB(t)
+	b, err := aclfiles.FS.ReadFile("roles.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Roles map[string][]string `yaml:"roles"`
+	}
+	if err := yaml.Unmarshal(b, &file); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for role, perms := range file.Roles {
+		for _, p := range perms {
+			want = append(want, role+" "+p)
+		}
+	}
+	rows, err := db.Reader().Query(`SELECT role || ' ' || permission FROM role_permissions`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, s)
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("role_permissions %v, roles.yaml %v", got, want)
+	}
+}
+
+func TestServeRefusesAShortInternalToken(t *testing.T) {
+	getenv := func(k string) string {
+		return map[string]string{"DATA_DIR": t.TempDir(), "INTERNAL_API_TOKEN": "short"}[k]
+	}
+	err := run(context.Background(), []string{"serve"}, getenv, nil, io.Discard, io.Discard)
+	if err == nil || strings.Contains(err.Error(), "short") {
+		t.Fatalf("err %v: want a refusal that does not echo the token", err)
+	}
+}
+
+func TestUnknownAuthModeIsRefused(t *testing.T) {
+	getenv := func(k string) string { return map[string]string{"DATA_DIR": t.TempDir(), "AUTH_MODE": "nobody"}[k] }
+	err := run(context.Background(), []string{"migrate"}, getenv, nil, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "AUTH_MODE") {
+		t.Fatalf("err %v, want one naming AUTH_MODE", err)
+	}
+}

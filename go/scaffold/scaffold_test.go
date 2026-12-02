@@ -1,0 +1,582 @@
+package scaffold
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// The scaffold tests generate real repositories: they need buf, protoc-gen-go and
+// protoc-gen-connect-go on PATH (see README), and build protoc-gen-nodekit themselves.
+var kitPath string
+
+func TestMain(m *testing.M) {
+	code, err := setup(m)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(code)
+}
+
+func setup(m *testing.M) (int, error) {
+	var err error
+	if kitPath, err = filepath.Abs(".."); err != nil {
+		return 0, err
+	}
+	bin, err := os.MkdirTemp("", "nodekit-test-bin-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(bin)
+	build := exec.Command("go", "build", "-o", filepath.Join(bin, "protoc-gen-nodekit"), "./cmd/protoc-gen-nodekit")
+	build.Dir = kitPath
+	if out, err := build.CombinedOutput(); err != nil {
+		return 0, fmt.Errorf("build protoc-gen-nodekit: %v\n%s", err, out)
+	}
+	os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	os.Setenv(CodegenEnv, "local")
+	for _, tool := range []string{"buf", "protoc-gen-go", "protoc-gen-connect-go"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			return 0, fmt.Errorf("the scaffold tests need %s on PATH", tool)
+		}
+	}
+	for _, p := range testParts {
+		RegisterPart(p, Part{Files: testPartFiles(p)})
+	}
+	return m.Run(), nil
+}
+
+// testParts are registered by the tests only, to exercise add.
+var testParts = []string{"testpart", "otherpart"}
+
+func testPartFiles(name string) func(Config) ([]File, error) {
+	return func(cfg Config) ([]File, error) {
+		return []File{
+			{Path: name + "/wiring.yaml", Owner: Kit, Data: []byte("tenant: " + cfg.Name + "\n")},
+			{Path: name + "/notes.yaml", Owner: Tenant, Data: []byte("notes: []\n")},
+		}, nil
+	}
+}
+
+const baseConfig = `kit: v0.0.0
+name: reports
+parts: [api]
+store: sqlite
+identity: [local]
+acl: {resource_grants: false}
+service_auth: token
+exposure: private
+`
+
+func newRepo(t *testing.T, config string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "repo")
+	if err := New(context.Background(), dir, []byte(config), NewOptions{KitPath: kitPath}); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// coveringSet returns the files of testdata/configs, the configurations kit CI generates.
+func coveringSet(t *testing.T) map[string][]byte {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(kitPath, "..", "testdata", "configs", "*.yaml"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("no covering set: %v", err)
+	}
+	out := map[string][]byte{}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[filepath.Base(p)] = b
+	}
+	return out
+}
+
+var (
+	generatedOnce sync.Once
+	generated     map[string]string
+	generatedErr  error
+)
+
+// generatedRepos generates each covering configuration once for the tests that only read the result.
+func generatedRepos(t *testing.T) map[string]string {
+	t.Helper()
+	configs := coveringSet(t)
+	generatedOnce.Do(func() {
+		root, err := os.MkdirTemp("", "nodekit-covering-")
+		if err != nil {
+			generatedErr = err
+			return
+		}
+		generated = map[string]string{}
+		for name, cfg := range configs {
+			dir := filepath.Join(root, strings.TrimSuffix(name, ".yaml"))
+			if err := New(context.Background(), dir, cfg, NewOptions{KitPath: kitPath}); err != nil {
+				generatedErr = fmt.Errorf("%s: %w", name, err)
+				return
+			}
+			generated[name] = dir
+		}
+	})
+	if generatedErr != nil {
+		t.Fatal(generatedErr)
+	}
+	return generated
+}
+
+type entry struct {
+	mode fs.FileMode
+	data string
+}
+
+func snapshot(t *testing.T, dir string) map[string]entry {
+	t.Helper()
+	out := map[string]entry{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(p)
+			out[rel] = entry{mode: fs.ModeSymlink, data: target}
+			return err
+		}
+		b, err := os.ReadFile(p)
+		out[rel] = entry{mode: info.Mode().Perm(), data: string(b)}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func diffTrees(a, b map[string]entry) []string {
+	var diffs []string
+	for p, ea := range a {
+		if eb, ok := b[p]; !ok {
+			diffs = append(diffs, "only in first: "+p)
+		} else if ea != eb {
+			diffs = append(diffs, "differs: "+p)
+		}
+	}
+	for p := range b {
+		if _, ok := a[p]; !ok {
+			diffs = append(diffs, "only in second: "+p)
+		}
+	}
+	slices.Sort(diffs)
+	return diffs
+}
+
+func run(t *testing.T, dir string, name string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+	}
+	return string(out)
+}
+
+func TestNewIsDeterministic(t *testing.T) {
+	a, b := newRepo(t, baseConfig), newRepo(t, baseConfig)
+	if d := diffTrees(snapshot(t, a), snapshot(t, b)); len(d) > 0 {
+		t.Fatalf("two runs differ:\n%s", strings.Join(d, "\n"))
+	}
+}
+
+func TestGeneratedRepoBuildsAndTests(t *testing.T) {
+	for name, dir := range generatedRepos(t) {
+		t.Run(name, func(t *testing.T) {
+			if out := run(t, dir, "gofmt", "-l", "."); strings.TrimSpace(out) != "" {
+				t.Fatalf("gofmt: unformatted files:\n%s", out)
+			}
+			run(t, dir, "go", "vet", "./...")
+			run(t, dir, "go", "build", "./...")
+			run(t, dir, "go", "test", "-count=1", "./...")
+			run(t, dir, "go", "tool", "nodekit", "check")
+			run(t, dir, "bash", "scripts/edge-manifest-test.sh")
+		})
+	}
+}
+
+var (
+	emailLiteral = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
+	adminAsUser  = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\b(user|username|login)\b["']?\s*[:=,]\s*["']admin["']`),
+		regexp.MustCompile(`(?i)admin\s+create\s+["']?admin\b`),
+		regexp.MustCompile(`(?i)ADMIN_(USERNAME|USER|LOGIN|PASSWORD)`),
+	}
+	passwordLiteral = regexp.MustCompile(`(?i)password\s*[:=]\s*["'][^"'\s]+["']`)
+)
+
+func TestNoIdentityLiteral(t *testing.T) {
+	for name, dir := range generatedRepos(t) {
+		for p, e := range snapshot(t, dir) {
+			if strings.HasSuffix(p, "_test.go") || p == "go.sum" || e.mode == fs.ModeSymlink {
+				continue
+			}
+			if m := emailLiteral.FindString(e.data); m != "" {
+				t.Errorf("%s: %s: email literal %q", name, p, m)
+			}
+			for _, re := range adminAsUser {
+				if m := re.FindString(e.data); m != "" {
+					t.Errorf("%s: %s: admin as a username: %q", name, p, m)
+				}
+			}
+			if m := passwordLiteral.FindString(e.data); m != "" {
+				t.Errorf("%s: %s: password literal %q", name, p, m)
+			}
+		}
+	}
+}
+
+func TestCheckDetectsEditedKitFile(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	if problems, err := Check(dir); err != nil || len(problems) > 0 {
+		t.Fatalf("fresh repo: problems %v, err %v", problems, err)
+	}
+	tenantFile := filepath.Join(dir, "api", "internal", "service", "service.go")
+	appendTo(t, tenantFile, "\n// A tenant edit.\n")
+	if problems, err := Check(dir); err != nil || len(problems) > 0 {
+		t.Fatalf("after a tenant edit: problems %v, err %v", problems, err)
+	}
+	kitFile := filepath.Join("api", "cmd", "reports-api", "main.go")
+	appendTo(t, filepath.Join(dir, kitFile), "\n// An edit.\n")
+	problems, err := Check(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, kitFile) }) {
+		t.Fatalf("problems %v do not name %s", problems, kitFile)
+	}
+}
+
+func TestCheckDetectsKitVersionMismatch(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	cfgPath := filepath.Join(dir, ConfigFile)
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, bytes.Replace(b, []byte("kit: v0.0.0"), []byte("kit: v0.0.9"), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	problems, err := Check(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "go.mod") }) {
+		t.Fatalf("problems %v do not name go.mod", problems)
+	}
+}
+
+func appendTo(t *testing.T, path, text string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func tenantFiles(t *testing.T, dir string) map[string]entry {
+	t.Helper()
+	cfg, err := readConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Render(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := snapshot(t, dir)
+	out := map[string]entry{}
+	for _, f := range files {
+		if f.Owner == Tenant {
+			out[f.Path] = all[filepath.FromSlash(f.Path)]
+		}
+	}
+	for _, p := range []string{ConfigFile, "go.mod"} {
+		out[p] = all[p]
+	}
+	return out
+}
+
+func TestAddNeverTouchesTenantFiles(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	appendTo(t, filepath.Join(dir, "api", "internal", "service", "service.go"), "\n// A tenant edit.\n")
+	appendTo(t, filepath.Join(dir, "api", "acl", "roles.yaml"), "# A tenant edit.\n")
+	before := tenantFiles(t, dir)
+
+	if err := Add(context.Background(), dir, "testpart"); err != nil {
+		t.Fatal(err)
+	}
+	after := snapshot(t, dir)
+	for p, e := range before {
+		if p == ConfigFile {
+			continue
+		}
+		if after[filepath.FromSlash(p)] != e {
+			t.Errorf("add changed tenant-owned %s", p)
+		}
+	}
+	cfg, err := readConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cfg.Parts, "testpart") {
+		t.Fatalf("parts %v lack testpart", cfg.Parts)
+	}
+	for _, p := range []string{"testpart/wiring.yaml", "testpart/notes.yaml"} {
+		if _, ok := after[filepath.FromSlash(p)]; !ok {
+			t.Errorf("add did not write %s", p)
+		}
+	}
+	if problems, err := Check(dir); err != nil || len(problems) > 0 {
+		t.Fatalf("after add: problems %v, err %v", problems, err)
+	}
+
+	appendTo(t, filepath.Join(dir, "testpart", "notes.yaml"), "# A tenant edit.\n")
+	kitFile := filepath.Join("api", "Dockerfile")
+	appendTo(t, filepath.Join(dir, kitFile), "# An edit.\n")
+	before = snapshot(t, dir)
+	err = Add(context.Background(), dir, "otherpart")
+	if err == nil || !strings.Contains(err.Error(), kitFile) {
+		t.Fatalf("add over an edited kit file: err %v, want one naming %s", err, kitFile)
+	}
+	if d := diffTrees(before, snapshot(t, dir)); len(d) > 0 {
+		t.Fatalf("a refused add changed files:\n%s", strings.Join(d, "\n"))
+	}
+}
+
+func TestAddRefusesUnavailablePart(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	before := snapshot(t, dir)
+	for _, part := range []string{"ui", "mcp"} {
+		err := Add(context.Background(), dir, part)
+		if err == nil || !strings.Contains(err.Error(), "not available in this kit version") {
+			t.Errorf("add %s: err %v", part, err)
+		}
+	}
+	if d := diffTrees(before, snapshot(t, dir)); len(d) > 0 {
+		t.Fatalf("a refused add changed files:\n%s", strings.Join(d, "\n"))
+	}
+}
+
+func TestUpgradeRewritesOnlyKitFiles(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	appendTo(t, filepath.Join(dir, "api", "internal", "service", "service.go"), "\n// A tenant edit.\n")
+	before := tenantFiles(t, dir)
+	if err := Upgrade(context.Background(), dir, "v0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	after := snapshot(t, dir)
+	for p, e := range before {
+		if p == ConfigFile || p == "go.mod" {
+			continue
+		}
+		if after[filepath.FromSlash(p)] != e {
+			t.Errorf("upgrade changed tenant-owned %s", p)
+		}
+	}
+	cfg, err := readConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Kit != "v0.0.1" {
+		t.Fatalf("kit is %s after upgrade", cfg.Kit)
+	}
+	if !strings.Contains(after["go.mod"].data, KitModule+" v0.0.1") {
+		t.Fatalf("go.mod does not require the new kit version:\n%s", after["go.mod"].data)
+	}
+	if problems, err := Check(dir); err != nil || len(problems) > 0 {
+		t.Fatalf("after upgrade: problems %v, err %v", problems, err)
+	}
+
+	kitFile := filepath.Join("scripts", "smoke.sh")
+	appendTo(t, filepath.Join(dir, kitFile), "# An edit.\n")
+	before2 := snapshot(t, dir)
+	err = Upgrade(context.Background(), dir, "v0.0.2")
+	if err == nil || !strings.Contains(err.Error(), kitFile) {
+		t.Fatalf("upgrade over an edited kit file: err %v, want one naming %s", err, kitFile)
+	}
+	if d := diffTrees(before2, snapshot(t, dir)); len(d) > 0 {
+		t.Fatalf("a refused upgrade changed files:\n%s", strings.Join(d, "\n"))
+	}
+}
+
+func TestNewRefusesExistingFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "api"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "api", "Dockerfile"), []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := New(context.Background(), dir, []byte(baseConfig), NewOptions{KitPath: kitPath})
+	if err == nil || !strings.Contains(err.Error(), filepath.Join("api", "Dockerfile")) {
+		t.Fatalf("err %v, want one naming api/Dockerfile", err)
+	}
+}
+
+func TestRefusesUnknownChoice(t *testing.T) {
+	cases := []struct{ from, to, want string }{
+		{"parts: [api]", "parts: [api, web]", `unknown part "web"`},
+		{"parts: [api]", "parts: [api, ui]", `part "ui" is not available in this kit version`},
+		{"parts: [api]", "parts: [api, mcp]", `part "mcp" is not available in this kit version`},
+		{"parts: [api]", "parts: []", "parts must contain api"},
+		{"store: sqlite", "store: mysql", `unknown store "mysql"`},
+		{"store: sqlite", "store: postgres", `store "postgres" is not available in this kit version`},
+		{"identity: [local]", "identity: [local, kerberos]", `unknown identity source "kerberos"`},
+		{"identity: [local]", "identity: [ldap]", `identity source "ldap" is not available in this kit version`},
+		{"identity: [local]", "identity: [sso]", `identity source "sso" is not available in this kit version`},
+		{"identity: [local]", "identity: []", "identity must name at least one source"},
+		{"service_auth: token", "service_auth: mtls", "service_auth mtls"},
+		{"service_auth: token", "service_auth: magic", `unknown service_auth "magic"`},
+		{"exposure: private", "exposure: internet", `unknown exposure "internet"`},
+		{"name: reports", "name: Reports", `name "Reports"`},
+		{"kit: v0.0.0", "kit: latest", `kit "latest"`},
+		{"exposure: private\n", "exposure: private\ncolour: blue\n", "colour"},
+	}
+	for _, c := range cases {
+		cfg := strings.Replace(baseConfig, c.from, c.to, 1)
+		if cfg == baseConfig {
+			t.Fatalf("case %q changes nothing", c.to)
+		}
+		_, err := ParseConfig([]byte(cfg))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err %v, want one containing %s", c.to, err, c.want)
+		}
+	}
+	if _, err := ParseConfig([]byte(baseConfig)); err != nil {
+		t.Fatalf("base config: %v", err)
+	}
+}
+
+func TestCoveringSetCoversEveryAvailableChoice(t *testing.T) {
+	seen := map[string]bool{}
+	for name, b := range coveringSet(t) {
+		cfg, err := ParseConfig(b)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, p := range cfg.Parts {
+			seen["parts="+p] = true
+		}
+		for _, s := range cfg.Identity {
+			seen["identity="+s] = true
+		}
+		seen["store="+cfg.Store] = true
+		seen[fmt.Sprintf("resource_grants=%t", cfg.ACL.ResourceGrants)] = true
+	}
+	want := []string{"resource_grants=false", "resource_grants=true"}
+	for _, p := range AvailableParts() {
+		if !slices.Contains(testParts, p) {
+			want = append(want, "parts="+p)
+		}
+	}
+	for _, s := range AvailableStores {
+		want = append(want, "store="+s)
+	}
+	for _, s := range AvailableIdentitySources {
+		want = append(want, "identity="+s)
+	}
+	for _, w := range want {
+		if !seen[w] {
+			t.Errorf("no configuration in testdata/configs has %s", w)
+		}
+	}
+}
+
+func TestGeneratedManifestPassesThePlatformSchema(t *testing.T) {
+	for name, dir := range generatedRepos(t) {
+		b, err := os.ReadFile(filepath.Join(dir, ManifestFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateManifest(b); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	bad := "schema: 1\nname: reports\nimages: {}\nservices: {}\n"
+	if err := ValidateManifest([]byte(bad)); err == nil {
+		t.Fatal("a manifest without images or services passed")
+	}
+}
+
+// TestVendoredCopiesMatchKit keeps the templates' copies of kit files equal to their sources.
+func TestVendoredCopiesMatchKit(t *testing.T) {
+	repo := filepath.Join(kitPath, "..")
+	pairs := map[string]string{
+		"proto/nodekit/auth/v1/options.proto": "templates/base/kit/proto/nodekit/auth/v1/options.proto.tmpl",
+		"buf.lock":                            "templates/base/kit/buf.lock.tmpl",
+	}
+	for src, tmpl := range pairs {
+		want, err := os.ReadFile(filepath.Join(repo, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(tmpl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s differs from %s", tmpl, src)
+		}
+	}
+	codegen, err := os.ReadFile(filepath.Join(repo, "codegen", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dockerfile, err := os.ReadFile("templates/api/kit/api/Dockerfile.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(codegen), "\n") {
+		if strings.HasPrefix(line, "FROM ") {
+			image := strings.Fields(line)[1]
+			if !bytes.Contains(dockerfile, []byte(image)) {
+				t.Errorf("api/Dockerfile does not use the kit's pinned %s", image)
+			}
+		}
+	}
+	gomod, err := os.ReadFile(filepath.Join(kitPath, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(gomod, []byte("\ngo "+goVersion+"\n")) {
+		t.Errorf("goVersion %s is not the kit's go directive", goVersion)
+	}
+}
+
+func TestReadConfigFindsNothingOutsideARepo(t *testing.T) {
+	_, err := FindRoot(t.TempDir())
+	if !errors.Is(err, ErrNoConfig) {
+		t.Fatalf("err %v, want ErrNoConfig", err)
+	}
+}
