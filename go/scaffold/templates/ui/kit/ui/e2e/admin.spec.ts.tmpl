@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 [[end -]]
 import { expect, test, type Page } from '@playwright/test';
-import { adminSkipReason, member, [[if .HasLocal]]origin, ownAddress, [[end]]person, signIn } from './env';
+import { adminSkipReason, member, [[if .HasLocal]]origin, ownAddress, [[else]]memberRoleSkipReason, [[end]]person, signIn } from './env';
 
 // One administrator at a time: the last test needs person to be the only one.
 test.describe.configure({ mode: 'serial' });
@@ -74,6 +74,10 @@ test('an administrator creates, promotes, disables and enables a user', async ({
 test('without the permission there is no admin navigation and the pages answer 403', async ({
 	page
 }) => {
+[[- if not .HasLocal]]
+	const reason = memberRoleSkipReason();
+	test.skip(reason !== undefined, reason);
+[[- end]]
 	await signIn(page, member);
 	await expect(page.getByRole('link', { name: 'Access tokens' })).toBeVisible();
 	await expect(page.getByRole('link', { name: 'Users', exact: true })).toHaveCount(0);

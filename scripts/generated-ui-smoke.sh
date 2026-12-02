@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Kit CI only: generated-ui-smoke.sh <generated-copy> [--legacy-roles], never a git work tree. Installs that copy's UI
-# from this checkout's packed UI packages; needs Go, pnpm and Chromium (PW_CHROMIUM, else installed here).
-# --legacy-roles first strips the user-administration permissions and scopes from its roles.yaml: those tests must skip.
+# Kit CI only, on a copy outside git: generated-ui-smoke.sh <copy> [--legacy-roles|--without-member|--renamed-member].
+# Installs its UI from this checkout's packed packages (Go, pnpm, Chromium); each flag edits roles.yaml first.
 set -euo pipefail
 
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
-TENANT="$(cd "${1:?usage: generated-ui-smoke.sh <tenant-dir> [--legacy-roles]}" && pwd)"
-LEGACY="${2:-}"
-[ -z "$LEGACY" ] || [ "$LEGACY" = --legacy-roles ] || { echo "usage: generated-ui-smoke.sh <tenant-dir> [--legacy-roles]" >&2; exit 2; }
+USAGE="usage: generated-ui-smoke.sh <tenant-dir> [--legacy-roles|--without-member|--renamed-member]"
+TENANT="$(cd "${1:?$USAGE}" && pwd)"
+MODE="${2:-}"
+case "$MODE" in "" | --legacy-roles | --without-member | --renamed-member) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+LEGACY=""
+[ "$MODE" != --legacy-roles ] || LEGACY=1
 PACKS="$TENANT/ui/.kit-packages"
 
 # It rewrites ui/package.json and deletes baselines, so it runs only where git positively says "no repository"
@@ -51,8 +53,12 @@ pkg.pnpm = { ...pkg.pnpm, overrides };
 fs.writeFileSync(file, JSON.stringify(pkg, null, '\t') + '\n');
 JS
 
+roles="$TENANT/api/acl/roles.yaml"
+if [ "$MODE" = --without-member ] || [ "$MODE" = --renamed-member ]; then
+  grep -q '^  member:' "$roles" || { echo "$MODE: $roles has no member role" >&2; exit 1; }
+  if [ "$MODE" = --without-member ]; then sed -i '/^  member:/d' "$roles"; else sed -i 's/^  member:/  viewer:/' "$roles"; fi
+fi
 if [ -n "$LEGACY" ]; then
-  roles="$TENANT/api/acl/roles.yaml"
   sed -e 's/, nodekit_users:read, nodekit_users:manage//' -e '/^# Scopes/,$d' "$roles" >"$roles.new"
   mv "$roles.new" "$roles"
   if grep -Eq '^[^#]*nodekit_users|^scopes:' "$roles"; then echo "--legacy-roles: could not strip $roles" >&2; exit 1; fi
@@ -82,6 +88,29 @@ EOF
   # Without local passwords there is no user to create, so that test does not exist.
   if ! grep -Eq '^identity: *\[.*\blocal\b' "$TENANT/nodekit.yaml"; then
     expected="$(grep -v 'creates, promotes' <<<"$expected")"
+  fi
+fi
+# Without a role that lacks user administration, the single sign-on tests that need one skip.
+if [ "$MODE" = --without-member ] && grep -Eq '^identity: *\[.*\bsso\b' "$TENANT/nodekit.yaml"; then
+  expected="$(sort <<'EOF'
+sso.spec.ts › the provider signs a person in, with a session token the browser did not hold
+sso.spec.ts › a callback is spent at its first use: replaying it signs nobody in
+sso.spec.ts › a cross-origin POST starts no sign-in and no link, even with the session
+EOF
+)"
+  if grep -Eq '^identity: *\[.*\blocal\b' "$TENANT/nodekit.yaml"; then
+    expected="$(sort <<EOF
+$expected
+sso.spec.ts › a first sign-in under a local username creates nothing and asks to link
+sso.spec.ts › linking asks the provider for a fresh sign-in and attaches it to the signed-in user
+EOF
+)"
+  else
+    expected="$(sort <<EOF
+$expected
+admin.spec.ts › without the permission there is no admin navigation and the pages answer 403
+EOF
+)"
   fi
 fi
 if [ "$skipped" != "$expected" ]; then

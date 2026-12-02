@@ -72,6 +72,13 @@ export E2E_OIDC_CLIENT_ID E2E_OIDC_CLIENT_SECRET
 node ui/e2e/stub-issuer.ts >"$WORK/issuer.log" 2>&1 &
 ISSUER_PID=$!
 wait_for "$E2E_OIDC_ISSUER/healthz"
+# The tenant's own roles.yaml decides the groups people get: a role that manages users, and one that does not.
+roles="$("$WORK/api" admin roles | grep -v '^{' | tail -n +2)"
+manages='(^|,)nodekit_users:manage(,|$)'
+E2E_MANAGER_ROLE="$(awk -v m="$manages" '$2 ~ m { print $1; exit }' <<<"$roles")"
+E2E_MEMBER_ROLE="$(awk -v m="$manages" '$2 !~ m { print $1; exit }' <<<"$roles")"
+[ -n "$E2E_MANAGER_ROLE$E2E_MEMBER_ROLE" ] || { echo "api/acl/roles.yaml declares no role" >&2; exit 1; }
+export E2E_MANAGER_ROLE E2E_MEMBER_ROLE
 [[- end]]
 E2E_USERNAME="e2e-$(random 4)"
 E2E_MEMBER_USERNAME="e2e-$(random 4)"

@@ -64,6 +64,7 @@
   from `@hom3lab/node-kit-ui` and are restyled through its tokens; the kit's `add-screen` skill shows how.
 - `ui/pnpm-lock.yaml` is yours: run `pnpm install` in `ui/` once and commit it; CI and the image install from it
   with `--frozen-lockfile`. `nodekit upgrade` moves the two kit packages in `ui/package.json` to the kit version.
+  An upgrade that renames the session cookie (to `__Host-[[.Name]]_session`, from `__Secure-`) signs everyone out once.
 - `pnpm test:visual:update` in `ui/` writes the visual baselines to `ui/e2e/visual/__screenshots__/`; commit them.
 [[- end]]
 [[- if .HasMCP]]
