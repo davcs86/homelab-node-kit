@@ -26,8 +26,10 @@
   until they are merged. `scripts/edge-manifest-test.sh` validates the manifest against the platform's schema.
 - After changing a contract, run `go tool nodekit gen` (Docker; `NODEKIT_CODEGEN=local` uses `buf` and plugins on
   `PATH`) and commit `gen/`.
-- Signing in arrives with the UI part; until then the API admits the internal service, sessions created in tests and
-  the admin CLI.
+- People sign in through the kit's `nodekit.identity.v1.SessionService`, served beside your service. Only the UI
+  server calls the API: `SignIn` and `SignOut` with the internal token alone, every other call with the internal
+  token and the session as `X-Session-Token`; `WhoAmI` and `ChangePassword` need a session but no permission. Never
+  add a sign-in RPC of your own; in tests, sign in through it.
 - No person in code: no username, email or password literal outside tests, and no migration inserts a user. The first
   administrator is created on the running service with `[[.Name]]-api admin create <username> --role admin`, the
   password on stdin.

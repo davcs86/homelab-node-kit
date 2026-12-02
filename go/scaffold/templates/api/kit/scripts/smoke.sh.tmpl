@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the API image hardened as the edge runs it and checks health, the admin CLI and restarts.
+# Runs the API image hardened as the edge runs it and checks health, the admin CLI, signing in and restarts.
 # Needs Linux, bash, curl and a Docker daemon.
 set -euo pipefail
 
@@ -72,6 +72,22 @@ printf '%s\n' "$SECRET" | admin create "$PERSON" --role admin >/dev/null || fail
 list="$(users)" || fail "admin list" "exit $?"
 grep -q "^${PERSON} .*admin" <<<"$list" || fail "admin list" "${PERSON} with role admin not listed"
 pass "admin create makes the first administrator"
+
+# call POSTs stdin as JSON to an RPC (Connect protocol) as the UI server does, with a session if given.
+call() {
+  local headers=(-H "Content-Type: application/json" -H "Authorization: Bearer ${TOKEN}")
+  [ -z "${2:-}" ] || headers+=(-H "X-Session-Token: $2")
+  curl -fsS -X POST "${headers[@]}" --data-binary @- "http://127.0.0.1:${PORT}/$1"
+}
+
+answer="$(printf '{"username":"%s","password":"%s","clientAddress":"127.0.0.1"}' "$PERSON" "$SECRET" |
+  call nodekit.identity.v1.SessionService/SignIn)" || fail "sign in" "exit $?"
+session="$(sed -n 's/.*"sessionToken": *"\([^"]*\)".*/\1/p' <<<"$answer")"
+[ -n "$session" ] || fail "sign in" "no session token in the answer"
+pass "the administrator signs in"
+
+echo '{}' | call "[[.Pkg]].v1.[[.Service]]/ListItems" "$session" >/dev/null || fail "guarded method" "exit $?"
+pass "a guarded method accepts the session"
 
 docker restart "$NAME" >/dev/null
 wait_healthy "serve comes back after a restart"

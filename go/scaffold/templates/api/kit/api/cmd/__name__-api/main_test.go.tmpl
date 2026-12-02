@@ -5,19 +5,26 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"connectrpc.com/connect"
 	"[[.KitModule]]/acl"
+	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"
+	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
+	"[[.KitModule]]/identity/local"
+	"[[.KitModule]]/rpc"
 	"[[.KitModule]]/store"
 	"go.yaml.in/yaml/v3"
 
 	aclfiles "[[.ModulePath]]/api/acl"
 	"[[.ModulePath]]/api/internal/store/migrations"
 	apiv1 "[[.ModulePath]]/gen/[[.Pkg]]/v1"
+	apiv1connect "[[.ModulePath]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
 )
 
 const testInternalToken = "test-internal-token-0123456789abcdef"
@@ -40,20 +47,21 @@ func openDB(t *testing.T) (*store.DB, acl.RoleSet) {
 	return db, roles
 }
 
-func newServer(t *testing.T) *httptest.Server {
+func newServer(t *testing.T) (*httptest.Server, *store.DB) {
 	t.Helper()
 	db, roles := openDB(t)
-	h, err := newHandler(db, roles, testInternalToken, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	h, err := newHandler(db, roles, testInternalToken, "[[.DefaultAuthMode]]", slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, db
 }
 
 func TestHealthz(t *testing.T) {
-	res, err := http.Get(newServer(t).URL + "/healthz")
+	srv, _ := newServer(t)
+	res, err := http.Get(srv.URL + "/healthz")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,8 +72,10 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestEveryNonPublicMethodRefusesAnonymousCallers(t *testing.T) {
-	srv := newServer(t)
-	for procedure, rule := range apiv1.Methods {
+	srv, _ := newServer(t)
+	methods := maps.Clone(apiv1.Methods)
+	maps.Copy(methods, identityv1.Methods)
+	for procedure, rule := range methods {
 		if rule.Public {
 			continue
 		}
@@ -77,6 +87,27 @@ func TestEveryNonPublicMethodRefusesAnonymousCallers(t *testing.T) {
 		if res.StatusCode != http.StatusUnauthorized {
 			t.Errorf("%s: status %d, want 401", procedure, res.StatusCode)
 		}
+	}
+}
+
+func TestSignInGivesASessionForTheAPI(t *testing.T) {
+	srv, db := newServer(t)
+	ctx := context.Background()
+	const password = "a test password, long enough"
+	if _, err := local.Create(ctx, db, "tester", password, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	signIn := connect.NewRequest(&identityv1.SignInRequest{Username: "tester", Password: password, ClientAddress: "192.0.2.1"})
+	signIn.Header().Set("Authorization", "Bearer "+testInternalToken)
+	res, err := identityv1connect.NewSessionServiceClient(srv.Client(), srv.URL).SignIn(ctx, signIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := connect.NewRequest(&apiv1.ListItemsRequest{})
+	list.Header().Set("Authorization", "Bearer "+testInternalToken)
+	list.Header().Set(rpc.SessionHeader, res.Msg.GetSessionToken())
+	if _, err := apiv1connect.New[[.Service]]Client(srv.Client(), srv.URL).ListItems(ctx, list); err != nil {
+		t.Fatalf("a guarded method refused the session: %v", err)
 	}
 }
 

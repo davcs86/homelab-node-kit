@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -16,7 +17,11 @@ import (
 	"[[.KitModule]]/admincli"
 	"[[.KitModule]]/app"
 	"[[.KitModule]]/config"
+	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"
+	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
 	"[[.KitModule]]/health"
+	"[[.KitModule]]/identity/local"
+	"[[.KitModule]]/identity/sessionsvc"
 	"[[.KitModule]]/rpc"
 	"[[.KitModule]]/session"
 	"[[.KitModule]]/store"
@@ -89,7 +94,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 			if err := open(ctx); err != nil {
 				return nil, err
 			}
-			h, err := newHandler(db, roles, s.InternalAPIToken, log)
+			h, err := newHandler(db, roles, s.InternalAPIToken, cfg.AuthMode, log)
 			if err != nil {
 				return nil, err
 			}
@@ -105,8 +110,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	})
 }
 
-// newHandler serves the RPCs behind the kit's interceptor chain, and /healthz.
-func newHandler(db *store.DB, roles acl.RoleSet, internalToken string, log *slog.Logger) (http.Handler, error) {
+// newHandler serves the tenant's RPCs and the kit's session service behind one interceptor chain, and /healthz.
+func newHandler(db *store.DB, roles acl.RoleSet, internalToken, authMode string, log *slog.Logger) (http.Handler, error) {
 	internal, err := rpc.InternalTokenAuthenticator(internalToken)
 	if err != nil {
 		return nil, fmt.Errorf("config: INTERNAL_API_TOKEN: %w", err)
@@ -115,9 +120,21 @@ func newHandler(db *store.DB, roles acl.RoleSet, internalToken string, log *slog
 	if err != nil {
 		return nil, err
 	}
-	chain := rpc.NewHandler(apiv1.Methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles), rpc.WithLogger(log))
+	signIn, err := sessionsvc.New(db, local.NewSource(db), sessions, roles, authMode, log)
+	if err != nil {
+		return nil, err
+	}
+	methods := maps.Clone(apiv1.Methods)
+	for procedure, rule := range identityv1.Methods {
+		if _, taken := methods[procedure]; taken {
+			return nil, fmt.Errorf("the contracts and the kit both define %s", procedure)
+		}
+		methods[procedure] = rule
+	}
+	chain := rpc.NewHandler(methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles), rpc.WithLogger(log))
 	mux := http.NewServeMux()
 	mux.Handle(apiv1connect.New[[.Service]]Handler(service.New(db, log), chain))
+	mux.Handle(identityv1connect.NewSessionServiceHandler(signIn, chain))
 	mux.Handle("GET /healthz", health.Handler(db.Check()))
 	return mux, nil
 }

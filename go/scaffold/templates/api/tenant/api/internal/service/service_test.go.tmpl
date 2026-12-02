@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,7 +15,10 @@ import (
 
 	"connectrpc.com/connect"
 	"[[.KitModule]]/acl"
+	identityv1 "[[.KitModule]]/gen/nodekit/identity/v1"
+	"[[.KitModule]]/gen/nodekit/identity/v1/identityv1connect"
 	"[[.KitModule]]/identity/local"
+	"[[.KitModule]]/identity/sessionsvc"
 	"[[.KitModule]]/rpc"
 	"[[.KitModule]]/session"
 	kitstore "[[.KitModule]]/store"
@@ -30,7 +34,7 @@ const internalToken = "test-internal-token-0123456789abcdef"
 
 type env struct {
 	db       *kitstore.DB
-	sessions *session.Manager
+	sessions identityv1connect.SessionServiceClient
 	client   apiv1connect.[[.Service]]Client
 	log      *syncBuffer
 }
@@ -53,7 +57,8 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-// newEnv serves the service behind the kit's real chain over a fresh, migrated database.
+// newEnv serves the service and the kit's session service behind the kit's real chain over a fresh,
+// migrated database.
 func newEnv(t *testing.T) env {
 	t.Helper()
 	ctx := context.Background()
@@ -77,29 +82,44 @@ func newEnv(t *testing.T) env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chain := rpc.NewHandler(apiv1.Methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles),
-		rpc.WithLogger(slog.New(slog.NewJSONHandler(io.Discard, nil))))
+	discard := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	signIn, err := sessionsvc.New(db, local.NewSource(db), sessions, roles, sessionsvc.AuthModeLocal, discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	methods := maps.Clone(apiv1.Methods)
+	maps.Copy(methods, identityv1.Methods)
+	chain := rpc.NewHandler(methods, []rpc.Authenticator{internal, sessions}, acl.NewAuthorizer(db, roles), rpc.WithLogger(discard))
 	logs := &syncBuffer{}
 	mux := http.NewServeMux()
 	mux.Handle(apiv1connect.New[[.Service]]Handler(service.New(db, slog.New(slog.NewJSONHandler(logs, nil))), chain))
+	mux.Handle(identityv1connect.NewSessionServiceHandler(signIn, chain))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return env{db: db, sessions: sessions, client: apiv1connect.New[[.Service]]Client(srv.Client(), srv.URL), log: logs}
+	return env{
+		db:       db,
+		sessions: identityv1connect.NewSessionServiceClient(srv.Client(), srv.URL),
+		client:   apiv1connect.New[[.Service]]Client(srv.Client(), srv.URL),
+		log:      logs,
+	}
 }
 
-// signIn creates a user holding roles and returns a session token for them.
+// signIn creates a user holding roles, signs them in as the UI server does, and returns their session token.
 func (e env) signIn(t *testing.T, username string, roles ...string) (userID, token string) {
 	t.Helper()
 	ctx := context.Background()
-	id, err := local.Create(ctx, e.db, username, "a test password, long enough", roles...)
+	const password = "a test password, long enough"
+	id, err := local.Create(ctx, e.db, username, password, roles...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, _, err = e.sessions.Create(ctx, id, "local")
+	req := connect.NewRequest(&identityv1.SignInRequest{Username: username, Password: password, ClientAddress: "192.0.2.1"})
+	req.Header().Set("Authorization", "Bearer "+internalToken)
+	res, err := e.sessions.SignIn(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return id, token
+	return id, res.Msg.GetSessionToken()
 }
 
 func as[T any](token string, msg *T) *connect.Request[T] {
