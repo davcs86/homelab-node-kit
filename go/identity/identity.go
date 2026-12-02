@@ -9,8 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/davcs86/homelab-node-kit/go/store"
 )
@@ -287,7 +287,13 @@ func createExternal(ctx context.Context, tx *sql.Tx, username, issuer, subject s
 	if username == "" {
 		return "", ErrNoUsername
 	}
-	username = strings.ToLower(username)
+	// Any non-ASCII byte is refused before the case change: Unicode case folding maps distinct names to one.
+	for i := range len(username) {
+		if username[i] >= utf8.RuneSelf {
+			return "", ErrUsernameFormat
+		}
+	}
+	username = asciiLower(username)
 	if !UsernamePattern.MatchString(username) {
 		return "", ErrUsernameFormat
 	}
@@ -329,4 +335,15 @@ func writeTx(ctx context.Context, db *store.DB, change func(*sql.Tx) error) (err
 		return fmt.Errorf("identity: %w", err)
 	}
 	return nil
+}
+
+// asciiLower lowercases A to Z only; the caller has refused every non-ASCII byte.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }

@@ -81,7 +81,7 @@ type OAuthConfig struct {
 	Client *http.Client
 	// Accounts decides what becomes of a subject no user holds; empty means provision.
 	Accounts identity.ExternalAccounts
-	// Log receives the audit line of a provisioned user; nil discards it.
+	// Log receives the audit line of a provisioned user and a key fetch's panic; nil discards them.
 	Log *slog.Logger
 }
 
@@ -454,7 +454,10 @@ func (v *OAuthVerifier) refreshKeys(ctx context.Context, done chan struct{}) {
 	var userinfo string
 	err := errFetch
 	defer func() {
-		_ = recover()
+		if r := recover(); r != nil && v.cfg.Log != nil {
+			// The panic's type and message only: never the token or key material.
+			v.cfg.Log.ErrorContext(ctx, "mcp: key fetch panicked", slog.String("panic", fmt.Sprintf("%T: %v", r, r)))
+		}
 		v.mu.Lock()
 		if err == nil {
 			v.keys, v.userinfo, v.fetched = keys, userinfo, v.now()

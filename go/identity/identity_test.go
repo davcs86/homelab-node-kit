@@ -170,7 +170,7 @@ func TestExternalUsernamesFollowTheLocalPattern(t *testing.T) {
 	if _, err := local.Create(ctx, db, "ana", strings.Repeat("p", 16)); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{" ana", "ana ", "a na", "a/na", strings.Repeat("b", 65), "anä", ""} {
+	for _, name := range []string{" ana", "ana ", "a na", "a/na", strings.Repeat("b", 65), "anä", "", "\u212Aay", "\u0130ana"} {
 		_, err := identity.Provision(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s-" + name, Username: name})
 		if !errors.Is(err, identity.ErrUsernameFormat) && !(name == "" && errors.Is(err, identity.ErrNoUsername)) {
 			t.Errorf("provision %q: err %v", name, err)
@@ -191,5 +191,18 @@ func TestExternalUsernamesFollowTheLocalPattern(t *testing.T) {
 	}
 	if u, err := identity.Lookup(ctx, db, id); err != nil || u.Username != "bo.smith" {
 		t.Fatalf("stored %+v, %v; want the lowercased name", u, err)
+	}
+}
+
+// TestLocalUsernamesRefuseNonASCII: the local path never changes case, so a folded letter cannot pass.
+func TestLocalUsernamesRefuseNonASCII(t *testing.T) {
+	db, _ := kittest.Open(t)
+	for _, name := range []string{"Kay", "İana", "Kay"} {
+		if _, err := local.Create(context.Background(), db, name, strings.Repeat("p", 16)); !errors.Is(err, local.ErrUsernameFormat) {
+			t.Errorf("%q: err %v", name, err)
+		}
+	}
+	if n := count(t, db, "users"); n != 0 {
+		t.Fatalf("%d users", n)
 	}
 }

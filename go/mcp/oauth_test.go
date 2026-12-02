@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -377,6 +378,8 @@ func TestProvisionRefusesWithoutAUsableName(t *testing.T) {
 		"a trailing space":      e.issuer.token("sub-d", named("taken-name ")),
 		"a slash":               e.issuer.token("sub-e", named("a/b")),
 		"a non-ASCII letter":    e.issuer.token("sub-f", named("zoë")),
+		"a Kelvin sign":         e.issuer.token("sub-g", named("\u212Aay")),
+		"a dotted capital I":    e.issuer.token("sub-h", named("\u0130ana")),
 	} {
 		if r := e.listReports(t, tok); r.status != http.StatusForbidden {
 			t.Errorf("%s: status %d, want 403", name, r.status)
@@ -501,7 +504,7 @@ func (p *panicky) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // panickyVerifier is e's verifier with a transport that panics once on path.
-func panickyVerifier(t *testing.T, e *env, path string) *OAuthVerifier {
+func panickyVerifier(t *testing.T, e *env, path string, log *slog.Logger) *OAuthVerifier {
 	t.Helper()
 	client := e.issuer.srv.Client()
 	tr := &panicky{base: client.Transport, path: path}
@@ -509,7 +512,7 @@ func panickyVerifier(t *testing.T, e *env, path string) *OAuthVerifier {
 	client.Transport = tr
 	v, err := NewOAuthVerifier(OAuthConfig{
 		Issuer: e.issuer.URL(), Resource: resource, RequiredScope: tenant, GroupPrefix: tenant + "-",
-		Roles: e.roles, DB: e.db, Client: client,
+		Roles: e.roles, DB: e.db, Client: client, Log: log,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -532,7 +535,7 @@ func authWith(v *OAuthVerifier, token string) (err error) {
 func TestPanickingUserinfoFetchReleasesTheSubject(t *testing.T) {
 	e := oauthEnv(t)
 	e.issuer.setGroups(subject, tenant+"-reader")
-	v := panickyVerifier(t, e, "/userinfo")
+	v := panickyVerifier(t, e, "/userinfo", nil)
 	tok := e.issuer.token(subject, func(_, c map[string]any) { c["groups"] = nil })
 	done := make(chan error, 1)
 	go func() { done <- authWith(v, tok) }()
@@ -552,13 +555,38 @@ func TestPanickingUserinfoFetchReleasesTheSubject(t *testing.T) {
 // TestPanickingKeyFetchReleasesTheKeys: a panic in the key fetch is a failed fetch, not a stuck one.
 func TestPanickingKeyFetchReleasesTheKeys(t *testing.T) {
 	e := oauthEnv(t)
-	v := panickyVerifier(t, e, "/jwks")
+	var logs syncBuffer
+	v := panickyVerifier(t, e, "/jwks", slog.New(slog.NewJSONHandler(&logs, nil)))
 	tok := e.issuer.token(subject, nil)
 	if err := authWith(v, tok); !errors.Is(err, ErrIssuerUnavailable) {
 		t.Fatalf("first fetch panicked: err %v, want ErrIssuerUnavailable", err)
+	}
+	line := logs.String()
+	if !strings.Contains(line, `"msg":"mcp: key fetch panicked"`) || !strings.Contains(line, `"panic":"string: transport panic"`) {
+		t.Fatalf("no log line for the panic: %q", line)
+	}
+	if strings.Contains(line, strings.Split(tok, ".")[2]) {
+		t.Fatal("the log line carries the token")
 	}
 	e.clock.Advance(61 * time.Second)
 	if err := authWith(v, tok); err != nil {
 		t.Fatalf("after the panic: %v", err)
 	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
