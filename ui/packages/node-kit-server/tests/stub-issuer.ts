@@ -23,6 +23,8 @@ export type Behaviour = {
 		typ: string;
 	}>;
 	userinfoSub?: string;
+	/** A provider that wrongly lets a code be exchanged twice: only the relying party then stops a replay. */
+	reusableCodes?: boolean;
 	jwksFails?: boolean;
 	down?: boolean;
 	discoveryIssuer?: string;
@@ -109,7 +111,7 @@ export function createIssuer(now: () => number = Date.now) {
 				const form = new URLSearchParams(String(init.body));
 				const code = form.get('code') ?? '';
 				const g = codes.get(code);
-				codes.delete(code);
+				if (!b.reusableCodes) codes.delete(code);
 				const verifier = form.get('code_verifier') ?? '';
 				if (
 					!g ||

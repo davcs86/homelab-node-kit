@@ -1,7 +1,7 @@
 import { Code } from '@connectrpc/connect';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApiClient, createOidcFlow, safeReturnTo } from '../src/index.js';
-import { seal } from '../src/oidc/seal.js';
+import { seal, unseal } from '../src/oidc/seal.js';
 import { CLIENT_ID, CLIENT_SECRET, ISSUER, createIssuer } from './stub-issuer.js';
 import { INTERNAL_TOKEN, OIDC_TOKEN, SESSION_TOKEN, fakeEvent, startStubApi } from './stub-api.js';
 
@@ -86,6 +86,17 @@ describe('oidc sign-in', () => {
 			linkSessionToken: ''
 		});
 		expect(created()[0].headers['x-session-token']).toBeUndefined();
+	});
+
+	it('replaces a session the browser already held and ends it at the API', async () => {
+		const held = { [SESSION]: SESSION_TOKEN };
+		const b = await begin(undefined, 'login', held);
+		const { outcome, ev } = await finish({ ...b, cookies: { ...b.cookies, ...held } });
+		expect(outcome.ok).toBe(true);
+		expect(ev.jar.get(SESSION)).toBe(OIDC_TOKEN);
+		const ended = stub.state.seen.filter((s) => s.procedure === 'SignOut');
+		expect(ended).toHaveLength(1);
+		expect(ended[0].body).toMatchObject({ sessionToken: SESSION_TOKEN });
 	});
 
 	it('the transaction cookie is sealed, short-lived and scoped to /auth', async () => {
@@ -179,6 +190,16 @@ describe('oidc refusals', () => {
 		expect(created()).toHaveLength(1);
 	});
 
+	it('a replayed callback is refused even by a provider that would exchange its code again', async () => {
+		issuer.configure({ reusableCodes: true });
+		const b = await begin();
+		expect((await finish(b)).outcome.ok).toBe(true);
+		const replay = await finish(b);
+		expect(replay.outcome).toMatchObject({ ok: false, reason: 'failed' });
+		expect(replay.ev.jar.has(SESSION)).toBe(false);
+		expect(created()).toHaveLength(1);
+	});
+
 	it('a callback without the transaction cookie', async () => {
 		const b = await begin();
 		const { outcome } = await finish({ ...b, cookies: {} });
@@ -208,6 +229,19 @@ describe('oidc refusals', () => {
 			ok: false,
 			purpose: null
 		});
+		expect(created()).toHaveLength(0);
+	});
+
+	it('a transaction cookie whose ciphertext was edited is refused, even where it would still decode', async () => {
+		const b = await begin(undefined, 'login', {}, '/a');
+		const sealed = b.cookies[TXN];
+		const text = JSON.stringify(unseal(SEAL_KEY, sealed));
+		// AES-GCM encrypts as a stream: one flipped ciphertext bit flips that plaintext bit, here /a to /b.
+		const at = 12 + text.indexOf('"returnTo":"/a"') + '"returnTo":"/'.length;
+		const raw = Buffer.from(sealed, 'base64url');
+		raw[at] ^= 'a'.charCodeAt(0) ^ 'b'.charCodeAt(0);
+		const { outcome } = await finish({ ...b, cookies: { [TXN]: raw.toString('base64url') } });
+		expect(outcome).toMatchObject({ ok: false, purpose: null });
 		expect(created()).toHaveLength(0);
 	});
 
