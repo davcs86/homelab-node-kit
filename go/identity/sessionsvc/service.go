@@ -183,7 +183,9 @@ func (s *Service) CreateOIDCSession(ctx context.Context, req *connect.Request[id
 	case errors.Is(err, identity.ErrLinkRequired):
 		return nil, connect.NewError(connect.CodeAlreadyExists,
 			errors.New("a user with this username exists; sign in with its password and link the account"))
-	case errors.Is(err, identity.ErrDisabled), errors.Is(err, identity.ErrNoRole), errors.Is(err, identity.ErrNotLinked),
+	case errors.Is(err, identity.ErrNoRole):
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("no role in this tenant: none of your groups grants one"))
+	case errors.Is(err, identity.ErrDisabled), errors.Is(err, identity.ErrNotLinked),
 		errors.Is(err, identity.ErrNoUsername), errors.Is(err, identity.ErrUsernameFormat):
 		return nil, errNoAccess()
 	case err != nil:

@@ -290,7 +290,7 @@ func TestExternalIdentityOperations(t *testing.T) {
 	if _, err := admin.CreateExternalUser(ctx, host, "bo", iss, "s-new"); !errors.Is(err, identity.ErrLinkRequired) {
 		t.Fatalf("a taken username: %v", err)
 	}
-	got, err := admin.Admit(ctx, identity.Result{Issuer: iss, Subject: "s-cy", Username: "cy"}, "t-", identity.ProvisionAccounts, false)
+	got, err := admin.Admit(ctx, identity.Result{Issuer: iss, Subject: "s-cy", Username: "cy", Groups: []string{"t-reader"}}, "t-", identity.ProvisionAccounts, false)
 	if err != nil || got.ID != cy {
 		t.Fatalf("admission of an existing identity: %+v, %v", got, err)
 	}

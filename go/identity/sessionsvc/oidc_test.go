@@ -155,13 +155,24 @@ func TestGroupRemovalTakesEffectAtNextLogin(t *testing.T) {
 			t.Fatalf("after the next sign-in: %v", got)
 		}
 	}
-	// Removed from every role group: the holder still signs in, with no role.
-	third, err := e.create(person("sub-ana", "ana"))
-	if err != nil {
-		t.Fatal(err)
+	// Removed from every role group: the sign-in is refused, creates no session, and the sessions still open lose
+	// the roles of the sign-in before.
+	sessions := e.count(t, "sessions")
+	_, err = e.create(person("sub-ana", "ana", "other-reader", "ref"))
+	wantCode(t, err, connect.CodePermissionDenied)
+	if !strings.Contains(err.Error(), "no role in this tenant") {
+		t.Fatalf("refusal %v does not say why", err)
 	}
-	if got := e.whoAmI(t, third.GetSessionToken()).GetRoles(); len(got) != 0 {
-		t.Fatalf("with no group: %v", got)
+	if n := e.count(t, "sessions"); n != sessions {
+		t.Fatalf("a refused sign-in left %d sessions, want %d", n, sessions)
+	}
+	for _, tok := range []string{first.GetSessionToken(), second.GetSessionToken()} {
+		if got := e.whoAmI(t, tok).GetRoles(); len(got) != 0 {
+			t.Fatalf("an open session after the refused sign-in: %v", got)
+		}
+	}
+	if n := e.count(t, "users"); n != 1 {
+		t.Fatalf("%d users", n)
 	}
 }
 

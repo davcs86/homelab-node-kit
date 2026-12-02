@@ -294,9 +294,24 @@ func TestAdmitNeedsARoleToCreate(t *testing.T) {
 	if err != nil || !a.Created || a.Username != "ana" {
 		t.Fatalf("first sign-in: %+v, %v", a, err)
 	}
-	again, err := identity.Admit(ctx, db, identity.Admission{Result: res, Accounts: identity.ExistingAccounts})
+	again, err := identity.Admit(ctx, db, identity.Admission{Result: res, Roles: []string{"reader"}, Accounts: identity.ExistingAccounts})
 	if err != nil || again.ID != a.ID || again.Created {
-		t.Fatalf("holder with no role: %+v, %v", again, err)
+		t.Fatalf("holder: %+v, %v", again, err)
+	}
+	// A holder whose groups now give no role is refused, on either path, and their recorded roles are cleared.
+	for _, record := range []bool{true, false} {
+		if _, err := db.Writer().Exec(`INSERT INTO directory_roles (user_id, role) VALUES ($1, 'reader') ON CONFLICT DO NOTHING`, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := identity.Admit(ctx, db, identity.Admission{Result: res, Record: record}); !errors.Is(err, identity.ErrNoRole) {
+			t.Fatalf("record %t: holder with no role: %v, want ErrNoRole", record, err)
+		}
+		if r := count(t, db, "directory_roles"); r != 0 {
+			t.Fatalf("record %t: %d directory roles left", record, r)
+		}
+	}
+	if u := count(t, db, "users"); u != 1 {
+		t.Fatalf("%d users", u)
 	}
 }
 

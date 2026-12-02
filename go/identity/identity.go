@@ -203,7 +203,8 @@ var UsernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 var ErrUsernameFormat = fmt.Errorf("identity: an external username, lowercased, must match %s", UsernamePattern)
 
 var (
-	// ErrNoRole refuses to create a user for a person who holds none of this tenant's role groups.
+	// ErrNoRole refuses a person who holds none of this tenant's role groups: no user is created, and a holder's
+	// recorded roles are cleared.
 	ErrNoRole = errors.New("identity: the person holds none of this tenant's role groups")
 	// ErrNotLinked refuses a person no user holds when accounts are not provisioned.
 	ErrNotLinked = errors.New("identity: no user holds this identity; an operator must link it first")
@@ -226,9 +227,10 @@ type Admitted struct {
 	Created bool
 }
 
-// Admit returns the enabled holder of the admission's identity, else, under ProvisionAccounts and with at least one
-// role, creates one with no password in one write transaction. Otherwise it writes nothing: a disabled holder is
-// ErrDisabled, no role ErrNoRole, ExistingAccounts ErrNotLinked, another user's username ErrLinkRequired.
+// Admit returns the enabled holder of the admission's identity when it has at least one role, else, under
+// ProvisionAccounts and with at least one role, creates one with no password in one write transaction. Otherwise it
+// refuses: a disabled holder is ErrDisabled, no role ErrNoRole (a holder's recorded roles are cleared, nothing else
+// written), ExistingAccounts ErrNotLinked, another user's username ErrLinkRequired.
 func Admit(ctx context.Context, db *store.DB, a Admission) (Admitted, error) {
 	res := a.Result
 	if res.Issuer == "" || res.Subject == "" || res.Issuer == LocalIssuer {
@@ -246,11 +248,12 @@ func Admit(ctx context.Context, db *store.DB, a Admission) (Admitted, error) {
 	switch {
 	case err == nil && disabled:
 		return Admitted{}, ErrDisabled
-	case err == nil && !a.Record:
+	case err == nil && !a.Record && len(a.Roles) > 0:
 		return out, nil
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return Admitted{}, fmt.Errorf("identity: read identities: %w", err)
 	}
+	var noRole bool
 	err = writeTx(ctx, db, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `SELECT u.id, u.username, u.disabled FROM identities i JOIN users u ON u.id = i.user_id
 			WHERE i.issuer = $1 AND i.subject = $2`, res.Issuer, res.Subject).Scan(&out.ID, &out.Username, &disabled)
@@ -270,6 +273,11 @@ func Admit(ctx context.Context, db *store.DB, a Admission) (Admitted, error) {
 			}
 			out.Username, out.Created = FoldUsername(res.Username), true
 		}
+		// A holder in no role group keeps no stale roles: they are cleared and committed, then the person refused.
+		if len(a.Roles) == 0 {
+			noRole = true
+			return acl.SetDirectoryRoles(ctx, tx, out.ID, nil)
+		}
 		if !a.Record && !out.Created {
 			return nil
 		}
@@ -281,6 +289,9 @@ func Admit(ctx context.Context, db *store.DB, a Admission) (Admitted, error) {
 			errors.Is(aerr, ErrDisabled) {
 			return again, aerr
 		}
+	}
+	if err == nil && noRole {
+		err = ErrNoRole
 	}
 	if err != nil {
 		return Admitted{}, err

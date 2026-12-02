@@ -92,7 +92,7 @@ func (g Guard) check(next http.Handler) http.Handler {
 		case errors.Is(err, ErrInsufficientScope):
 			refuse(w, http.StatusForbidden, "insufficient scope", g.scopeChallenge())
 		case errors.Is(err, ErrNoAccount):
-			refuse(w, http.StatusForbidden, "no account", "")
+			refuse(w, http.StatusForbidden, noAccount, "")
 		case reason == "missing":
 			refuse(w, http.StatusUnauthorized, "unauthorized", g.challenge())
 		default:
@@ -143,6 +143,11 @@ func (g Guard) challenge(params ...string) string {
 	}
 	return "Bearer " + strings.Join(params, ", ")
 }
+
+// noAccount is every no-account refusal's one answer, so it tells nothing about the subject. The provider's MCP tokens
+// name no user, so an account comes from a web sign-in or an operator.
+const noAccount = "no usable account for this identity: sign in once through the web app (holding a role group), " +
+	"or ask an operator to create or link one"
 
 func refuse(w http.ResponseWriter, status int, msg, challenge string) {
 	if challenge != "" {

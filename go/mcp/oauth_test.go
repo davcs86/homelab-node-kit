@@ -130,9 +130,9 @@ func TestOAuthScopeNarrowsGroups(t *testing.T) {
 	if r := e.listReports(t, tok); !r.isError || !strings.HasPrefix(r.text, "permission_denied") {
 		t.Fatalf("got %+v", r)
 	}
-	// Groups of another tenant, or naming no role, grant nothing.
+	// Groups of another tenant, or naming no role, grant nothing: the holder is refused.
 	tok = e.issuer.token(subject, func(_, c map[string]any) { c["groups"] = []string{"other-reader", tenant + "-nope", "reader"} })
-	if r := e.listReports(t, tok); !r.isError || !strings.HasPrefix(r.text, "permission_denied") {
+	if r := e.listReports(t, tok); r.status != http.StatusForbidden {
 		t.Fatalf("got %+v", r)
 	}
 }
@@ -216,7 +216,7 @@ func TestRemovedGroupDeniedWithinCacheWindow(t *testing.T) {
 		t.Fatalf("userinfo read again within the cache window: %d, then %d", before, n)
 	}
 	e.clock.Advance(61 * time.Second)
-	if r := e.listReports(t, e.issuer.token(subject, viaUserinfo)); !r.isError || !strings.HasPrefix(r.text, "permission_denied") {
+	if r := e.listReports(t, e.issuer.token(subject, viaUserinfo)); r.status != http.StatusForbidden {
 		t.Fatalf("five minutes after the group was removed: %+v", r)
 	}
 }
@@ -641,7 +641,7 @@ func TestWithoutOpenIDGroupsComeFromTheTokenOnly(t *testing.T) {
 	e.issuer.setGroups(subject, tenant+"-reader")
 	e.issuer.setUserinfo("sub-new", "newbie", 0)
 	noGroups := func(_, c map[string]any) { c["groups"] = nil }
-	if r := e.listReports(t, e.issuer.token(subject, noGroups)); !r.isError || !strings.HasPrefix(r.text, "permission_denied") {
+	if r := e.listReports(t, e.issuer.token(subject, noGroups)); r.status != http.StatusForbidden {
 		t.Fatalf("a token without groups: %+v", r)
 	}
 	if r := e.listReports(t, e.issuer.token("sub-new", nil)); r.status != http.StatusForbidden {
@@ -654,4 +654,54 @@ func TestWithoutOpenIDGroupsComeFromTheTokenOnly(t *testing.T) {
 		t.Fatalf("%d users, want the linked one only", n)
 	}
 	reportIDs(t, e.listReports(t, e.issuer.token("sub-named", named("named"))))
+}
+
+// TestNoAccountNamesTheRemedy: a refused identity is told how to get an account, the same words whatever the cause,
+// so the answer says nothing about whether this subject is known.
+func TestNoAccountNamesTheRemedy(t *testing.T) {
+	e := oauthEnv(t)
+	disabled := e.ssoUser(t, "off", "sub-off")
+	if _, err := e.db.Writer().Exec(`UPDATE users SET disabled = TRUE WHERE id = $1`, disabled); err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	for _, tok := range []string{
+		e.issuer.token("sub-unnamed", nil),
+		e.issuer.token("sub-off", named("off")),
+		e.issuer.token(subject, func(_, c map[string]any) { c["groups"] = []string{"other-reader"} }),
+	} {
+		r := e.listReports(t, tok)
+		if r.status != http.StatusForbidden {
+			t.Fatalf("status %d, want 403", r.status)
+		}
+		bodies = append(bodies, r.text)
+	}
+	if bodies[0] != bodies[1] || bodies[1] != bodies[2] {
+		t.Fatalf("the refusals differ: %q", bodies)
+	}
+	for _, want := range []string{"sign in once through the web app", "ask an operator"} {
+		if !strings.Contains(bodies[0], want) {
+			t.Errorf("refusal %q does not say %q", bodies[0], want)
+		}
+	}
+}
+
+// TestHolderInNoRoleGroupLosesRecordedRoles: on MCP too, a holder whose token's groups give no role is refused and
+// the roles their last web sign-in recorded are cleared, so their sessions and access tokens lose them.
+func TestHolderInNoRoleGroupLosesRecordedRoles(t *testing.T) {
+	e := oauthEnv(t)
+	var id string
+	if err := e.db.Reader().QueryRow(`SELECT user_id FROM identities WHERE subject = $1`, subject).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Writer().Exec(`INSERT INTO directory_roles (user_id, role) VALUES ($1, 'reader')`, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.listReports(t, e.issuer.token(subject, func(_, c map[string]any) { c["groups"] = []string{"other-reader"} })); r.status != http.StatusForbidden {
+		t.Fatalf("status %d, want 403", r.status)
+	}
+	var n int
+	if err := e.db.Reader().QueryRow(`SELECT count(*) FROM directory_roles WHERE user_id = $1`, id).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d recorded roles left, %v", n, err)
+	}
 }

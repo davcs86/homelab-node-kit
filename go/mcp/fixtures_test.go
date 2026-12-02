@@ -446,6 +446,7 @@ func (e *env) rpc(t *testing.T, bearer, method string, params any) callResult {
 		t.Fatal(err)
 	}
 	if res.StatusCode != http.StatusOK {
+		out.text = string(raw)
 		return out
 	}
 	var msg struct {
