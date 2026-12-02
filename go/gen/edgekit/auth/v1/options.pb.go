@@ -124,7 +124,7 @@ type Access_Public struct {
 }
 
 type Access_Service struct {
-	// Only service principals may call. Must be true when set.
+	// Only the tenant's internal caller (service principal "internal") may call. Must be true when set.
 	Service bool `protobuf:"varint,3,opt,name=service,proto3,oneof"`
 }
 

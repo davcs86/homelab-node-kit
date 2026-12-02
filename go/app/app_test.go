@@ -88,3 +88,19 @@ func TestLogsAreJSON(t *testing.T) {
 		t.Fatalf("log output %q", buf.String())
 	}
 }
+
+func TestCommandErrorIsReturnedNotLogged(t *testing.T) {
+	var buf bytes.Buffer
+	spec := app.Spec{
+		Args:    []string{"migrate"},
+		Stdout:  &buf,
+		Migrate: func(context.Context) error { return errors.New("dial postgres://app:s3cret@db") },
+	}
+	err := app.Run(context.Background(), spec)
+	if err == nil || !bytes.Contains([]byte(err.Error()), []byte("s3cret")) {
+		t.Fatalf("error not returned: %v", err)
+	}
+	if bytes.Contains(buf.Bytes(), []byte("s3cret")) || !bytes.Contains(buf.Bytes(), []byte(`"command":"migrate"`)) {
+		t.Fatalf("log %q", buf.String())
+	}
+}

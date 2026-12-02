@@ -12,8 +12,7 @@ import (
 
 var durationType = reflect.TypeFor[time.Duration]()
 
-// Load fills the struct spec points to. Each field tagged `env:"NAME"` (or `env:"NAME,required"`)
-// is read with getenv, falling back to its `default:"..."` tag. Supported kinds: string, bool, int, time.Duration.
+// Load fills spec's fields tagged `env:"NAME"` or `env:"NAME,required"`, else from `default:"..."`.
 // An error names the variable and never contains its value.
 func Load(getenv func(string) string, spec any) error {
 	v := reflect.ValueOf(spec)
@@ -29,6 +28,10 @@ func Load(getenv func(string) string, spec any) error {
 			continue
 		}
 		name, opt, _ := strings.Cut(tag, ",")
+		if opt != "" && opt != "required" {
+			errs = append(errs, fmt.Errorf("config: %s: unknown tag option, the only one is required", name))
+			continue
+		}
 		if !f.IsExported() || !supported(f.Type) {
 			errs = append(errs, fmt.Errorf("config: %s: field %s must be exported and a string, bool, int or time.Duration", name, f.Name))
 			continue

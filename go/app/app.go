@@ -56,7 +56,8 @@ func Run(ctx context.Context, spec Spec) error {
 		return fmt.Errorf("unknown or unavailable subcommand %q; usage: serve | admin <verb> | migrate", cmd)
 	}
 	if err != nil {
-		log.Error("exit", slog.String("command", spec.Args[0]), slog.String("error", err.Error()))
+		// The error is returned, never logged: it may embed a DSN or token.
+		log.Error("exit: command failed", slog.String("command", spec.Args[0]))
 		return err
 	}
 	log.Info("exit", slog.String("command", spec.Args[0]))

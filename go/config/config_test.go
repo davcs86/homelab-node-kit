@@ -69,3 +69,13 @@ func TestSpecMustBeStructPointer(t *testing.T) {
 		t.Fatal("unsupported field type accepted")
 	}
 }
+
+func TestUnknownTagOptionRefused(t *testing.T) {
+	var s struct {
+		Token string `env:"API_TOKEN,requird"`
+	}
+	err := config.Load(env(nil), &s)
+	if err == nil || !strings.Contains(err.Error(), "API_TOKEN") {
+		t.Fatalf("error %v does not refuse the option naming API_TOKEN", err)
+	}
+}

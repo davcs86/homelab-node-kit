@@ -89,6 +89,19 @@ func (a *roleAuthz) Visible(_ context.Context, p principal.Principal, permission
 	return false, ids, nil
 }
 
+// consulted counts Allow and Visible calls together.
+func (a *roleAuthz) consulted() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.allows) + a.visible
+}
+
+func (a *roleAuthz) removeRole(role string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.roles, role)
+}
+
 func (a *roleAuthz) allowCalls() []allowCall {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -184,24 +197,45 @@ func TestUnauthenticated(t *testing.T) {
 	e := newEnv(t, refv1.Methods)
 	_, err := e.client.ListReports(context.Background(), connect.NewRequest(&refv1.ListReportsRequest{Limit: 10}))
 	wantCode(t, err, connect.CodeUnauthenticated)
+	_, err = e.client.UpdateReport(context.Background(), connect.NewRequest(&refv1.UpdateReportRequest{ReportId: "r1", Title: "x"}))
+	wantCode(t, err, connect.CodeUnauthenticated)
 
 	// An authenticator error refuses the call even on a public method; it never falls through.
 	_, err = e.client.GetStatus(context.Background(), withHeaders(&refv1.GetStatusRequest{}, "x-test-bad", "1"))
 	wantCode(t, err, connect.CodeUnauthenticated)
 
-	if n := len(e.authz.allowCalls()); n != 0 {
+	if n := e.authz.consulted(); n != 0 {
 		t.Fatalf("authorizer consulted %d times for unauthenticated calls", n)
 	}
 }
 
 func TestInvalidRequestIsRejectedBeforeAuthorize(t *testing.T) {
 	e := newEnv(t, refv1.Methods)
-	req := withHeaders(&refv1.ListReportsRequest{Limit: 0}, "x-test-user", "u1", "x-test-roles", "reader")
-	_, err := e.client.ListReports(context.Background(), req)
+	// ListReports is decided by Visible, UpdateReport by Allow; neither may be reached.
+	list := withHeaders(&refv1.ListReportsRequest{Limit: 0}, "x-test-user", "u1", "x-test-roles", "reader")
+	_, err := e.client.ListReports(context.Background(), list)
 	wantCode(t, err, connect.CodeInvalidArgument)
-	if n := len(e.authz.allowCalls()); n != 0 {
-		t.Fatalf("authorizer consulted %d times for an invalid request", n)
+	update := withHeaders(&refv1.UpdateReportRequest{ReportId: "r1", Title: ""}, "x-test-user", "u1", "x-test-roles", "editor")
+	_, err = e.client.UpdateReport(context.Background(), update)
+	wantCode(t, err, connect.CodeInvalidArgument)
+
+	if n := e.authz.consulted(); n != 0 {
+		t.Fatalf("authorizer consulted %d times for invalid requests", n)
 	}
+}
+
+func TestRemovedRoleDeniesTheNextCall(t *testing.T) {
+	e := newEnv(t, refv1.Methods)
+	call := func() error {
+		req := withHeaders(&refv1.UpdateReportRequest{ReportId: "r1", Title: "x"}, "x-test-user", "u1", "x-test-roles", "editor")
+		_, err := e.client.UpdateReport(context.Background(), req)
+		return err
+	}
+	if err := call(); err != nil {
+		t.Fatalf("editor refused: %v", err)
+	}
+	e.authz.removeRole("editor")
+	wantCode(t, call(), connect.CodePermissionDenied)
 }
 
 func TestServiceOnlyMethodRefusesUsers(t *testing.T) {
