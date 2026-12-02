@@ -132,6 +132,8 @@ func TestPermissionConstantsGenerated(t *testing.T) {
 		`"/test.v1.TestService/Status": {Public: true},`,
 		`"/test.v1.TestService/Purge":  {Service: true},`,
 		`"/test.v1.TestService/Me":     {Authenticated: true},`,
+		`_ "embed"`,
+		"//go:embed mcp_tools.gen.json\nvar MCPTools []byte",
 	} {
 		if !strings.Contains(goSrc, want) {
 			t.Errorf("permissions.gen.go lacks %q:\n%s", want, goSrc)

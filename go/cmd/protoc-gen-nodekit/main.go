@@ -197,6 +197,11 @@ func (p *goPackage) write(gen *protogen.Plugin) error {
 		g.P(strconv.Quote(m.procedure), ": {", accessLiteral(m.access), "},")
 	}
 	g.P("}")
+	g.Import("embed")
+	g.P("// MCPTools is mcp_tools.gen.json: the package's methods exposed as MCP tools.")
+	g.P("//")
+	g.P("//go:embed mcp_tools.gen.json")
+	g.P("var MCPTools []byte")
 
 	p.writeTS(gen)
 

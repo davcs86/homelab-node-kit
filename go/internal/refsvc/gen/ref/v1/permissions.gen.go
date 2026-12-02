@@ -3,6 +3,7 @@
 package refv1
 
 import (
+	_ "embed"
 	rpc "github.com/davcs86/homelab-node-kit/go/rpc"
 )
 
@@ -18,3 +19,8 @@ var Methods = map[string]rpc.MethodAccess{
 	"/ref.v1.ReportService/PurgeReports": {Service: true},
 	"/ref.v1.ReportService/GetCaller":    {Authenticated: true},
 }
+
+// MCPTools is mcp_tools.gen.json: the package's methods exposed as MCP tools.
+//
+//go:embed mcp_tools.gen.json
+var MCPTools []byte

@@ -3,6 +3,7 @@
 package identityv1
 
 import (
+	_ "embed"
 	rpc "github.com/davcs86/homelab-node-kit/go/rpc"
 )
 
@@ -27,3 +28,8 @@ var Methods = map[string]rpc.MethodAccess{
 	"/nodekit.identity.v1.SessionService/WhoAmI":          {Authenticated: true},
 	"/nodekit.identity.v1.SessionService/ChangePassword":  {Authenticated: true},
 }
+
+// MCPTools is mcp_tools.gen.json: the package's methods exposed as MCP tools.
+//
+//go:embed mcp_tools.gen.json
+var MCPTools []byte
