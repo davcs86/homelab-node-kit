@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/davcs86/homelab-node-kit/go/acl"
 	"github.com/davcs86/homelab-node-kit/go/identity"
 	"github.com/davcs86/homelab-node-kit/go/identity/local"
 	"github.com/davcs86/homelab-node-kit/go/internal/kittest"
@@ -58,7 +59,7 @@ func TestFindUserByIssuerAndSubjectOnly(t *testing.T) {
 	if _, err := identity.FindUser(ctx, db, identity.Result{Issuer: identity.LocalIssuer, Subject: "ana", Username: "ana"}); err == nil {
 		t.Fatal("found a user by username")
 	}
-	if err := useradmin.SetDisabled(ctx, db, id, true); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, id, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := identity.FindUser(ctx, db, res); !errors.Is(err, identity.ErrDisabled) {

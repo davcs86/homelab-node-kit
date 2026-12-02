@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -32,7 +33,7 @@ const usage = `usage: admin <verb>
   token create <username> --name <name> --scope <scope> [--scope <scope> ...] --ttl <duration>`
 
 // Env is what the verbs act on. Passwords are read from Stdin only; nothing secret is written
-// except a new access token, once, to Stdout.
+// except a new access token, once, to Stdout. Each change writes one audit line to Stderr.
 type Env struct {
 	DB     *store.DB
 	Roles  acl.RoleSet
@@ -42,6 +43,15 @@ type Env struct {
 }
 
 var errUsage = errors.New("admin: invalid arguments; see usage")
+
+// ops returns the shared operations; their audit lines go to Stderr, so Stdout stays as it was.
+func ops(env Env) *useradmin.Admin {
+	w := env.Stderr
+	if w == nil {
+		w = io.Discard
+	}
+	return useradmin.New(env.DB, env.Roles, slog.New(slog.NewJSONHandler(w, nil)))
+}
 
 // Run runs the verb in args, which excludes the word "admin".
 func Run(ctx context.Context, env Env, args []string) error {
@@ -74,7 +84,7 @@ func run(ctx context.Context, env Env, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := useradmin.SetDisabled(ctx, env.DB, id, verb == "disable"); err != nil {
+		if err := ops(env).SetDisabled(ctx, useradmin.HostOperator, id, verb == "disable"); err != nil {
 			return err
 		}
 		fmt.Fprintf(env.Stdout, "%sd %s\n", verb, pos[0])
@@ -92,7 +102,7 @@ func run(ctx context.Context, env Env, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := useradmin.ResetPassword(ctx, env.DB, id, pw); err != nil {
+		if err := ops(env).ResetPassword(ctx, useradmin.HostOperator, id, pw); err != nil {
 			return err
 		}
 		fmt.Fprintf(env.Stdout, "password reset for %s; their sessions are revoked\n", pos[0])
@@ -107,9 +117,9 @@ func run(ctx context.Context, env Env, args []string) error {
 			return err
 		}
 		if verb == "assign" {
-			err = useradmin.AssignRole(ctx, env.DB, id, pos[1])
+			err = ops(env).AssignRole(ctx, useradmin.HostOperator, id, pos[1])
 		} else {
-			err = useradmin.RevokeRole(ctx, env.DB, id, pos[1])
+			err = ops(env).RevokeRole(ctx, useradmin.HostOperator, id, pos[1])
 		}
 		if err != nil {
 			return err
@@ -126,9 +136,9 @@ func run(ctx context.Context, env Env, args []string) error {
 			return err
 		}
 		if verb == "grant" {
-			err = acl.Grant(ctx, env.DB, id, pos[1], pos[2], pos[3])
+			err = ops(env).Grant(ctx, useradmin.HostOperator, id, pos[1], pos[2], pos[3])
 		} else {
-			err = acl.Ungrant(ctx, env.DB, id, pos[1], pos[2], pos[3])
+			err = ops(env).Ungrant(ctx, useradmin.HostOperator, id, pos[1], pos[2], pos[3])
 		}
 		if err != nil {
 			return err
@@ -181,7 +191,7 @@ func create(ctx context.Context, env Env, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := local.Create(ctx, env.DB, pos[0], pw, role); err != nil {
+	if _, err := ops(env).CreateUser(ctx, useradmin.HostOperator, pos[0], pw, role); err != nil {
 		return err
 	}
 	fmt.Fprintf(env.Stdout, "created %s with role %s\n", pos[0], role)
@@ -205,7 +215,7 @@ func readPassword(r io.Reader) (string, error) {
 }
 
 func list(ctx context.Context, env Env) error {
-	users, err := useradmin.List(ctx, env.DB)
+	users, err := ops(env).List(ctx)
 	if err != nil {
 		return err
 	}
@@ -246,11 +256,15 @@ func tokenCreate(ctx context.Context, env Env, args []string) error {
 	if name == "" || len(scopes) == 0 || ttl <= 0 {
 		return errUsage
 	}
+	admin := ops(env)
+	if err := admin.CheckScopes(scopes); err != nil {
+		return err
+	}
 	id, err := identity.UserID(ctx, env.DB, pos[0])
 	if err != nil {
 		return err
 	}
-	tok, _, err := useradmin.CreateToken(ctx, env.DB, env.Roles, id, name, scopes, ttl)
+	tok, _, err := admin.CreateToken(ctx, useradmin.HostOperator, id, name, scopes, ttl)
 	if err != nil {
 		return err
 	}

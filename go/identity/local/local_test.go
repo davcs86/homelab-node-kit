@@ -52,7 +52,7 @@ func TestWrongPasswordUnknownUserAndDisabledLookAlike(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := useradmin.SetDisabled(ctx, db, ben, true); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, ben, true); err != nil {
 		t.Fatal(err)
 	}
 	for name, try := range map[string][2]string{

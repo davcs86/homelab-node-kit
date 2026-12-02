@@ -28,7 +28,7 @@ import (
 
 // Service implements identityv1connect.AdminServiceHandler and identityv1connect.AccessTokenServiceHandler.
 type Service struct {
-	db       *store.DB
+	ops      *useradmin.Admin
 	roles    acl.RoleSet
 	tokens   *session.Tokens
 	authMode string
@@ -52,12 +52,12 @@ func New(db *store.DB, roles acl.RoleSet, authMode string, log *slog.Logger) (*S
 		return nil, fmt.Errorf("adminsvc: AUTH_MODE must be one of %s, %s or %s",
 			sessionsvc.AuthModeLocal, sessionsvc.AuthModeBoth, sessionsvc.AuthModeOIDC)
 	}
-	return &Service{db: db, roles: roles, tokens: session.NewTokens(db), authMode: authMode, log: log}, nil
+	return &Service{ops: useradmin.New(db, roles, log), roles: roles, tokens: session.NewTokens(db), authMode: authMode, log: log}, nil
 }
 
 func (s *Service) ListUsers(ctx context.Context, req *connect.Request[identityv1.ListUsersRequest]) (*connect.Response[identityv1.ListUsersResponse], error) {
 	all, ids := rpc.VisibleFromContext(ctx)
-	users, err := useradmin.List(ctx, s.db)
+	users, err := s.ops.List(ctx)
 	if err != nil {
 		return nil, s.fail(ctx, "list users", err)
 	}
@@ -73,71 +73,75 @@ func (s *Service) ListUsers(ctx context.Context, req *connect.Request[identityv1
 	return connect.NewResponse(res), nil
 }
 
-func (s *Service) CreateUser(ctx context.Context, req *connect.Request[identityv1.CreateUserRequest]) (_ *connect.Response[identityv1.CreateUserResponse], err error) {
-	var target string
-	defer func() { s.audit(ctx, "CreateUser", target, err) }()
-	if err := s.mutator(ctx); err != nil {
+func (s *Service) CreateUser(ctx context.Context, req *connect.Request[identityv1.CreateUserRequest]) (*connect.Response[identityv1.CreateUserResponse], error) {
+	actor, err := s.mutator(ctx, "CreateUser", "")
+	if err != nil {
 		return nil, err
 	}
-	if s.authMode == sessionsvc.AuthModeOIDC {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("users sign in through oidc; local users cannot be created"))
+	if err := s.localUsers(ctx, actor, "CreateUser", ""); err != nil {
+		return nil, err
 	}
 	m := req.Msg
-	if target, err = local.Create(ctx, s.db, m.GetUsername(), m.GetPassword(), m.GetRoles()...); err != nil {
+	id, err := s.ops.CreateUser(ctx, actor, m.GetUsername(), m.GetPassword(), m.GetRoles()...)
+	if err != nil {
 		return nil, s.fail(ctx, "create user", err)
 	}
-	u, err := useradmin.Get(ctx, s.db, target)
+	u, err := s.ops.Get(ctx, id)
 	if err != nil {
 		return nil, s.fail(ctx, "read user", err)
 	}
 	return connect.NewResponse(&identityv1.CreateUserResponse{User: managed(u)}), nil
 }
 
-func (s *Service) SetUserDisabled(ctx context.Context, req *connect.Request[identityv1.SetUserDisabledRequest]) (_ *connect.Response[identityv1.SetUserDisabledResponse], err error) {
-	defer func() { s.audit(ctx, "SetUserDisabled", req.Msg.GetUserId(), err) }()
-	if err := s.mutator(ctx); err != nil {
+func (s *Service) SetUserDisabled(ctx context.Context, req *connect.Request[identityv1.SetUserDisabledRequest]) (*connect.Response[identityv1.SetUserDisabledResponse], error) {
+	actor, err := s.mutator(ctx, "SetUserDisabled", req.Msg.GetUserId())
+	if err != nil {
 		return nil, err
 	}
-	if err := useradmin.SetDisabled(ctx, s.db, req.Msg.GetUserId(), req.Msg.GetDisabled()); err != nil {
+	if err := s.ops.SetDisabled(ctx, actor, req.Msg.GetUserId(), req.Msg.GetDisabled()); err != nil {
 		return nil, s.fail(ctx, "set disabled", err)
 	}
 	return connect.NewResponse(&identityv1.SetUserDisabledResponse{}), nil
 }
 
-func (s *Service) ResetPassword(ctx context.Context, req *connect.Request[identityv1.ResetPasswordRequest]) (_ *connect.Response[identityv1.ResetPasswordResponse], err error) {
-	defer func() { s.audit(ctx, "ResetPassword", req.Msg.GetUserId(), err) }()
-	if err := s.mutator(ctx); err != nil {
+func (s *Service) ResetPassword(ctx context.Context, req *connect.Request[identityv1.ResetPasswordRequest]) (*connect.Response[identityv1.ResetPasswordResponse], error) {
+	target := req.Msg.GetUserId()
+	actor, err := s.mutator(ctx, "ResetPassword", target)
+	if err != nil {
 		return nil, err
 	}
-	if s.authMode == sessionsvc.AuthModeOIDC {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("users sign in through oidc; local passwords are not used"))
+	if err := s.localUsers(ctx, actor, "ResetPassword", target); err != nil {
+		return nil, err
 	}
-	if err := useradmin.ResetPassword(ctx, s.db, req.Msg.GetUserId(), req.Msg.GetPassword()); err != nil {
+	if err := s.ops.ResetPassword(ctx, actor, target, req.Msg.GetPassword()); err != nil {
 		return nil, s.fail(ctx, "reset password", err)
 	}
 	return connect.NewResponse(&identityv1.ResetPasswordResponse{}), nil
 }
 
-func (s *Service) AssignRole(ctx context.Context, req *connect.Request[identityv1.AssignRoleRequest]) (_ *connect.Response[identityv1.AssignRoleResponse], err error) {
-	defer func() { s.audit(ctx, "AssignRole", req.Msg.GetUserId(), err) }()
-	if err := s.mutator(ctx); err != nil {
+func (s *Service) AssignRole(ctx context.Context, req *connect.Request[identityv1.AssignRoleRequest]) (*connect.Response[identityv1.AssignRoleResponse], error) {
+	actor, err := s.mutator(ctx, "AssignRole", req.Msg.GetUserId())
+	if err != nil {
 		return nil, err
 	}
-	if err := useradmin.AssignRole(ctx, s.db, req.Msg.GetUserId(), req.Msg.GetRole()); err != nil {
+	if err := s.ops.AssignRole(ctx, actor, req.Msg.GetUserId(), req.Msg.GetRole()); err != nil {
 		return nil, s.fail(ctx, "assign role", err)
 	}
 	return connect.NewResponse(&identityv1.AssignRoleResponse{}), nil
 }
 
-func (s *Service) RevokeRole(ctx context.Context, req *connect.Request[identityv1.RevokeRoleRequest]) (_ *connect.Response[identityv1.RevokeRoleResponse], err error) {
-	defer func() { s.audit(ctx, "RevokeRole", req.Msg.GetUserId(), err) }()
-	if err := s.mutator(ctx); err != nil {
+func (s *Service) RevokeRole(ctx context.Context, req *connect.Request[identityv1.RevokeRoleRequest]) (*connect.Response[identityv1.RevokeRoleResponse], error) {
+	target := req.Msg.GetUserId()
+	actor, err := s.mutator(ctx, "RevokeRole", target)
+	if err != nil {
 		return nil, err
 	}
-	if err := acl.CheckRole(ctx, s.db, req.Msg.GetRole()); err != nil {
-		return nil, s.fail(ctx, "check role", err)
+	if _, ok := s.roles.Roles()[req.Msg.GetRole()]; !ok {
+		err := fmt.Errorf("%w %q", acl.ErrUnknownRole, req.Msg.GetRole())
+		s.ops.Audit(ctx, actor, "RevokeRole", target, err)
+		return nil, s.fail(ctx, "revoke role", err)
 	}
-	if err := useradmin.RevokeRole(ctx, s.db, req.Msg.GetUserId(), req.Msg.GetRole()); err != nil {
+	if err := s.ops.RevokeRole(ctx, actor, target, req.Msg.GetRole()); err != nil {
 		return nil, s.fail(ctx, "revoke role", err)
 	}
 	return connect.NewResponse(&identityv1.RevokeRoleResponse{}), nil
@@ -154,6 +158,9 @@ func (s *Service) ListRoles(context.Context, *connect.Request[identityv1.ListRol
 
 func (s *Service) ListTokens(ctx context.Context, _ *connect.Request[identityv1.ListTokensRequest]) (*connect.Response[identityv1.ListTokensResponse], error) {
 	p := principal.FromContext(ctx)
+	if !isSession(p) {
+		return nil, errNotSession()
+	}
 	list, err := s.tokens.List(ctx, p.UserID)
 	if err != nil {
 		return nil, s.fail(ctx, "list tokens", err)
@@ -171,10 +178,9 @@ func (s *Service) ListTokens(ctx context.Context, _ *connect.Request[identityv1.
 	return connect.NewResponse(res), nil
 }
 
-func (s *Service) CreateToken(ctx context.Context, req *connect.Request[identityv1.CreateTokenRequest]) (_ *connect.Response[identityv1.CreateTokenResponse], err error) {
-	var target string
-	defer func() { s.audit(ctx, "CreateToken", target, err) }()
-	if err := s.mutator(ctx); err != nil {
+func (s *Service) CreateToken(ctx context.Context, req *connect.Request[identityv1.CreateTokenRequest]) (*connect.Response[identityv1.CreateTokenResponse], error) {
+	actor, err := s.mutator(ctx, "CreateToken", "")
+	if err != nil {
 		return nil, err
 	}
 	p := principal.FromContext(ctx)
@@ -182,14 +188,14 @@ func (s *Service) CreateToken(ctx context.Context, req *connect.Request[identity
 	scopes := s.roles.Scopes()
 	for _, name := range m.GetScopes() {
 		if perms, ok := scopes[name]; ok && !s.grantable(p, perms) {
-			return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("scope %q holds a permission you do not have", name))
+			s.ops.Audit(ctx, actor, "CreateToken", "", useradmin.ErrDenied)
+			return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("scope %q grants nothing you may hand on", name))
 		}
 	}
-	token, id, err := useradmin.CreateToken(ctx, s.db, s.roles, p.UserID, m.GetName(), m.GetScopes(), m.GetTtl().AsDuration())
+	token, id, err := s.ops.CreateToken(ctx, actor, p.UserID, m.GetName(), m.GetScopes(), m.GetTtl().AsDuration())
 	if err != nil {
 		return nil, s.fail(ctx, "create token", err)
 	}
-	target = id
 	list, err := s.tokens.List(ctx, p.UserID)
 	if err != nil {
 		return nil, s.fail(ctx, "list tokens", err)
@@ -201,27 +207,49 @@ func (s *Service) CreateToken(ctx context.Context, req *connect.Request[identity
 	return connect.NewResponse(res), nil
 }
 
-func (s *Service) RevokeToken(ctx context.Context, req *connect.Request[identityv1.RevokeTokenRequest]) (_ *connect.Response[identityv1.RevokeTokenResponse], err error) {
-	defer func() { s.audit(ctx, "RevokeToken", req.Msg.GetId(), err) }()
-	if err := s.mutator(ctx); err != nil {
+func (s *Service) RevokeToken(ctx context.Context, req *connect.Request[identityv1.RevokeTokenRequest]) (*connect.Response[identityv1.RevokeTokenResponse], error) {
+	actor, err := s.mutator(ctx, "RevokeToken", req.Msg.GetId())
+	if err != nil {
 		return nil, err
 	}
-	if err := s.tokens.Revoke(ctx, principal.FromContext(ctx).UserID, req.Msg.GetId()); err != nil {
+	if err := s.ops.RevokeToken(ctx, actor, actor.ID, req.Msg.GetId()); err != nil {
 		return nil, s.fail(ctx, "revoke token", err)
 	}
 	return connect.NewResponse(&identityv1.RevokeTokenResponse{}), nil
 }
 
-// mutator refuses every caller but a user signed in with a session: no service, no access token.
-func (s *Service) mutator(ctx context.Context) error {
-	if p := principal.FromContext(ctx); p.Kind != principal.User || !p.Session {
-		return connect.NewError(connect.CodePermissionDenied, errors.New("only a signed-in session may make this change"))
-	}
-	return nil
+// isSession is true only for a user signed in with a session: never a service, never an access token.
+func isSession(p principal.Principal) bool { return p.Kind == principal.User && p.Session }
+
+func errNotSession() error {
+	return connect.NewError(connect.CodePermissionDenied, errors.New("only a signed-in session may do this"))
 }
 
-// grantable reports whether p holds every permission in perms through its roles, narrowed by its scopes.
+// mutator returns the actor of a change, or audits the refusal of a caller that is not a session.
+func (s *Service) mutator(ctx context.Context, action, target string) (useradmin.Actor, error) {
+	p := principal.FromContext(ctx)
+	actor := useradmin.UserActor(p.UserID)
+	if !isSession(p) {
+		s.ops.Audit(ctx, actor, action, target, useradmin.ErrDenied)
+		return actor, errNotSession()
+	}
+	return actor, nil
+}
+
+// localUsers refuses, and audits, a local-password change while password sign-in is off.
+func (s *Service) localUsers(ctx context.Context, actor useradmin.Actor, action, target string) error {
+	if s.authMode != sessionsvc.AuthModeOIDC {
+		return nil
+	}
+	s.ops.Audit(ctx, actor, action, target, useradmin.ErrLocalUsersOff)
+	return s.fail(ctx, action, useradmin.ErrLocalUsersOff)
+}
+
+// grantable reports whether perms is not empty and p holds each of them through its roles, narrowed by its scopes.
 func (s *Service) grantable(p principal.Principal, perms []string) bool {
+	if len(perms) == 0 {
+		return false
+	}
 	held := s.roles.Permissions(p.Roles, p.Scopes)
 	for _, perm := range perms {
 		if !slices.Contains(held, perm) {
@@ -229,19 +257,6 @@ func (s *Service) grantable(p principal.Principal, perms []string) bool {
 		}
 	}
 	return true
-}
-
-// audit writes the mutation's one line. It names ids and the outcome only, never request content.
-func (s *Service) audit(ctx context.Context, action, target string, err error) {
-	outcome := "ok"
-	if err != nil {
-		outcome = connect.CodeOf(err).String()
-	}
-	s.log.InfoContext(ctx, "audit",
-		slog.String("actor_id", principal.FromContext(ctx).UserID),
-		slog.String("action", action),
-		slog.String("target_id", target),
-		slog.String("outcome", outcome))
 }
 
 // fail maps an operation's error to the caller's answer; anything unexpected is logged and made opaque.
@@ -255,6 +270,8 @@ func (s *Service) fail(ctx context.Context, op string, err error) error {
 			e.AddDetail(d)
 		}
 		return e
+	case errors.Is(err, useradmin.ErrLocalUsersOff):
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("users sign in through %s; local passwords are not used", s.authMode))
 	case errors.As(err, &notLocal):
 		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("the user's identity comes from %s, not local", notLocal.Source))
 	case errors.As(err, &undeclared):

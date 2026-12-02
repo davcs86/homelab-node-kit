@@ -211,7 +211,7 @@ func TestWrongPasswordUnknownUserAndDisabledUserLookTheSame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := useradmin.SetDisabled(ctx, e.db, ben, true); err != nil {
+	if err := useradmin.New(e.db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, ben, true); err != nil {
 		t.Fatal(err)
 	}
 	attempts := map[string][2]string{
@@ -385,7 +385,7 @@ func TestWhoAmIListsRolesAndPermissions(t *testing.T) {
 		!slices.Equal(u.GetPermissions(), []string{"report:read", "report:write"}) {
 		t.Fatalf("whoami %v", u)
 	}
-	if err := useradmin.RevokeRole(context.Background(), e.db, e.ana, "editor"); err != nil {
+	if err := useradmin.New(e.db, acl.RoleSet{}, nil).RevokeRole(context.Background(), useradmin.HostOperator, e.ana, "editor"); err != nil {
 		t.Fatal(err)
 	}
 	if u, err = e.whoAmI(token); err != nil {
@@ -404,7 +404,7 @@ func TestSessionLosesAccessOnTheNextCall(t *testing.T) {
 	if _, err := e.whoAmI(token); err != nil {
 		t.Fatal(err)
 	}
-	if err := useradmin.SetDisabled(ctx, e.db, e.ana, true); err != nil {
+	if err := useradmin.New(e.db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, e.ana, true); err != nil {
 		t.Fatal(err)
 	}
 	_, err := e.whoAmI(token)
@@ -422,7 +422,7 @@ func TestSessionLosesAccessOnTheNextCall(t *testing.T) {
 	if err := update(); err != nil {
 		t.Fatalf("editor refused: %v", err)
 	}
-	if err := useradmin.RevokeRole(ctx, e.db, cara, "editor"); err != nil {
+	if err := useradmin.New(e.db, acl.RoleSet{}, nil).RevokeRole(ctx, useradmin.HostOperator, cara, "editor"); err != nil {
 		t.Fatal(err)
 	}
 	wantCode(t, update(), connect.CodePermissionDenied)

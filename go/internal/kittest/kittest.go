@@ -35,6 +35,7 @@ scopes:
   reports.write: [report:read, report:write]
   users.read: [nodekit_users:read]
   users.manage: [nodekit_users:read, nodekit_users:manage]
+  empty: []
 services:
   billing: [report:read]
   internal: [nodekit_users:read, nodekit_users:manage]

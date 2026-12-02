@@ -1,4 +1,5 @@
 // Package useradmin holds the user-administration operations that the admin CLI and AdminService share.
+// Every mutation writes one audit line naming ids only, never a password or a token.
 package useradmin
 
 import (
@@ -6,6 +7,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"time"
 
 	"github.com/davcs86/homelab-node-kit/go/acl"
@@ -16,11 +19,17 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/store"
 )
 
-// ErrLastManager refuses a change that would leave no enabled user holding the users-manage permission.
-var ErrLastManager = errors.New("useradmin: refused (last manager): no other enabled user would hold " +
-	identityv1.PermNodekitUsersManage + "; give it to another user first")
+var (
+	// ErrLastManager refuses a change that would leave no enabled user holding the users-manage permission.
+	ErrLastManager = errors.New("useradmin: refused (last manager): no other enabled user would hold " +
+		identityv1.PermNodekitUsersManage + "; give it to another user first")
+	// ErrDenied is the caller's refusal of a change before it reaches an operation here.
+	ErrDenied = errors.New("useradmin: denied")
+	// ErrLocalUsersOff refuses creating a local user or setting a local password while password sign-in is off.
+	ErrLocalUsersOff = errors.New("useradmin: password sign-in is off")
+)
 
-// NotLocalError refuses a password operation on a user whose identity comes from another source.
+// NotLocalError refuses a password operation on a user with no local identity.
 type NotLocalError struct{ Source string }
 
 func (e *NotLocalError) Error() string {
@@ -34,6 +43,39 @@ func (e *UndeclaredScopeError) Error() string {
 	return fmt.Sprintf("admin: scope %q is not declared in roles.yaml", e.Scope)
 }
 
+// Actor kinds an audit line names.
+const (
+	ActorUser = "user"
+	ActorHost = "host"
+)
+
+// Actor is who makes a change. The host operator, at the admin CLI, has no id.
+type Actor struct {
+	Kind string
+	ID   string
+}
+
+// HostOperator is the person running the admin CLI on the host.
+var HostOperator = Actor{Kind: ActorHost}
+
+// UserActor is the signed-in user with id.
+func UserActor(id string) Actor { return Actor{Kind: ActorUser, ID: id} }
+
+// Admin runs the operations over one database and role set; log receives the audit lines.
+type Admin struct {
+	db    *store.DB
+	roles acl.RoleSet
+	log   *slog.Logger
+}
+
+// New returns the operations over db; a nil log discards the audit lines.
+func New(db *store.DB, roles acl.RoleSet, log *slog.Logger) *Admin {
+	if log == nil {
+		log = slog.New(slog.NewJSONHandler(io.Discard, nil))
+	}
+	return &Admin{db: db, roles: roles, log: log}
+}
+
 // User is a user with their assigned roles; Roles is empty for a directory user.
 type User struct {
 	identity.User
@@ -41,15 +83,15 @@ type User struct {
 }
 
 // List returns every user with their roles, ordered by username.
-func List(ctx context.Context, db *store.DB) ([]User, error) {
-	users, err := identity.List(ctx, db)
+func (a *Admin) List(ctx context.Context) ([]User, error) {
+	users, err := identity.List(ctx, a.db)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]User, len(users))
 	for i, u := range users {
 		out[i].User = u
-		if out[i].Roles, err = acl.UserRoles(ctx, db, u.ID); err != nil {
+		if out[i].Roles, err = acl.UserRoles(ctx, a.db, u.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -57,22 +99,65 @@ func List(ctx context.Context, db *store.DB) ([]User, error) {
 }
 
 // Get returns the user with userID, or identity.ErrNoUser.
-func Get(ctx context.Context, db *store.DB, userID string) (User, error) {
-	u, err := identity.Lookup(ctx, db, userID)
+func (a *Admin) Get(ctx context.Context, userID string) (User, error) {
+	u, err := identity.Lookup(ctx, a.db, userID)
 	if err != nil {
 		return User{}, err
 	}
-	roles, err := acl.UserRoles(ctx, db, userID)
+	roles, err := acl.UserRoles(ctx, a.db, userID)
 	if err != nil {
 		return User{}, err
 	}
 	return User{User: u, Roles: roles}, nil
 }
 
+// Audit writes the one line for a change refused before it reached an operation here.
+func (a *Admin) Audit(ctx context.Context, actor Actor, action, target string, err error) {
+	a.log.InfoContext(ctx, "audit",
+		slog.String("actor_kind", actor.Kind),
+		slog.String("actor_id", actor.ID),
+		slog.String("action", action),
+		slog.String("target_id", target),
+		slog.String("outcome", Outcome(err)))
+}
+
+// Outcome names err for an audit line: ok, a refusal's reason, or error.
+func Outcome(err error) string {
+	var notLocal *NotLocalError
+	var undeclared *UndeclaredScopeError
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, ErrLastManager):
+		return "last_manager"
+	case errors.Is(err, ErrDenied):
+		return "denied"
+	case errors.As(err, &notLocal), errors.Is(err, ErrLocalUsersOff):
+		return "not_local"
+	case errors.Is(err, identity.ErrNoUser), errors.Is(err, session.ErrNoToken):
+		return "not_found"
+	case errors.Is(err, local.ErrUsernameTaken), errors.Is(err, session.ErrTokenNameTaken):
+		return "exists"
+	case errors.Is(err, acl.ErrDirectoryUser):
+		return "directory_user"
+	case errors.As(err, &undeclared), errors.Is(err, acl.ErrUnknownRole), errors.Is(err, local.ErrPasswordLength),
+		errors.Is(err, local.ErrUsernameFormat):
+		return "invalid"
+	}
+	return "error"
+}
+
+// CreateUser adds a local user with a password and roles; it returns the new user's id.
+func (a *Admin) CreateUser(ctx context.Context, actor Actor, username, password string, roles ...string) (id string, err error) {
+	defer func() { a.Audit(ctx, actor, "CreateUser", id, err) }()
+	return local.Create(ctx, a.db, username, password, roles...)
+}
+
 // SetDisabled disables or enables a user; disabling also deletes the user's sessions and access tokens.
 // It returns ErrLastManager, changing nothing, when the change would leave no manager.
-func SetDisabled(ctx context.Context, db *store.DB, userID string, disabled bool) error {
-	return guarded(ctx, db, func(tx *sql.Tx) error {
+func (a *Admin) SetDisabled(ctx context.Context, actor Actor, userID string, disabled bool) (err error) {
+	defer func() { a.Audit(ctx, actor, "SetUserDisabled", userID, err) }()
+	return a.guarded(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE users SET disabled = ? WHERE id = ?`, disabled, userID)
 		if err != nil {
 			return fmt.Errorf("useradmin: update user: %w", err)
@@ -91,8 +176,9 @@ func SetDisabled(ctx context.Context, db *store.DB, userID string, disabled bool
 
 // RevokeRole removes a role from a user; removing a role the user lacks is not an error. It returns
 // ErrLastManager, changing nothing, when the change would leave no manager.
-func RevokeRole(ctx context.Context, db *store.DB, userID, role string) error {
-	return guarded(ctx, db, func(tx *sql.Tx) error {
+func (a *Admin) RevokeRole(ctx context.Context, actor Actor, userID, role string) (err error) {
+	defer func() { a.Audit(ctx, actor, "RevokeRole", userID, err) }()
+	return a.guarded(ctx, func(tx *sql.Tx) error {
 		if err := exists(ctx, tx, userID); err != nil {
 			return err
 		}
@@ -104,39 +190,70 @@ func RevokeRole(ctx context.Context, db *store.DB, userID, role string) error {
 }
 
 // AssignRole gives a local user a role from the role set; holding it already is not an error.
-func AssignRole(ctx context.Context, db *store.DB, userID, role string) error {
-	if _, err := Get(ctx, db, userID); err != nil {
+func (a *Admin) AssignRole(ctx context.Context, actor Actor, userID, role string) (err error) {
+	defer func() { a.Audit(ctx, actor, "AssignRole", userID, err) }()
+	if _, err := a.Get(ctx, userID); err != nil {
 		return err
 	}
-	return acl.Assign(ctx, db, userID, role)
+	return acl.Assign(ctx, a.db, userID, role)
 }
 
-// ResetPassword replaces a local user's password and deletes the user's sessions and access tokens.
-func ResetPassword(ctx context.Context, db *store.DB, userID, password string) error {
-	u, err := Get(ctx, db, userID)
+// Grant gives a user a role on one resource, whatever the user's identity source.
+func (a *Admin) Grant(ctx context.Context, actor Actor, userID, resourceType, resourceID, role string) (err error) {
+	defer func() { a.Audit(ctx, actor, "Grant", userID, err) }()
+	return acl.Grant(ctx, a.db, userID, resourceType, resourceID, role)
+}
+
+// Ungrant removes one grant; removing a grant that does not exist is not an error.
+func (a *Admin) Ungrant(ctx context.Context, actor Actor, userID, resourceType, resourceID, role string) (err error) {
+	defer func() { a.Audit(ctx, actor, "Ungrant", userID, err) }()
+	return acl.Ungrant(ctx, a.db, userID, resourceType, resourceID, role)
+}
+
+// ResetPassword replaces the local password of a user who has a local identity, whatever other
+// identities they hold, and deletes the user's sessions and access tokens.
+func (a *Admin) ResetPassword(ctx context.Context, actor Actor, userID, password string) (err error) {
+	defer func() { a.Audit(ctx, actor, "ResetPassword", userID, err) }()
+	u, err := identity.Lookup(ctx, a.db, userID)
 	if err != nil {
 		return err
 	}
-	if u.Source != identity.LocalIssuer {
+	err = local.ChangePassword(ctx, a.db, userID, password, "")
+	if errors.Is(err, identity.ErrNoUser) {
 		return &NotLocalError{Source: u.Source}
 	}
-	return local.ChangePassword(ctx, db, userID, password, "")
+	return err
 }
 
-// CreateToken issues an access token for an enabled user; every scope must be declared in roles.
-func CreateToken(ctx context.Context, db *store.DB, roles acl.RoleSet, userID, name string, scopes []string, ttl time.Duration) (token, id string, err error) {
+// CheckScopes returns an UndeclaredScopeError for the first scope roles.yaml does not declare.
+func (a *Admin) CheckScopes(scopes []string) error {
 	for _, s := range scopes {
-		if !roles.HasScope(s) {
-			return "", "", &UndeclaredScopeError{Scope: s}
+		if !a.roles.HasScope(s) {
+			return &UndeclaredScopeError{Scope: s}
 		}
 	}
-	return session.NewTokens(db).Create(ctx, userID, name, scopes, ttl)
+	return nil
+}
+
+// CreateToken issues an access token for an enabled user; every scope must be declared in roles.yaml.
+func (a *Admin) CreateToken(ctx context.Context, actor Actor, userID, name string, scopes []string, ttl time.Duration) (token, id string, err error) {
+	defer func() { a.Audit(ctx, actor, "CreateToken", id, err) }()
+	if err := a.CheckScopes(scopes); err != nil {
+		return "", "", err
+	}
+	return session.NewTokens(a.db).Create(ctx, userID, name, scopes, ttl)
+}
+
+// RevokeToken deletes the user's token with id; another user's id answers as an unknown one.
+func (a *Admin) RevokeToken(ctx context.Context, actor Actor, userID, id string) (err error) {
+	defer func() { a.Audit(ctx, actor, "RevokeToken", id, err) }()
+	return session.NewTokens(a.db).Revoke(ctx, userID, id)
 }
 
 // guarded runs change in one write transaction, which holds the write lock, and rolls it back with
 // ErrLastManager when it took the number of enabled managers from some to none.
-func guarded(ctx context.Context, db *store.DB, change func(*sql.Tx) error) (err error) {
-	tx, err := db.Writer().BeginTx(ctx, nil)
+func (a *Admin) guarded(ctx context.Context, change func(*sql.Tx) error) (err error) {
+	tx, err := a.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("useradmin: %w", err)
 	}
@@ -165,10 +282,10 @@ func guarded(ctx context.Context, db *store.DB, change func(*sql.Tx) error) (err
 	return nil
 }
 
-// managers counts enabled users whose assigned roles hold the users-manage permission. A directory user's
-// assignments do not count: their roles come from directory groups.
+// managers counts enabled users whose assigned roles hold the users-manage permission.
 func managers(ctx context.Context, tx *sql.Tx) (int, error) {
 	var n int
+	// A directory user holds no assigned roles (theirs come from directory groups), so is not counted.
 	err := tx.QueryRowContext(ctx, `SELECT count(DISTINCT a.user_id) FROM assignments a
 		JOIN role_permissions rp ON rp.role = a.role
 		JOIN users u ON u.id = a.user_id

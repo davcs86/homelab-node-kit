@@ -1,13 +1,17 @@
 package useradmin_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/davcs86/homelab-node-kit/go/acl"
 	"github.com/davcs86/homelab-node-kit/go/identity"
 	"github.com/davcs86/homelab-node-kit/go/identity/local"
 	"github.com/davcs86/homelab-node-kit/go/internal/kittest"
@@ -47,10 +51,10 @@ func TestDisableRevokesSessionsAndAccessTokens(t *testing.T) {
 	if _, err := db.Writer().ExecContext(ctx, "INSERT INTO sessions (token_hash, user_id, source, expires_at) VALUES ('h', ?, 'local', 9e9)", id); err != nil {
 		t.Fatal(err)
 	}
-	if err := useradmin.SetDisabled(ctx, db, id, true); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, id, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := useradmin.SetDisabled(ctx, db, id, false); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, id, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := session.NewTokens(db).Resolve(ctx, tok); err == nil {
@@ -65,11 +69,11 @@ func TestUnknownUser(t *testing.T) {
 	db, _ := kittest.Open(t)
 	ctx := context.Background()
 	for name, err := range map[string]error{
-		"disable": useradmin.SetDisabled(ctx, db, "nobody", true),
-		"revoke":  useradmin.RevokeRole(ctx, db, "nobody", "reader"),
-		"assign":  useradmin.AssignRole(ctx, db, "nobody", "reader"),
-		"reset":   useradmin.ResetPassword(ctx, db, "nobody", pw),
-		"get":     func() error { _, err := useradmin.Get(ctx, db, "nobody"); return err }(),
+		"disable": useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, "nobody", true),
+		"revoke":  useradmin.New(db, acl.RoleSet{}, nil).RevokeRole(ctx, useradmin.HostOperator, "nobody", "reader"),
+		"assign":  useradmin.New(db, acl.RoleSet{}, nil).AssignRole(ctx, useradmin.HostOperator, "nobody", "reader"),
+		"reset":   useradmin.New(db, acl.RoleSet{}, nil).ResetPassword(ctx, useradmin.HostOperator, "nobody", pw),
+		"get":     func() error { _, err := useradmin.New(db, acl.RoleSet{}, nil).Get(ctx, "nobody"); return err }(),
 	} {
 		if !errors.Is(err, identity.ErrNoUser) {
 			t.Errorf("%s: err = %v, want ErrNoUser", name, err)
@@ -84,40 +88,40 @@ func TestLastManagerIsKept(t *testing.T) {
 	ana := create(t, db, "ana", "admin")
 	ben := create(t, db, "ben", "reader")
 
-	if err := useradmin.SetDisabled(ctx, db, ana, true); !errors.Is(err, useradmin.ErrLastManager) {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, ana, true); !errors.Is(err, useradmin.ErrLastManager) {
 		t.Fatalf("disable the last manager: err = %v", err)
 	}
-	if err := useradmin.RevokeRole(ctx, db, ana, "admin"); !errors.Is(err, useradmin.ErrLastManager) {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).RevokeRole(ctx, useradmin.HostOperator, ana, "admin"); !errors.Is(err, useradmin.ErrLastManager) {
 		t.Fatalf("revoke the last manager's role: err = %v", err)
 	}
-	if u, err := useradmin.Get(ctx, db, ana); err != nil || u.Disabled || !slices.Equal(u.Roles, []string{"admin"}) {
+	if u, err := useradmin.New(db, acl.RoleSet{}, nil).Get(ctx, ana); err != nil || u.Disabled || !slices.Equal(u.Roles, []string{"admin"}) {
 		t.Fatalf("a refused change changed the user: %+v, %v", u, err)
 	}
 	// Changes that leave the manager alone go through.
-	if err := useradmin.RevokeRole(ctx, db, ana, "reader"); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).RevokeRole(ctx, useradmin.HostOperator, ana, "reader"); err != nil {
 		t.Fatal(err)
 	}
-	if err := useradmin.SetDisabled(ctx, db, ben, true); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, ben, true); err != nil {
 		t.Fatal(err)
 	}
 
 	// A second enabled manager makes both changes possible.
-	if err := useradmin.AssignRole(ctx, db, ben, "admin"); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).AssignRole(ctx, useradmin.HostOperator, ben, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if err := useradmin.SetDisabled(ctx, db, ana, true); !errors.Is(err, useradmin.ErrLastManager) {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, ana, true); !errors.Is(err, useradmin.ErrLastManager) {
 		t.Fatalf("a disabled second manager counted: err = %v", err)
 	}
-	if err := useradmin.SetDisabled(ctx, db, ben, false); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, ben, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := useradmin.SetDisabled(ctx, db, ana, true); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, ana, true); err != nil {
 		t.Fatalf("disable with a second manager: %v", err)
 	}
-	if err := useradmin.SetDisabled(ctx, db, ana, false); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, ana, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := useradmin.RevokeRole(ctx, db, ana, "admin"); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).RevokeRole(ctx, useradmin.HostOperator, ana, "admin"); err != nil {
 		t.Fatalf("revoke with a second manager: %v", err)
 	}
 }
@@ -126,28 +130,122 @@ func TestNoManagerAtAllRefusesNothing(t *testing.T) {
 	db, _ := kittest.Open(t)
 	ctx := context.Background()
 	ana := create(t, db, "ana", "editor")
-	if err := useradmin.SetDisabled(ctx, db, ana, true); err != nil {
+	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, ana, true); err != nil {
 		t.Fatalf("a role set without the permission refused a disable: %v", err)
 	}
 }
 
-func TestPasswordResetIsForLocalUsersOnly(t *testing.T) {
-	db, _ := kittest.Open(t)
-	ctx := context.Background()
-	ana := create(t, db, "ana")
-	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES (?, 'https://sso.example.test', 's1')`, ana); err != nil {
+// directoryUser adds a user whose only identity comes from issuer, as a directory source would.
+func directoryUser(t *testing.T, db *store.DB, username, issuer string) string {
+	t.Helper()
+	id, err := identity.NewUserID()
+	if err != nil {
 		t.Fatal(err)
 	}
-	var nl *useradmin.NotLocalError
-	if err := useradmin.ResetPassword(ctx, db, ana, strings.Repeat("n", 16)); !errors.As(err, &nl) || nl.Source != "https://sso.example.test" {
-		t.Fatalf("reset for a directory user: err = %v", err)
+	w := db.Writer()
+	if _, err := w.Exec(`INSERT INTO users (id, username, created_at) VALUES (?, ?, 0)`, id, username); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(nl.Error(), nl.Source) {
+	if _, err := w.Exec(`INSERT INTO identities (user_id, issuer, subject) VALUES (?, ?, ?)`, id, issuer, id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A reset needs a local identity, and only that: a linked directory identity does not stop it.
+func TestPasswordResetNeedsALocalIdentity(t *testing.T) {
+	db, _ := kittest.Open(t)
+	ctx := context.Background()
+	admin := useradmin.New(db, acl.RoleSet{}, nil)
+	const issuer = "https://sso.example.test"
+	ana := create(t, db, "ana")
+	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES (?, ?, 's1')`, ana, issuer); err != nil {
+		t.Fatal(err)
+	}
+	next := strings.Repeat("n", 16)
+	if err := admin.ResetPassword(ctx, useradmin.HostOperator, ana, next); err != nil {
+		t.Fatalf("reset for a local user with a linked directory identity: %v", err)
+	}
+	if _, err := local.NewSource(db).Authenticate(ctx, "ana", next); err != nil {
+		t.Fatalf("the reset password does not work: %v", err)
+	}
+
+	ben := directoryUser(t, db, "ben", issuer)
+	var nl *useradmin.NotLocalError
+	if err := admin.ResetPassword(ctx, useradmin.HostOperator, ben, next); !errors.As(err, &nl) || nl.Source != issuer {
+		t.Fatalf("reset for a user with no local identity: err = %v", err)
+	}
+	if !strings.Contains(nl.Error(), issuer) {
 		t.Fatalf("the refusal %q does not name the source", nl.Error())
 	}
-	users, err := useradmin.List(ctx, db)
-	if err != nil || len(users) != 1 || users[0].Source != "https://sso.example.test" {
+	users, err := admin.List(ctx)
+	if err != nil || len(users) != 2 || users[0].Source != issuer || users[1].Source != issuer {
 		t.Fatalf("List = %+v, %v", users, err)
+	}
+}
+
+type auditLine struct {
+	Msg       string `json:"msg"`
+	ActorKind string `json:"actor_kind"`
+	Actor     string `json:"actor_id"`
+	Action    string `json:"action"`
+	Target    string `json:"target_id"`
+	Outcome   string `json:"outcome"`
+}
+
+// Each operation writes one audit line with ids only.
+func TestEveryOperationWritesOneAuditLine(t *testing.T) {
+	db, rs := kittest.OpenWith(t, kittest.AdminRolesYAML)
+	ctx := context.Background()
+	var logs bytes.Buffer
+	admin := useradmin.New(db, rs, slog.New(slog.NewJSONHandler(&logs, nil)))
+	host := useradmin.HostOperator
+	secret := strings.Repeat("audit-secret-", 2)
+	ana, err := admin.CreateUser(ctx, host, "ana", secret, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = admin.AssignRole(ctx, host, ana, "reader")
+	_ = admin.RevokeRole(ctx, host, ana, "reader")
+	_ = admin.Grant(ctx, host, ana, "report", "r1", "reader")
+	_ = admin.Ungrant(ctx, host, ana, "report", "r1", "reader")
+	_ = admin.ResetPassword(ctx, host, ana, secret+"-new")
+	_ = admin.SetDisabled(ctx, host, ana, true)
+	tok, id, err := admin.CreateToken(ctx, useradmin.UserActor(ana), ana, "t", []string{"reports.read"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = admin.RevokeToken(ctx, useradmin.UserActor(ana), ana, id)
+	_ = admin.SetDisabled(ctx, host, "nobody", true)
+
+	line := func(kind, actor, action, target, outcome string) auditLine {
+		return auditLine{"audit", kind, actor, action, target, outcome}
+	}
+	want := []auditLine{
+		line("host", "", "CreateUser", ana, "ok"),
+		line("host", "", "AssignRole", ana, "ok"),
+		line("host", "", "RevokeRole", ana, "ok"),
+		line("host", "", "Grant", ana, "ok"),
+		line("host", "", "Ungrant", ana, "ok"),
+		line("host", "", "ResetPassword", ana, "ok"),
+		line("host", "", "SetUserDisabled", ana, "last_manager"),
+		line("user", ana, "CreateToken", id, "ok"),
+		line("user", ana, "RevokeToken", id, "ok"),
+		line("host", "", "SetUserDisabled", "nobody", "not_found"),
+	}
+	var got []auditLine
+	for _, l := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var a auditLine
+		if err := json.Unmarshal([]byte(l), &a); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, a)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("audit lines\n got %+v\nwant %+v", got, want)
+	}
+	if strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), tok) {
+		t.Fatal("an audit line carries a password or a token")
 	}
 }
 
@@ -156,10 +254,10 @@ func TestCreateTokenNeedsDeclaredScopes(t *testing.T) {
 	ctx := context.Background()
 	ana := create(t, db, "ana", "reader")
 	var undeclared *useradmin.UndeclaredScopeError
-	if _, _, err := useradmin.CreateToken(ctx, db, rs, ana, "t", []string{"reports.read", "nope"}, time.Hour); !errors.As(err, &undeclared) || undeclared.Scope != "nope" {
+	if _, _, err := useradmin.New(db, rs, nil).CreateToken(ctx, useradmin.HostOperator, ana, "t", []string{"reports.read", "nope"}, time.Hour); !errors.As(err, &undeclared) || undeclared.Scope != "nope" {
 		t.Fatalf("undeclared scope: err = %v", err)
 	}
-	tok, id, err := useradmin.CreateToken(ctx, db, rs, ana, "t", []string{"reports.read"}, time.Hour)
+	tok, id, err := useradmin.New(db, rs, nil).CreateToken(ctx, useradmin.HostOperator, ana, "t", []string{"reports.read"}, time.Hour)
 	if err != nil || tok == "" || id == "" {
 		t.Fatalf("CreateToken = %q, %q, %v", tok, id, err)
 	}

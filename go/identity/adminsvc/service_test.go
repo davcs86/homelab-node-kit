@@ -22,6 +22,7 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/admincli"
 	identityv1 "github.com/davcs86/homelab-node-kit/go/gen/nodekit/identity/v1"
 	"github.com/davcs86/homelab-node-kit/go/gen/nodekit/identity/v1/identityv1connect"
+	"github.com/davcs86/homelab-node-kit/go/identity"
 	"github.com/davcs86/homelab-node-kit/go/identity/local"
 	"github.com/davcs86/homelab-node-kit/go/identity/sessionsvc"
 	"github.com/davcs86/homelab-node-kit/go/internal/kittest"
@@ -168,7 +169,7 @@ func (e *env) whoAmI(token string) error {
 
 func (e *env) disabled(t *testing.T, id string) bool {
 	t.Helper()
-	u, err := useradmin.Get(context.Background(), e.db, id)
+	u, err := useradmin.New(e.db, acl.RoleSet{}, nil).Get(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +372,7 @@ func TestLastAdministratorIsKept(t *testing.T) {
 	}
 	lastManager(t, disable(e.ana))
 	lastManager(t, revoke(e.ana))
-	if u, err := useradmin.Get(ctx, e.db, e.ana); err != nil || u.Disabled || !slices.Equal(u.Roles, []string{"admin"}) {
+	if u, err := useradmin.New(e.db, acl.RoleSet{}, nil).Get(ctx, e.ana); err != nil || u.Disabled || !slices.Equal(u.Roles, []string{"admin"}) {
 		t.Fatalf("a refused change changed ana: %+v, %v", u, err)
 	}
 
@@ -492,7 +493,22 @@ func TestOtherIdentitySources(t *testing.T) {
 		t.Fatal(err)
 	}
 	as := sessionOf(e.anaTok)
-	_, err := e.admin.ResetPassword(ctx, req(as, &identityv1.ResetPasswordRequest{UserId: e.ben, Password: newPassword}))
+	// ben keeps his local identity beside the directory one: his local password can still be reset.
+	if _, err := e.admin.ResetPassword(ctx, req(as, &identityv1.ResetPasswordRequest{UserId: e.ben, Password: newPassword})); err != nil {
+		t.Fatalf("reset for a local user with a directory identity: %v", err)
+	}
+	e.signIn(t, "ben", newPassword)
+	cara, err := identity.NewUserID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Writer().ExecContext(ctx, `INSERT INTO users (id, username, created_at) VALUES (?, 'cara', 0)`, cara); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Writer().ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES (?, ?, 's2')`, cara, issuer); err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.admin.ResetPassword(ctx, req(as, &identityv1.ResetPasswordRequest{UserId: cara, Password: newPassword}))
 	wantCode(t, err, connect.CodeFailedPrecondition)
 	if !strings.Contains(err.Error(), issuer) {
 		t.Fatalf("the refusal %q does not name the source", err)
@@ -505,7 +521,7 @@ func TestOtherIdentitySources(t *testing.T) {
 	for _, u := range list.Msg.GetUsers() {
 		sources = append(sources, u.GetUsername()+"="+u.GetSource())
 	}
-	if !slices.Equal(sources, []string{"ana=local", "ben=" + issuer}) {
+	if !slices.Equal(sources, []string{"ana=local", "ben=" + issuer, "cara=" + issuer}) {
 		t.Fatalf("sources %v", sources)
 	}
 	if _, err := e.admin.SetUserDisabled(ctx, req(as, &identityv1.SetUserDisabledRequest{UserId: e.ben, Disabled: true})); err != nil {
@@ -573,6 +589,7 @@ func TestListUsersAndRoles(t *testing.T) {
 
 type auditLine struct {
 	Msg     string `json:"msg"`
+	Kind    string `json:"actor_kind"`
 	Actor   string `json:"actor_id"`
 	Action  string `json:"action"`
 	Target  string `json:"target_id"`
@@ -630,11 +647,11 @@ func TestAuditLinesAndNoSecretsInLogs(t *testing.T) {
 		{func() error {
 			_, err := e.admin.SetUserDisabled(ctx, req(as, &identityv1.SetUserDisabledRequest{UserId: e.ana, Disabled: true}))
 			return err
-		}, "SetUserDisabled", e.ana, "failed_precondition"},
+		}, "SetUserDisabled", e.ana, "last_manager"},
 		{func() error {
 			_, err := e.admin.ResetPassword(ctx, req(as, &identityv1.ResetPasswordRequest{UserId: cara, Password: "short"}))
 			return err
-		}, "ResetPassword", cara, "invalid_argument"},
+		}, "ResetPassword", cara, "invalid"},
 	}
 	for _, s := range steps {
 		_ = s.do()
@@ -651,14 +668,14 @@ func TestAuditLinesAndNoSecretsInLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []auditLine{{Msg: "audit", Actor: e.ana, Action: "CreateUser", Target: cara, Outcome: "ok"}}
+	want := []auditLine{{Msg: "audit", Kind: "user", Actor: e.ana, Action: "CreateUser", Target: cara, Outcome: "ok"}}
 	for _, s := range steps {
-		want = append(want, auditLine{Msg: "audit", Actor: e.ana, Action: s.action, Target: s.target, Outcome: s.outcome})
+		want = append(want, auditLine{Msg: "audit", Kind: "user", Actor: e.ana, Action: s.action, Target: s.target, Outcome: s.outcome})
 	}
 	want = append(want,
-		auditLine{Msg: "audit", Actor: e.ana, Action: "CreateToken", Target: tokID, Outcome: "ok"},
-		auditLine{Msg: "audit", Actor: e.ana, Action: "CreateToken", Target: "", Outcome: "permission_denied"},
-		auditLine{Msg: "audit", Actor: e.ana, Action: "RevokeToken", Target: tokID, Outcome: "ok"})
+		auditLine{Msg: "audit", Kind: "user", Actor: e.ana, Action: "CreateToken", Target: tokID, Outcome: "ok"},
+		auditLine{Msg: "audit", Kind: "user", Actor: e.ana, Action: "CreateToken", Target: "", Outcome: "denied"},
+		auditLine{Msg: "audit", Kind: "user", Actor: e.ana, Action: "RevokeToken", Target: tokID, Outcome: "ok"})
 	if got := e.audits(t)[before:]; !slices.Equal(got, want) {
 		t.Fatalf("audit lines\n got %+v\nwant %+v", got, want)
 	}
@@ -672,4 +689,30 @@ func TestAuditLinesAndNoSecretsInLogs(t *testing.T) {
 			t.Errorf("the log carries the %s", name)
 		}
 	}
+}
+
+// An access token cannot even list its owner's tokens: every token method needs a session.
+func TestListTokensNeedsASession(t *testing.T) {
+	e := newEnv(t, sessionsvc.AuthModeLocal)
+	pat, _, err := session.NewTokens(e.db).Create(context.Background(), e.ben, "r", []string{"reports.read"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.tokens.ListTokens(context.Background(), req(accessTokenOf(pat), &identityv1.ListTokensRequest{}))
+	wantCode(t, err, connect.CodePermissionDenied)
+}
+
+// A scope with no permissions grants nothing: it is neither offered nor accepted.
+func TestAnEmptyScopeIsNotGrantable(t *testing.T) {
+	e := newEnv(t, sessionsvc.AuthModeLocal)
+	ctx := context.Background()
+	list, err := e.tokens.ListTokens(ctx, req(sessionOf(e.anaTok), &identityv1.ListTokensRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(list.Msg.GetGrantableScopes(), "empty") {
+		t.Fatalf("grantable scopes %v include the empty scope", list.Msg.GetGrantableScopes())
+	}
+	_, err = e.tokens.CreateToken(ctx, req(sessionOf(e.anaTok), &identityv1.CreateTokenRequest{Name: "e", Scopes: []string{"empty"}, Ttl: ttl(time.Hour)}))
+	wantCode(t, err, connect.CodePermissionDenied)
 }

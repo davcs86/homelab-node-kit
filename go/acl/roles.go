@@ -33,7 +33,8 @@ type rolesFile struct {
 }
 
 // LoadRoles reads path from fsys. It refuses unknown keys, an empty roles section, a malformed
-// name or permission, and a permission listed twice under one name.
+// name or permission, and a permission listed twice under one name. A scope with no permissions is
+// accepted: it grants nothing, so AccessTokenService neither offers nor accepts it.
 func LoadRoles(fsys fs.FS, path string) (RoleSet, error) {
 	body, err := fs.ReadFile(fsys, path)
 	if err != nil {
