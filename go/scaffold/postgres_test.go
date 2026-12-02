@@ -124,7 +124,16 @@ func TestPostgresImageHasOneSource(t *testing.T) {
 			t.Errorf("ci.yml runs %s with %s, render.go pins %s with %s", images[i][1], args[i][1], postgresImage, postgresInitDBArgs)
 		}
 	}
-	anyImage := regexp.MustCompile(`postgres:[0-9]`)
+	anyImage := regexp.MustCompile(`postgres:[0-9]\S*`)
+	if spelled := anyImage.FindAllString(ci, -1); len(spelled) != 3 {
+		t.Errorf("ci.yml spells %d PostgreSQL images, want 3 (two services and the TLS server)", len(spelled))
+	} else {
+		for _, img := range spelled {
+			if img != postgresImage {
+				t.Errorf("ci.yml runs %s, render.go pins %s", img, postgresImage)
+			}
+		}
+	}
 	err := fs.WalkDir(templates, "templates", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err

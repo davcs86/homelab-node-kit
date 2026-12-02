@@ -81,6 +81,24 @@ jobs:
           go install connectrpc.com/connect/cmd/protoc-gen-connect-go@v1.21.1
           npm ci --prefix ../codegen --ignore-scripts --no-audit --no-fund
           echo "$GITHUB_WORKSPACE/codegen/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: A PostgreSQL server with TLS on a non-loopback address, its certificates made now
+        # The TLS end-to-end test (store/postgres) reaches it as two non-loopback hosts: this runner's own address,
+        # which the certificate names, and Docker's bridge gateway, which it does not.
+        run: |
+          dir="$RUNNER_TEMP/postgres-tls"
+          address="$(ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+          bridge="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+          ../scripts/postgres-tls-certs.sh "$dir" "$address" "$bridge" "$address:55433" nodekit
+          sudo chown 70:70 "$dir/server-key.pem"
+          DATABASE_SECRET="$(cat "$dir/password")"
+          docker run -d --name postgres-tls -p 55433:5432 -e POSTGRES_USER=nodekit -e "POSTGRES_PASSWORD=${DATABASE_SECRET}" \
+            -v "$dir/server.pem:/tls/server.pem:ro" -v "$dir/server-key.pem:/tls/server-key.pem:ro" \
+            postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5 \
+            -c ssl=on -c ssl_cert_file=/tls/server.pem -c ssl_key_file=/tls/server-key.pem >/dev/null
+          ready() { docker exec postgres-tls pg_isready -q -h 127.0.0.1; }
+          for _ in $(seq 1 60); do ready && break; sleep 1; done
+          ready
+          echo "NODEKIT_TEST_POSTGRES_TLS=$dir" >> "$GITHUB_ENV"
       - run: go test -race ./...
 
   ui:
