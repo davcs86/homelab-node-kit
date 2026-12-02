@@ -79,6 +79,7 @@ jobs:
           node-version: 24.22.3
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @hom3lab/node-kit-ui exec playwright install --with-deps chromium
       - run: pnpm check
       - run: pnpm lint
       - run: pnpm test
