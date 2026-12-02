@@ -45,6 +45,9 @@ func Run(ctx context.Context, db *store.DB, streams ...Stream) error {
 		if s.Dialect != db.Dialect() {
 			return fmt.Errorf("migrate: stream %q is written for %q, the database is %q", s.Name, s.Dialect, db.Dialect())
 		}
+		if s.FS == nil {
+			return fmt.Errorf("migrate: stream %q has no FS", s.Name)
+		}
 		files, err := list(s.FS)
 		if err != nil {
 			return fmt.Errorf("migrate: stream %q: %w", s.Name, err)
@@ -56,6 +59,7 @@ func Run(ctx context.Context, db *store.DB, streams ...Stream) error {
 	if _, err := w.ExecContext(ctx, versionTable); err != nil {
 		return fmt.Errorf("migrate: create version table: %w", err)
 	}
+	from := make([]int, len(streams))
 	for i, s := range streams {
 		v, err := stored(ctx, db, s.Name)
 		if err != nil {
@@ -64,9 +68,11 @@ func Run(ctx context.Context, db *store.DB, streams ...Stream) error {
 		if v > len(plans[i]) {
 			return fmt.Errorf("migrate: stream %q is at version %d, newer than this binary's %d", s.Name, v, len(plans[i]))
 		}
+		from[i] = v
 	}
 	for i, s := range streams {
-		for n, name := range plans[i] {
+		for n := from[i]; n < len(plans[i]); n++ {
+			name := plans[i][n]
 			if err := apply(ctx, db, s, n+1, name); err != nil {
 				return fmt.Errorf("migrate: stream %q: %s: %w", s.Name, name, err)
 			}

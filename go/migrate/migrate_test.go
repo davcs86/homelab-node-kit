@@ -2,9 +2,12 @@ package migrate_test
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/davcs86/homelab-node-kit/go/migrate"
 	"github.com/davcs86/homelab-node-kit/go/store"
@@ -110,7 +113,7 @@ func TestRefusesBadFileName(t *testing.T) {
 func TestRefusesNewerStoredVersion(t *testing.T) {
 	db := openDB(t)
 	run(t, db, sqlite("tenant", files("0001_a.sql", "CREATE TABLE a (x INTEGER) STRICT;", "0002_b.sql", "CREATE TABLE b (x INTEGER) STRICT;")))
-	refused(t, db, []string{"tenant", "2", "1"}, sqlite("tenant", files("0001_a.sql", "CREATE TABLE a (x INTEGER) STRICT;")))
+	refused(t, db, []string{`"tenant"`, "version 2,", "binary's 1"}, sqlite("tenant", files("0001_a.sql", "CREATE TABLE a (x INTEGER) STRICT;")))
 }
 
 func TestTwoStreamsAreIndependent(t *testing.T) {
@@ -146,5 +149,41 @@ func TestFailedFileLeavesVersionUnchanged(t *testing.T) {
 
 func TestRefusesDialectMismatch(t *testing.T) {
 	db := openDB(t)
-	refused(t, db, []string{"tenant"}, migrate.Stream{Name: "tenant", FS: files(), Dialect: "postgres"})
+	refused(t, db, []string{"tenant", `"postgres"`}, migrate.Stream{Name: "tenant", FS: files(), Dialect: "postgres"})
+}
+
+func TestNilFSIsRefusedNamingTheStream(t *testing.T) {
+	db := openDB(t)
+	refused(t, db, []string{"tenant", "no FS"}, migrate.Stream{Name: "tenant", Dialect: "sqlite"})
+}
+
+func TestUpToDateStreamTakesNoWriteLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "svc.db")
+	db, err := store.Open(context.Background(), store.Config{Driver: "sqlite", DSN: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	v := files("0001_a.sql", "CREATE TABLE a (x INTEGER) STRICT;", "0002_b.sql", "CREATE TABLE b (x INTEGER) STRICT;")
+	run(t, db, sqlite("tenant", v))
+
+	other, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	conn, err := other.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := migrate.Run(ctx, db, sqlite("tenant", v)); err != nil {
+		t.Fatalf("Run on an up-to-date database waited on the write lock: %v", err)
+	}
 }
