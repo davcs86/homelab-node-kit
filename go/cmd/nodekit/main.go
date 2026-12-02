@@ -66,7 +66,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 {
 			return errUsage
 		}
-		return inRoot(func(root string) error { return scaffold.Add(ctx, root, fs.Arg(0)) })
+		return inRoot(func(root string) error { return scaffold.Add(ctx, root, fs.Arg(0), stdout) })
 	case "check":
 		manifest := fs.Bool("manifest", false, "validate edge-tenant.yml against the edge platform's schema")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {

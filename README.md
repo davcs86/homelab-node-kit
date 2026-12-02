@@ -39,12 +39,16 @@ and the protovalidate dependency.
 go -C go run ./cmd/nodekit new --config ../testdata/configs/api-local.yaml --kit-path "$PWD/go" /tmp/reports
 ```
 
-`--kit-path` points the tenant's `go.mod` at this checkout until the kit is released. `nodekit new` ends by running
+`nodekit.yaml` names the tenant's `repository` (for example `github.com/<owner>/<name>`, also its Go module path
+unless `module` is given) and `image.registry` (for example `ghcr.io/<owner>`; the API image is
+`<registry>/<name>-api`). `--kit-path` points the tenant's `go.mod` at this checkout until the kit is released. `nodekit new` ends by running
 `nodekit gen`, which uses the codegen image `ghcr.io/davcs86/homelab-node-kit/codegen:<kit>`; set
 `NODEKIT_CODEGEN=local` to use `buf` and the plugins on `PATH` instead. Inside a tenant the scaffolder runs as
 `go tool nodekit`, pinned by the tenant's `go.mod`. Files whose first line (second after a shebang) is
 `nodekit: generated, do not edit` belong to the kit; `nodekit.sum` records them, and `add` and `upgrade` refuse to
-run when one was edited. Every other file is written once and never touched again.
+run when one was edited. Every other file, including `edge-tenant.yml` and `AGENTS.md`, is written once and never touched again; the kit's
+rules for agents live in the kit-owned `.agents/nodekit.md`. `add` prints the manifest entries a new part needs, and
+`check` fails until `edge-tenant.yml` holds the entries of every configured part.
 
 ## Code generation
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -20,13 +21,13 @@ import (
 const Header = "nodekit: generated, do not edit"
 
 // KitModule is the kit's Go module, which a tenant repository requires at its kit version.
-const KitModule = "github.com/davcs86/homelab-node-kit/go"
+var KitModule = strings.TrimSuffix(reflect.TypeFor[Config]().PkgPath(), "/scaffold")
 
 // goVersion is the go directive of a tenant's go.mod; it follows the kit's.
 const goVersion = "1.27.4"
 
-// imageOwner owns the tenant's image repositories and the codegen image on ghcr.io.
-const imageOwner = "davcs86"
+// codegenRepository is the kit publisher's codegen image, tagged with the kit version.
+const codegenRepository = "ghcr.io/davcs86/homelab-node-kit/codegen"
 
 // SumFile records the hash of every kit-owned file as nodekit last wrote it.
 const SumFile = "nodekit.sum"
@@ -56,11 +57,13 @@ type File struct {
 // Part is a unit of a tenant repository that nodekit.yaml's parts can select.
 type Part struct {
 	Files func(Config) ([]File, error)
+	// Manifest, when set, returns the edge-tenant.yml entries the part needs; check requires them.
+	Manifest func(Config) ([]byte, error)
 }
 
 var (
 	partsMu sync.RWMutex
-	parts   = map[string]Part{"api": {Files: templateFiles("api")}}
+	parts   = map[string]Part{"api": {Files: templateFiles("api"), Manifest: templateManifest("api")}}
 )
 
 // RegisterPart makes a part available by name; registering a name twice panics.
@@ -80,10 +83,11 @@ var templates embed.FS
 type data struct {
 	Config
 	// Pkg is the proto package's first segment and its directory; GoPkg is its Go package name.
-	Pkg, GoPkg, Service, Module string
-	ImageRepo, CodegenImage     string
-	DefaultAuthMode             string
-	Header                      string
+	Pkg, GoPkg, Service     string
+	ImageRepo, CodegenImage string
+	KitModule               string
+	DefaultAuthMode         string
+	Header                  string
 }
 
 func newData(cfg Config) data {
@@ -97,9 +101,9 @@ func newData(cfg Config) data {
 		Pkg:             strings.ReplaceAll(cfg.Name, "-", "_"),
 		GoPkg:           strings.ReplaceAll(cfg.Name, "-", "") + "v1",
 		Service:         pascal + "Service",
-		Module:          cfg.Name,
-		ImageRepo:       "ghcr.io/" + imageOwner + "/" + cfg.Name + "-api",
+		ImageRepo:       cfg.Image.Registry + "/" + cfg.Name + "-api",
 		CodegenImage:    CodegenImage(cfg.Kit),
+		KitModule:       KitModule,
 		DefaultAuthMode: cfg.Identity[0],
 		Header:          Header,
 	}
@@ -107,7 +111,31 @@ func newData(cfg Config) data {
 
 // CodegenImage is the kit's codegen image at version.
 func CodegenImage(version string) string {
-	return "ghcr.io/" + imageOwner + "/homelab-node-kit/codegen:" + version
+	return codegenRepository + ":" + version
+}
+
+func execute(name string, src []byte, d data) ([]byte, error) {
+	tmpl, err := template.New(name).Delims("[[", "]]").Option("missingkey=error").Parse(string(src))
+	if err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	if err := tmpl.Execute(&b, d); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+// templateManifest renders templates/<dir>/manifest.yml.tmpl.
+func templateManifest(dir string) func(Config) ([]byte, error) {
+	return func(cfg Config) ([]byte, error) {
+		p := path.Join("templates", dir, "manifest.yml.tmpl")
+		src, err := templates.ReadFile(p)
+		if err != nil {
+			return nil, err
+		}
+		return execute(p, src, newData(cfg))
+	}
 }
 
 // templateFiles renders templates/<dir>/kit and templates/<dir>/tenant. In paths, __name__ and
@@ -131,15 +159,11 @@ func templateFiles(dir string) func(Config) ([]File, error) {
 				}
 				rel := strings.TrimSuffix(strings.TrimPrefix(p, root+"/"), ".tmpl")
 				rel = strings.NewReplacer("__name__", d.Name, "__pkg__", d.Pkg).Replace(rel)
-				tmpl, err := template.New(p).Delims("[[", "]]").Option("missingkey=error").Parse(string(src))
+				b, err := execute(p, src, d)
 				if err != nil {
 					return err
 				}
-				var b bytes.Buffer
-				if err := tmpl.Execute(&b, d); err != nil {
-					return err
-				}
-				out = append(out, File{Path: rel, Owner: owner, Data: b.Bytes()})
+				out = append(out, File{Path: rel, Owner: owner, Data: b})
 				return nil
 			})
 			if err != nil {

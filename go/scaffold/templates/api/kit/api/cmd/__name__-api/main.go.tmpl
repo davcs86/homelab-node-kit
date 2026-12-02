@@ -12,20 +12,20 @@ import (
 	"slices"
 	"time"
 
-	"github.com/davcs86/homelab-node-kit/go/acl"
-	"github.com/davcs86/homelab-node-kit/go/admincli"
-	"github.com/davcs86/homelab-node-kit/go/app"
-	"github.com/davcs86/homelab-node-kit/go/config"
-	"github.com/davcs86/homelab-node-kit/go/health"
-	"github.com/davcs86/homelab-node-kit/go/rpc"
-	"github.com/davcs86/homelab-node-kit/go/session"
-	"github.com/davcs86/homelab-node-kit/go/store"
+	"[[.KitModule]]/acl"
+	"[[.KitModule]]/admincli"
+	"[[.KitModule]]/app"
+	"[[.KitModule]]/config"
+	"[[.KitModule]]/health"
+	"[[.KitModule]]/rpc"
+	"[[.KitModule]]/session"
+	"[[.KitModule]]/store"
 
-	aclfiles "[[.Module]]/api/acl"
-	"[[.Module]]/api/internal/service"
-	"[[.Module]]/api/internal/store/migrations"
-	apiv1 "[[.Module]]/gen/[[.Pkg]]/v1"
-	apiv1connect "[[.Module]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
+	aclfiles "[[.ModulePath]]/api/acl"
+	"[[.ModulePath]]/api/internal/service"
+	"[[.ModulePath]]/api/internal/store/migrations"
+	apiv1 "[[.ModulePath]]/gen/[[.Pkg]]/v1"
+	apiv1connect "[[.ModulePath]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
 )
 
 const (

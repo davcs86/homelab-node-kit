@@ -11,13 +11,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/davcs86/homelab-node-kit/go/acl"
-	"github.com/davcs86/homelab-node-kit/go/store"
+	"[[.KitModule]]/acl"
+	"[[.KitModule]]/store"
 	"go.yaml.in/yaml/v3"
 
-	aclfiles "[[.Module]]/api/acl"
-	"[[.Module]]/api/internal/store/migrations"
-	apiv1 "[[.Module]]/gen/[[.Pkg]]/v1"
+	aclfiles "[[.ModulePath]]/api/acl"
+	"[[.ModulePath]]/api/internal/store/migrations"
+	apiv1 "[[.ModulePath]]/gen/[[.Pkg]]/v1"
 )
 
 const testInternalToken = "test-internal-token-0123456789abcdef"

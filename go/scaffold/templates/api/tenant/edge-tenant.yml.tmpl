@@ -1,0 +1,16 @@
+# Manifest for the edge platform. Yours to extend; `nodekit check` requires the entries your parts need.
+schema: 1
+name: [[.Name]]
+images:
+  api: {repository: [[.ImageRepo]]}
+secrets:
+  internal_api_token: {source: generated, kind: token, length: 48, min_length: 32}
+services:
+  api:
+    image: api
+    env:
+      INTERNAL_API_TOKEN: "${secret.internal_api_token}"
+    volumes: {data: /data}
+    mem_limit: 96m
+backup:
+  - {volume: data, sqlite: [[.Name]].db, uid: 10001}

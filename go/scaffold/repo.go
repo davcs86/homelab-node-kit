@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -67,7 +68,7 @@ func New(ctx context.Context, dir string, config []byte, opts NewOptions) error 
 
 func goMod(cfg Config, kitPath string) ([]byte, error) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "module %s\n\ngo %s\n\nrequire %s %s\n\ntool %s/cmd/nodekit\n", cfg.Name, goVersion, KitModule, cfg.Kit, KitModule)
+	fmt.Fprintf(&b, "module %s\n\ngo %s\n\nrequire %s %s\n\ntool %s/cmd/nodekit\n", cfg.ModulePath(), goVersion, KitModule, cfg.Kit, KitModule)
 	if kitPath != "" {
 		abs, err := filepath.Abs(kitPath)
 		if err != nil {
@@ -151,8 +152,8 @@ func readConfig(dir string) (Config, error) {
 	return ParseConfig(b)
 }
 
-// Check returns one line per kit-owned file that differs from what nodekit.yaml generates, and a
-// line when go.mod does not require the kit at nodekit.yaml's version. Tenant files are not read.
+// Check returns one line per kit-owned file that differs from what nodekit.yaml generates, per entry a
+// part needs that edge-tenant.yml lacks, and when go.mod does not require the kit at nodekit.yaml's version.
 func Check(dir string) ([]string, error) {
 	cfg, err := readConfig(dir)
 	if err != nil {
@@ -171,6 +172,11 @@ func Check(dir string) ([]string, error) {
 			problems = append(problems, filepath.FromSlash(f.Path)+": "+msg)
 		}
 	}
+	manifest, err := manifestProblems(dir, cfg)
+	if err != nil {
+		return nil, err
+	}
+	problems = append(problems, manifest...)
 	if v, err := requiredKit(dir); err != nil {
 		problems = append(problems, "go.mod: "+err.Error())
 	} else if v != cfg.Kit {
@@ -268,7 +274,8 @@ func recorded(dir string) ([]string, error) {
 }
 
 // Add adds part to nodekit.yaml and writes its files. It changes nothing when a kit-owned file was edited.
-func Add(ctx context.Context, dir, part string) error {
+// It never edits edge-tenant.yml: it prints to out the entries the part needs that the manifest lacks.
+func Add(ctx context.Context, dir, part string, out io.Writer) error {
 	cfg, err := readConfig(dir)
 	if err != nil {
 		return err
@@ -276,7 +283,7 @@ func Add(ctx context.Context, dir, part string) error {
 	if slices.Contains(cfg.Parts, part) {
 		return fmt.Errorf("scaffold: part %q is already in %s", part, ConfigFile)
 	}
-	return update(ctx, dir, func(doc *yaml.Node) error {
+	err = update(ctx, dir, func(doc *yaml.Node) error {
 		seq := mappingValue(doc, "parts")
 		if seq == nil || seq.Kind != yaml.SequenceNode {
 			return fmt.Errorf("scaffold: %s has no parts list", ConfigFile)
@@ -284,6 +291,22 @@ func Add(ctx context.Context, dir, part string) error {
 		seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: part})
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if cfg, err = readConfig(dir); err != nil {
+		return err
+	}
+	problems, err := manifestProblems(dir, cfg)
+	if err != nil || len(problems) == 0 {
+		return err
+	}
+	snippet, err := partManifest(cfg, part)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Merge into %s; nodekit check fails until it holds these entries:\n%s", ManifestFile, snippet)
+	return err
 }
 
 // Upgrade moves the repository to kit version: nodekit.yaml, go.mod and every kit-owned file.

@@ -4,9 +4,14 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -77,5 +82,86 @@ func CheckManifest(dir string) error {
 	if m.Name != cfg.Name {
 		return fmt.Errorf("%s: name %q is not %s's %q", ManifestFile, m.Name, ConfigFile, cfg.Name)
 	}
+	problems, err := manifestProblems(dir, cfg)
+	if err != nil {
+		return err
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "\n"))
+	}
 	return nil
+}
+
+// partManifest returns the entries part needs in edge-tenant.yml, or nil when it needs none.
+func partManifest(cfg Config, part string) ([]byte, error) {
+	partsMu.RLock()
+	p, ok := parts[part]
+	partsMu.RUnlock()
+	if !ok || p.Manifest == nil {
+		return nil, nil
+	}
+	return p.Manifest(cfg)
+}
+
+// manifestProblems names each entry a configured part needs that edge-tenant.yml lacks.
+func manifestProblems(dir string, cfg Config) ([]string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, ManifestFile))
+	if err != nil {
+		return []string{ManifestFile + ": " + err.Error()}, nil
+	}
+	var have any
+	if err := yaml.Unmarshal(b, &have); err != nil {
+		return []string{ManifestFile + ": " + err.Error()}, nil
+	}
+	var problems []string
+	for _, part := range cfg.Parts {
+		snippet, err := partManifest(cfg, part)
+		if err != nil {
+			return nil, err
+		}
+		if snippet == nil {
+			continue
+		}
+		var want any
+		if err := yaml.Unmarshal(snippet, &want); err != nil {
+			return nil, fmt.Errorf("scaffold: part %s's manifest entries: %w", part, err)
+		}
+		for _, m := range missing(want, have, "") {
+			problems = append(problems, fmt.Sprintf("%s: part %s needs %s", ManifestFile, part, m))
+		}
+	}
+	return problems, nil
+}
+
+// missing describes what of want is not in have: a map needs each of want's keys, a list needs an
+// element holding each of want's elements, and a scalar must be equal.
+func missing(want, have any, at string) []string {
+	switch w := want.(type) {
+	case map[string]any:
+		h, _ := have.(map[string]any)
+		var out []string
+		for _, k := range slices.Sorted(maps.Keys(w)) {
+			p := k
+			if at != "" {
+				p = at + "." + k
+			}
+			out = append(out, missing(w[k], h[k], p)...)
+		}
+		return out
+	case []any:
+		h, _ := have.([]any)
+		var out []string
+		for _, we := range w {
+			if !slices.ContainsFunc(h, func(he any) bool { return len(missing(we, he, at)) == 0 }) {
+				b, _ := json.Marshal(we)
+				out = append(out, fmt.Sprintf("%s: an entry %s", at, b))
+			}
+		}
+		return out
+	default:
+		if !reflect.DeepEqual(want, have) {
+			return []string{fmt.Sprintf("%s = %v", at, want)}
+		}
+		return nil
+	}
 }

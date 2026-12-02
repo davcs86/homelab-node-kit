@@ -7,12 +7,12 @@ import (
 	"errors"
 
 	"connectrpc.com/connect"[[if .ACL.ResourceGrants]]
-	"github.com/davcs86/homelab-node-kit/go/rpc"[[end]]
-	kitstore "github.com/davcs86/homelab-node-kit/go/store"
+	"[[.KitModule]]/rpc"[[end]]
+	kitstore "[[.KitModule]]/store"
 
-	"[[.Module]]/api/internal/store"
-	apiv1 "[[.Module]]/gen/[[.Pkg]]/v1"
-	apiv1connect "[[.Module]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
+	"[[.ModulePath]]/api/internal/store"
+	apiv1 "[[.ModulePath]]/gen/[[.Pkg]]/v1"
+	apiv1connect "[[.ModulePath]]/gen/[[.Pkg]]/v1/[[.GoPkg]]connect"
 )
 
 // Service implements apiv1connect.[[.Service]]Handler.

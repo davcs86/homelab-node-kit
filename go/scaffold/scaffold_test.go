@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // The scaffold tests generate real repositories: they need buf, protoc-gen-go and
@@ -52,7 +55,7 @@ func setup(m *testing.M) (int, error) {
 		}
 	}
 	for _, p := range testParts {
-		RegisterPart(p, Part{Files: testPartFiles(p)})
+		RegisterPart(p, testPart(p))
 	}
 	return m.Run(), nil
 }
@@ -60,17 +63,26 @@ func setup(m *testing.M) (int, error) {
 // testParts are registered by the tests only, to exercise add.
 var testParts = []string{"testpart", "otherpart"}
 
-func testPartFiles(name string) func(Config) ([]File, error) {
-	return func(cfg Config) ([]File, error) {
-		return []File{
-			{Path: name + "/wiring.yaml", Owner: Kit, Data: []byte("tenant: " + cfg.Name + "\n")},
-			{Path: name + "/notes.yaml", Owner: Tenant, Data: []byte("notes: []\n")},
-		}, nil
+func testPart(name string) Part {
+	return Part{
+		Files: func(cfg Config) ([]File, error) {
+			return []File{
+				{Path: name + "/wiring.yaml", Owner: Kit, Data: []byte("tenant: " + cfg.Name + "\n")},
+				{Path: name + "/notes.yaml", Owner: Tenant, Data: []byte("notes: []\n")},
+			}, nil
+		},
+		Manifest: func(Config) ([]byte, error) { return []byte(testPartManifest(name)), nil },
 	}
+}
+
+func testPartManifest(name string) string {
+	return "settings:\n  " + name + "_on: {type: boolean}\n"
 }
 
 const baseConfig = `kit: v0.0.0
 name: reports
+repository: github.com/example/reports
+image: {registry: ghcr.io/example}
 parts: [api]
 store: sqlite
 identity: [local]
@@ -333,8 +345,12 @@ func TestAddNeverTouchesTenantFiles(t *testing.T) {
 	appendTo(t, filepath.Join(dir, "api", "acl", "roles.yaml"), "# A tenant edit.\n")
 	before := tenantFiles(t, dir)
 
-	if err := Add(context.Background(), dir, "testpart"); err != nil {
+	var out bytes.Buffer
+	if err := Add(context.Background(), dir, "testpart", &out); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), testPartManifest("testpart")) {
+		t.Fatalf("add did not print the manifest snippet; printed:\n%s", out.String())
 	}
 	after := snapshot(t, dir)
 	for p, e := range before {
@@ -357,15 +373,23 @@ func TestAddNeverTouchesTenantFiles(t *testing.T) {
 			t.Errorf("add did not write %s", p)
 		}
 	}
+	problems, err := Check(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "settings.testpart_on") }) {
+		t.Fatalf("before the snippet is merged, problems %v do not name settings.testpart_on", problems)
+	}
+	appendTo(t, filepath.Join(dir, ManifestFile), testPartManifest("testpart"))
 	if problems, err := Check(dir); err != nil || len(problems) > 0 {
-		t.Fatalf("after add: problems %v, err %v", problems, err)
+		t.Fatalf("after add and merge: problems %v, err %v", problems, err)
 	}
 
 	appendTo(t, filepath.Join(dir, "testpart", "notes.yaml"), "# A tenant edit.\n")
 	kitFile := filepath.Join("api", "Dockerfile")
 	appendTo(t, filepath.Join(dir, kitFile), "# An edit.\n")
 	before = snapshot(t, dir)
-	err = Add(context.Background(), dir, "otherpart")
+	err = Add(context.Background(), dir, "otherpart", io.Discard)
 	if err == nil || !strings.Contains(err.Error(), kitFile) {
 		t.Fatalf("add over an edited kit file: err %v, want one naming %s", err, kitFile)
 	}
@@ -378,7 +402,7 @@ func TestAddRefusesUnavailablePart(t *testing.T) {
 	dir := newRepo(t, baseConfig)
 	before := snapshot(t, dir)
 	for _, part := range []string{"ui", "mcp"} {
-		err := Add(context.Background(), dir, part)
+		err := Add(context.Background(), dir, part, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "not available in this kit version") {
 			t.Errorf("add %s: err %v", part, err)
 		}
@@ -430,6 +454,102 @@ func TestUpgradeRewritesOnlyKitFiles(t *testing.T) {
 	}
 }
 
+func TestUpgradeKeepsTenantManifestEdit(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	appendTo(t, filepath.Join(dir, ManifestFile), "settings:\n  extra: {type: boolean, default: false}\n")
+	before := snapshot(t, dir)[ManifestFile]
+	if err := Upgrade(context.Background(), dir, "v0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if after := snapshot(t, dir)[ManifestFile]; after != before {
+		t.Fatalf("upgrade rewrote %s:\n%s", ManifestFile, after.data)
+	}
+	if problems, err := Check(dir); err != nil || len(problems) > 0 {
+		t.Fatalf("after upgrade: problems %v, err %v", problems, err)
+	}
+	if err := CheckManifest(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckNamesMissingManifestEntry(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	path := filepath.Join(dir, ManifestFile)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["services"] = map[string]any{"other": map[string]any{"image": "api", "mem_limit": "96m"}}
+	if b, err = yaml.Marshal(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	problems, err := Check(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "services.api") }) {
+		t.Fatalf("problems %v do not name services.api", problems)
+	}
+	if err := CheckManifest(dir); err == nil || !strings.Contains(err.Error(), "services.api") {
+		t.Fatalf("check --manifest: err %v, want one naming services.api", err)
+	}
+}
+
+var ownerRef = regexp.MustCompile(`\b(?:ghcr\.io|github\.com)/([A-Za-z0-9_.-]+)`)
+
+// TestNoOwnerLiteral: the kit's owner appears only in the kit's module path and its codegen image,
+// and every other owner in a generated tree is one nodekit.yaml supplied.
+func TestNoOwnerLiteral(t *testing.T) {
+	kitOwner := strings.Split(KitModule, "/")[1]
+	err := fs.WalkDir(templates, "templates", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := templates.ReadFile(p)
+		if strings.Contains(string(b), kitOwner) {
+			t.Errorf("template %s names %s", p, kitOwner)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs := coveringSet(t)
+	for name, dir := range generatedRepos(t) {
+		cfg, err := ParseConfig(configs[name])
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowed := []string{}
+		for _, ref := range []string{cfg.Image.Registry, cfg.Repository, cfg.ModulePath()} {
+			if m := ownerRef.FindStringSubmatch(ref); m != nil {
+				allowed = append(allowed, m[1])
+			}
+		}
+		for p, e := range snapshot(t, dir) {
+			if p == "go.mod" || p == "go.sum" || e.mode == fs.ModeSymlink {
+				continue
+			}
+			text := strings.ReplaceAll(strings.ReplaceAll(e.data, KitModule, ""), codegenRepository, "")
+			if strings.Contains(text, kitOwner) {
+				t.Errorf("%s: %s names %s", name, p, kitOwner)
+			}
+			for _, m := range ownerRef.FindAllStringSubmatch(text, -1) {
+				if !slices.Contains(allowed, m[1]) {
+					t.Errorf("%s: %s names owner %q, nodekit.yaml supplied %v", name, p, m[1], allowed)
+				}
+			}
+		}
+	}
+}
+
 func TestNewRefusesExistingFiles(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "api"), 0o755); err != nil {
@@ -461,6 +581,12 @@ func TestRefusesUnknownChoice(t *testing.T) {
 		{"exposure: private", "exposure: internet", `unknown exposure "internet"`},
 		{"name: reports", "name: Reports", `name "Reports"`},
 		{"kit: v0.0.0", "kit: latest", `kit "latest"`},
+		{"image: {registry: ghcr.io/example}", "image: {registry: ghcr.io/example:1.0}", `image.registry "ghcr.io/example:1.0"`},
+		{"image: {registry: ghcr.io/example}", "image: {registry: ghcr.io/example@sha256:00}", `image.registry "ghcr.io/example@sha256:00"`},
+		{"image: {registry: ghcr.io/example}\n", "", "image.registry is required"},
+		{"repository: github.com/example/reports\n", "", "repository is required"},
+		{"repository: github.com/example/reports", "repository: https://github.com/example/reports", `repository "https://github.com/example/reports"`},
+		{"repository: github.com/example/reports", "repository: github.com/example/reports\nmodule: \"bad path\"", `module "bad path"`},
 		{"exposure: private\n", "exposure: private\ncolour: blue\n", "colour"},
 	}
 	for _, c := range cases {
@@ -532,21 +658,26 @@ func TestGeneratedManifestPassesThePlatformSchema(t *testing.T) {
 // TestVendoredCopiesMatchKit keeps the templates' copies of kit files equal to their sources.
 func TestVendoredCopiesMatchKit(t *testing.T) {
 	repo := filepath.Join(kitPath, "..")
-	pairs := map[string]string{
-		"proto/nodekit/auth/v1/options.proto": "templates/base/kit/proto/nodekit/auth/v1/options.proto.tmpl",
-		"buf.lock":                            "templates/base/kit/buf.lock.tmpl",
+	cfg, err := ParseConfig([]byte(baseConfig))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for src, tmpl := range pairs {
+	files, err := Render(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []string{"proto/nodekit/auth/v1/options.proto", "buf.lock"} {
 		want, err := os.ReadFile(filepath.Join(repo, src))
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := os.ReadFile(tmpl)
-		if err != nil {
-			t.Fatal(err)
+		i := slices.IndexFunc(files, func(f File) bool { return f.Path == src })
+		if i < 0 {
+			t.Fatalf("%s is not generated", src)
 		}
+		_, got, _ := bytes.Cut(files[i].Data, []byte("\n"))
 		if !bytes.Equal(got, want) {
-			t.Errorf("%s differs from %s", tmpl, src)
+			t.Errorf("the generated %s, after its header, differs from the kit's", src)
 		}
 	}
 	codegen, err := os.ReadFile(filepath.Join(repo, "codegen", "Dockerfile"))
@@ -578,5 +709,49 @@ func TestReadConfigFindsNothingOutsideARepo(t *testing.T) {
 	_, err := FindRoot(t.TempDir())
 	if !errors.Is(err, ErrNoConfig) {
 		t.Fatalf("err %v, want ErrNoConfig", err)
+	}
+}
+
+func TestReferencesFollowConfig(t *testing.T) {
+	cfg, err := ParseConfig([]byte(baseConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Render(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"api/Dockerfile":                 `org.opencontainers.image.source="https://github.com/example/reports"`,
+		ManifestFile:                     "repository: ghcr.io/example/reports-api",
+		".github/workflows/ci.yml":       `ref="ghcr.io/example/reports-api:${GITHUB_SHA}"`,
+		"proto/reports/v1/reports.proto": `option go_package = "github.com/example/reports/gen/reports/v1;reportsv1";`,
+	}
+	for _, f := range files {
+		if w, ok := want[f.Path]; ok {
+			if !strings.Contains(string(f.Data), w) {
+				t.Errorf("%s lacks %s", f.Path, w)
+			}
+			delete(want, f.Path)
+		}
+	}
+	if len(want) > 0 {
+		t.Errorf("not generated: %v", want)
+	}
+	for cfgText, module := range map[string]string{
+		baseConfig: "github.com/example/reports",
+		strings.Replace(baseConfig, "parts:", "module: example.test/reports\nparts:", 1): "example.test/reports",
+	} {
+		c, err := ParseConfig([]byte(cfgText))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := goMod(c, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(string(b), "module "+module+"\n") {
+			t.Errorf("go.mod starts %q, want module %s", strings.SplitN(string(b), "\n", 2)[0], module)
+		}
 	}
 }

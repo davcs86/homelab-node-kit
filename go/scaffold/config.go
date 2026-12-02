@@ -19,12 +19,28 @@ const ConfigFile = "nodekit.yaml"
 type Config struct {
 	Kit         string   `yaml:"kit"`
 	Name        string   `yaml:"name"`
+	Repository  string   `yaml:"repository"`
+	Module      string   `yaml:"module"`
+	Image       Image    `yaml:"image"`
 	Parts       []string `yaml:"parts"`
 	Store       string   `yaml:"store"`
 	Identity    []string `yaml:"identity"`
 	ACL         ACL      `yaml:"acl"`
 	ServiceAuth string   `yaml:"service_auth"`
 	Exposure    string   `yaml:"exposure"`
+}
+
+// Image says where the tenant's images are pushed: <registry>/<name>-api.
+type Image struct {
+	Registry string `yaml:"registry"`
+}
+
+// ModulePath is the tenant's Go module path: module when given, otherwise repository.
+func (c Config) ModulePath() string {
+	if c.Module != "" {
+		return c.Module
+	}
+	return c.Repository
 }
 
 // ACL holds the access-control choices.
@@ -44,6 +60,10 @@ var (
 	exposures      = []string{"private", "public"}
 	tenantName     = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 	versionPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+	// A host and path only: a tag, digest or port would not fit the manifest's repository pattern.
+	registryPattern   = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$`)
+	repositoryPattern = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*\.[a-z]{2,}(/[A-Za-z0-9._-]+)+$`)
+	modulePattern     = regexp.MustCompile(`^[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$`)
 )
 
 // maxTenantLength is the edge manifest's limit on a tenant name.
@@ -72,6 +92,21 @@ func (c Config) validate() error {
 	}
 	if !tenantName.MatchString(c.Name) || len(c.Name) > maxTenantLength {
 		errs = append(errs, fmt.Errorf("name %q must match %s and be at most %d characters", c.Name, tenantName, maxTenantLength))
+	}
+	switch {
+	case c.Repository == "":
+		errs = append(errs, errors.New("repository is required, for example github.com/<owner>/<name>"))
+	case !repositoryPattern.MatchString(c.Repository):
+		errs = append(errs, fmt.Errorf("repository %q must be a host and path such as github.com/<owner>/<name>", c.Repository))
+	}
+	if c.Module != "" && !modulePattern.MatchString(c.Module) {
+		errs = append(errs, fmt.Errorf("module %q is not a Go module path", c.Module))
+	}
+	switch {
+	case c.Image.Registry == "":
+		errs = append(errs, errors.New("image.registry is required, for example ghcr.io/<owner>"))
+	case !registryPattern.MatchString(c.Image.Registry):
+		errs = append(errs, fmt.Errorf("image.registry %q must be a registry path such as ghcr.io/<owner>, with no tag, digest or port", c.Image.Registry))
 	}
 	if !slices.Contains(c.Parts, "api") {
 		errs = append(errs, errors.New("parts must contain api"))
