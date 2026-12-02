@@ -11,6 +11,8 @@ secrets:
 [[- if .Postgres]]
   # The connection string of this service's database and role, which the platform owner creates on the server.
   database_url: {source: owner, type: string}
+  # The PEM certificate of the CA that signed the server's; a public certificate, carried as a secret file.
+  database_ca: {source: owner, type: string}
 [[- end]]
 [[- if or .HasUI .HasMCP]]
 routes:
@@ -36,6 +38,8 @@ services:
       INTERNAL_API_TOKEN: "${secret.internal_api_token}"
 [[- if .Postgres]]
       DATABASE_URL: "${secret.database_url}"
+    files:
+      - {path: [[.DatabaseCAPath]], secret: database_ca, uid: 10001, mode: "0444"}
 [[- else]]
     volumes: {data: /data}
 [[- end]]

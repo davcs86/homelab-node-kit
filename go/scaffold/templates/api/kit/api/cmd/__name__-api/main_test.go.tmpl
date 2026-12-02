@@ -242,6 +242,7 @@ func TestDatabaseURLIsRequiredAndNeverEchoed(t *testing.T) {
 	for _, c := range []struct{ url, maxConns, names string }{
 		{"postgres://tenant-role:not-the-secret@127.0.0.1:1/tenant_db?sslmode=disable&connect_timeout=2", "", "unreachable"},
 		{"postgres://tenant-role:not-the-secret@db.tenant.test:5432/tenant_db?sslmode=prefer", "", "DATABASE_URL: "},
+		{"postgres://tenant-role:not-the-secret@db.tenant.test:5432/tenant_db?sslmode=require", "", "DATABASE_URL: "},
 		{"postgres://tenant-role:not-the-secret@[db.tenant.test/tenant_db", "", "DATABASE_URL: "},
 		{"postgres://tenant-role:not-the-secret@127.0.0.1:1/tenant_db?sslmode=disable", "999", "DATABASE_MAX_CONNS: "},
 	} {

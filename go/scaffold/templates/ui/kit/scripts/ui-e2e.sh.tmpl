@@ -51,6 +51,7 @@ ready() { docker exec "$DATABASE" pg_isready -q -h 127.0.0.1 -U e2e -d e2e; }
 for _ in $(seq 1 60); do ready && break; sleep 1; done
 ready || { echo "PostgreSQL not ready within 60 s" >&2; exit 1; }
 address="$(docker port "$DATABASE" 5432/tcp | head -n 1)"
+# Test-only: a throwaway database with a random password, reached on loopback, where plaintext is allowed.
 export DATABASE_URL="postgres://e2e:${DATABASE_SECRET}@${address}/e2e?sslmode=disable"
 [[- else]]
 export DATA_DIR="$WORK/data"

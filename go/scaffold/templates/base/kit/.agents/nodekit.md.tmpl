@@ -78,14 +78,18 @@
   create or link accounts with `admin create-external` and `admin link` (a linked user's assigned roles stop applying).
 [[- if .Postgres]]
 - The store is PostgreSQL. The API connects through `DATABASE_URL`, the connection string: a secret, declared in
-  `edge-tenant.yml` as the owner-supplied `database_url` and never written anywhere else. The kit refuses one that
-  allows plaintext to any host but a loopback address or a Unix socket. Use `sslmode=verify-full` with
-  `sslrootcert` naming the server's CA file: `require` encrypts but verifies neither the certificate nor the host
-  name, so it does not stop someone on the path from posing as the server. Until the platform's manifest has a
-  `database` block, the platform owner creates this
-  service's database and role on the server by hand and sets that secret; nothing in this repository creates them.
-  The manifest declares no volume and no `backup` entry: the data lives on the server, whose backups are not this
-  manifest's.
+  `edge-tenant.yml` as the owner-supplied `database_url` and never written anywhere else. Its shape:
+  `postgres://<role>:<password>@<server name>:<port>/<database>?sslmode=verify-full&sslrootcert=[[.DatabaseCAPath]]`.
+  The server's CA certificate (PEM) is the owner-supplied secret `database_ca`, mounted read-only at
+  `[[.DatabaseCAPath]]`.
+- For a host that is not a loopback address or a Unix socket the kit accepts only `sslmode=verify-full` and
+  `verify-ca`, and refuses `disable`, `allow`, `prefer` and `require`: the server must prove who it is. Use
+  `verify-full` and connect by a name in the server's certificate; an IP address works only with `verify-ca` or a
+  certificate that lists that IP. (pgx treats `require` with `sslrootcert` as `verify-ca`, so the kit accepts it.)
+  Rotating the CA means a new `database_ca` and a restart of every tenant using it.
+- Until the platform's manifest has a `database` block, the platform owner creates this service's database and
+  role on the server by hand and sets those secrets; nothing in this repository creates them. The manifest
+  declares no volume and no `backup` entry: the data lives on the server, whose backups are not this manifest's.
 - Connections may pass through PgBouncer in transaction mode, and the pool holds at most `DATABASE_MAX_CONNS`
   connections (default 4, at most 16; stay within the role's connection limit). Keep no session state: no `SET` outside a
   transaction, no session advisory lock, no `PREPARE`, `LISTEN` or temporary table that outlives a transaction. To

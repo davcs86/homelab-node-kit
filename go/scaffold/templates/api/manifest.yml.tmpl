@@ -4,6 +4,7 @@ secrets:
   internal_api_token: {source: generated, kind: token}
 [[- if .Postgres]]
   database_url: {source: owner, type: string}
+  database_ca: {source: owner, type: string}
 [[- end]]
 services:
   api:
@@ -12,6 +13,8 @@ services:
       INTERNAL_API_TOKEN: "${secret.internal_api_token}"
 [[- if .Postgres]]
       DATABASE_URL: "${secret.database_url}"
+    files:
+      - {path: [[.DatabaseCAPath]], secret: database_ca, uid: 10001, mode: "0444"}
 [[- else]]
     volumes: {data: /data}
 backup:

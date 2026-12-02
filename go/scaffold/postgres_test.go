@@ -21,16 +21,23 @@ func read(t *testing.T, dir, path string) string {
 	return string(b)
 }
 
-// TestPostgresTenantConnectsThroughOneSecret: the connection string is one owner secret reaching DATABASE_URL;
-// there is no volume to snapshot, so no backup entry.
-func TestPostgresTenantConnectsThroughOneSecret(t *testing.T) {
+// TestPostgresTenantConnectsThroughItsSecrets: the connection string is an owner secret reaching DATABASE_URL;
+// the server's CA certificate, the only form of file the schema carries being a secret, is mounted read-only
+// at databaseCAPath; there is no volume to snapshot, so no backup entry.
+func TestPostgresTenantConnectsThroughItsSecrets(t *testing.T) {
 	dir := generatedRepos(t)[postgresConfig]
 	m := manifestOf(t, dir)
-	secret := m["secrets"].(map[string]any)["database_url"]
-	if want := map[string]any{"source": "owner", "type": "string"}; !reflect.DeepEqual(secret, want) {
-		t.Errorf("secrets.database_url = %v, want %v", secret, want)
+	secrets := m["secrets"].(map[string]any)
+	for _, name := range []string{"database_url", "database_ca"} {
+		if want := map[string]any{"source": "owner", "type": "string"}; !reflect.DeepEqual(secrets[name], want) {
+			t.Errorf("secrets.%s = %v, want %v", name, secrets[name], want)
+		}
 	}
 	api := m["services"].(map[string]any)["api"].(map[string]any)
+	wantFile := map[string]any{"path": databaseCAPath, "secret": "database_ca", "uid": 10001, "mode": "0444"}
+	if files, _ := api["files"].([]any); len(files) != 1 || !reflect.DeepEqual(files[0], wantFile) {
+		t.Errorf("services.api.files = %v, want [%v]", api["files"], wantFile)
+	}
 	if env := api["env"].(map[string]any); env["DATABASE_URL"] != "${secret.database_url}" {
 		t.Errorf("services.api.env.DATABASE_URL = %v", env["DATABASE_URL"])
 	}
@@ -57,8 +64,14 @@ func TestPostgresTenantConnectsThroughOneSecret(t *testing.T) {
 		t.Error("main.go reads DATA_DIR")
 	}
 	notes := strings.Join(strings.Fields(read(t, dir, ".agents/nodekit.md")), " ")
-	if !strings.Contains(notes, "the platform owner creates this service's database and role on the server by hand") {
-		t.Error(".agents/nodekit.md does not say who creates the database")
+	for _, want := range []string{
+		"the platform owner creates this service's database and role on the server by hand",
+		"sslmode=verify-full&sslrootcert=" + databaseCAPath,
+		"refuses `disable`, `allow`, `prefer` and `require`",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf(".agents/nodekit.md lacks %q", want)
+		}
 	}
 	for _, sqliteOnly := range []string{"STRICT", "?, ?"} {
 		for _, p := range []string{"api/internal/store/migrations/0001_items.sql", "api/internal/store/items.go"} {
@@ -78,7 +91,7 @@ func TestCheckRequiresTheDatabaseSecret(t *testing.T) {
 	edited := t.TempDir()
 	var kept []string
 	for _, line := range strings.Split(read(t, dir, ManifestFile), "\n") {
-		if !strings.Contains(line, "database_url") {
+		if !strings.Contains(line, "database_url") && !strings.Contains(line, "database_ca") {
 			kept = append(kept, line)
 		}
 	}
@@ -90,7 +103,7 @@ func TestCheckRequiresTheDatabaseSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(problems, "\n")
-	for _, want := range []string{"secrets.database_url", "services.api.env.DATABASE_URL"} {
+	for _, want := range []string{"secrets.database_url", "services.api.env.DATABASE_URL", "secrets.database_ca", "services.api.files"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("check does not name %s; problems:\n%s", want, got)
 		}
