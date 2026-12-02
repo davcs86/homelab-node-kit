@@ -24,7 +24,7 @@ type Spec struct {
 	Args []string
 	// Stdout receives the JSON logs; nil means os.Stdout.
 	Stdout io.Writer
-	// Serve builds the servers to run; Run starts them and shuts them down.
+	// Serve builds the servers to run; Run starts them, over TLS when TLSConfig is set, and shuts them down.
 	Serve   func(ctx context.Context, log *slog.Logger) ([]*http.Server, error)
 	Admin   func(ctx context.Context, args []string) error
 	Migrate func(ctx context.Context) error
@@ -78,7 +78,11 @@ func serve(ctx context.Context, log *slog.Logger, build func(context.Context, *s
 		}
 		log.Info("listening", slog.String("addr", ln.Addr().String()))
 		go func() {
-			if err := s.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			serve := s.Serve
+			if s.TLSConfig != nil {
+				serve = func(ln net.Listener) error { return s.ServeTLS(ln, "", "") }
+			}
+			if err := serve(ln); !errors.Is(err, http.ErrServerClosed) {
 				failed <- err
 			}
 		}()

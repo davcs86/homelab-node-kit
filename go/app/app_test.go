@@ -3,9 +3,17 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
+	"log"
 	"log/slog"
+	"math/big"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -102,5 +110,80 @@ func TestCommandErrorIsReturnedNotLogged(t *testing.T) {
 	}
 	if bytes.Contains(buf.Bytes(), []byte("s3cret")) || !bytes.Contains(buf.Bytes(), []byte(`"command":"migrate"`)) {
 		t.Fatalf("log %q", buf.String())
+	}
+}
+
+// selfSigned returns a server certificate for 127.0.0.1 and a pool that trusts it.
+func selfSigned(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, pool
+}
+
+func TestServerWithTLSConfigServesTLSOnly(t *testing.T) {
+	cert, pool := selfSigned(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	srv := &http.Server{
+		Addr: addr, ReadHeaderTimeout: time.Second, ErrorLog: log.New(io.Discard, "", 0),
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13},
+		Handler:   http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "reached") }),
+	}
+	spec := app.Spec{Args: []string{"serve"}, Stdout: io.Discard, Serve: func(context.Context, *slog.Logger) ([]*http.Server, error) {
+		return []*http.Server{srv}, nil
+	}}
+	go func() { done <- app.Run(ctx, spec) }()
+	defer func() { cancel(); <-done }()
+
+	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
+	defer hc.CloseIdleConnections()
+	var res *http.Response
+	for range 50 {
+		if res, err = hc.Get("https://" + addr); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("TLS request: %v", err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if string(body) != "reached" || res.TLS == nil {
+		t.Fatalf("TLS request got %q", body)
+	}
+
+	plain := &http.Client{Timeout: 5 * time.Second}
+	if res, err := plain.Get("http://" + addr); err == nil {
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if string(body) == "reached" {
+			t.Fatal("plain HTTP reached the handler of a server with a TLSConfig")
+		}
 	}
 }
