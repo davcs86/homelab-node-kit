@@ -60,14 +60,13 @@ func newDir(t *testing.T, srv *ldaptest.Server) *dir {
 
 func plainDir(t *testing.T) *dir { return newDir(t, ldaptest.Start(t)) }
 
-// source returns the source over d without the refusal floor, which TestRefusalsTakeTheFloor covers.
+// source returns the source over d, with short timeouts.
 func (d *dir) source(t *testing.T) *Source {
 	t.Helper()
 	s, err := New(d.settings, tenant)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.floor = 0
 	s.dialTimeout, s.bindTimeout, s.searchTimeout = time.Second, 500*time.Millisecond, 500*time.Millisecond
 	return s
 }
@@ -457,48 +456,34 @@ func TestCanceledMidBind(t *testing.T) {
 	}
 }
 
-// TestADeadlineInsideTheFloorAnswersAlike: cut short before the floor, a wrong password and an unknown user get the
-// same answer, never the wrong-password one; nor does a success.
-func TestADeadlineInsideTheFloorAnswersAlike(t *testing.T) {
-	d := plainDir(t)
-	pw := d.person("ana", "ref", "ref-editor")
-	s := d.source(t)
-	s.floor = time.Second
-	for _, c := range []struct{ user, password string }{{"ana", pw + "x"}, {"nobody", pw}} {
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		_, err := s.Authenticate(ctx, c.user, c.password)
-		cancel()
-		var u *UnavailableError
-		if !errors.As(err, &u) || u.Reason != "canceled" {
-			t.Fatalf("%s: %v, want canceled", c.user, err)
-		}
-	}
-}
-
-// TestRefusalsTakeTheFloor: a wrong password and an unknown username are each answered no sooner than refusalFloor
-// after the attempt began; a success is not held back.
-func TestRefusalsTakeTheFloor(t *testing.T) {
-	d := plainDir(t)
-	pw := d.person("ana", "ref", "ref-editor")
-	s, err := New(d.settings, tenant)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.floor != refusalFloor {
-		t.Fatalf("floor %v, want %v", s.floor, refusalFloor)
-	}
-	s.floor = 200 * time.Millisecond
-	for _, c := range []struct{ user, password string }{{"ana", pw + "x"}, {"nobody", pw}} {
-		start := time.Now()
-		if _, err := s.Authenticate(context.Background(), c.user, c.password); !errors.Is(err, identity.ErrInvalidCredentials) {
-			t.Fatalf("%s: %v", c.user, err)
-		}
-		if took := time.Since(start); took < s.floor {
-			t.Fatalf("%s: refused after %v, before the floor", c.user, took)
-		}
-	}
-	start := time.Now()
-	if _, err := s.Authenticate(context.Background(), "ana", pw); err != nil || time.Since(start) >= s.floor {
-		t.Fatalf("a success: %v after %v", err, time.Since(start))
+// TestTheServiceAccountUnderAnotherSpelling: a bind DN naming the service entry by another attribute still keeps that
+// entry from being a person: by its entryUUID, read through the service bind at first use, or, without one, by its uid
+// against the bind DN's first value.
+func TestTheServiceAccountUnderAnotherSpelling(t *testing.T) {
+	for name, c := range map[string]struct {
+		bindDN string
+		attrs  map[string][]string
+	}{
+		"by entryUUID": {"cn=service,ou=people," + base, map[string][]string{"uid": {"svc-ref"}, "entryUUID": {"uuid-svc"},
+			"memberOf": {group("ref"), group("ref-admin")}}},
+		"by uid, without entryUUID": {"cn=svc-ref,ou=people," + base, map[string][]string{"uid": {"svc-ref"},
+			"memberOf": {group("ref"), group("ref-admin")}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := plainDir(t)
+			d.srv.Replace(ldaptest.Entry{DN: d.svcDN, Aliases: []string{c.bindDN}, Password: d.svcPass, Reader: true, Attrs: c.attrs})
+			d.settings.BindDN = c.bindDN
+			s := d.source(t)
+			_, unknown := s.Authenticate(context.Background(), "nobody", d.svcPass)
+			for _, pw := range []string{d.svcPass, "another-password"} {
+				before := len(d.srv.Binds())
+				if _, err := s.Authenticate(context.Background(), "svc-ref", pw); err != unknown {
+					t.Fatalf("err %v, want the unknown user's %v", err, unknown)
+				}
+				if n := len(d.srv.Binds()) - before; n != 1 {
+					t.Fatalf("%d binds, want the service bind only", n)
+				}
+			}
+		})
 	}
 }

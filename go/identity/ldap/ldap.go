@@ -11,8 +11,10 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	goldap "github.com/go-ldap/ldap/v3"
@@ -33,9 +35,6 @@ const (
 	queueTimeout  = 5 * time.Second
 	// maxPasswordLen bounds what is sent to the directory, as the local source bounds what it hashes.
 	maxPasswordLen = 1024
-	// refusalFloor is the least time a refusal the directory decided takes, so an unknown username, a person outside
-	// the tenant and a wrong password take the same time; the platform's directory decides each in under 200 ms.
-	refusalFloor = 500 * time.Millisecond
 )
 
 // Settings are the API's LDAP_* variables, which the platform sets for a tenant listing ldap in identity.
@@ -58,8 +57,12 @@ type Source struct {
 	peopleBase                              string
 	tenant                                  string
 	slots                                   chan struct{}
-	queueTimeout, floor                     time.Duration
+	queueTimeout                            time.Duration
 	dialTimeout, bindTimeout, searchTimeout time.Duration
+
+	// serviceUUID is the service entry's entryUUID, read through the service bind at first use; empty until read.
+	mu          sync.Mutex
+	serviceUUID string
 }
 
 var _ identity.Source = (*Source)(nil)
@@ -75,7 +78,7 @@ var (
 // never a value.
 func New(s Settings, tenant string) (*Source, error) {
 	src := &Source{url: s.URL, bindDN: s.BindDN, bindPassword: s.BindPassword, tenant: tenant,
-		slots: make(chan struct{}, maxConcurrent), queueTimeout: queueTimeout, floor: refusalFloor,
+		slots: make(chan struct{}, maxConcurrent), queueTimeout: queueTimeout,
 		dialTimeout: dialTimeout, bindTimeout: bindTimeout, searchTimeout: searchTimeout}
 	u, err := url.Parse(s.URL)
 	switch {
@@ -185,16 +188,7 @@ func (s *Source) Authenticate(ctx context.Context, username, password string) (i
 	if password == "" || len(password) > maxPasswordLen || !identity.UsernamePattern.MatchString(name) {
 		return identity.Result{}, identity.ErrInvalidCredentials
 	}
-	start := time.Now()
 	res, checked, err := s.decide(ctx, name, password)
-	if errors.Is(err, identity.ErrInvalidCredentials) {
-		wait := time.NewTimer(s.floor - time.Since(start))
-		defer wait.Stop()
-		select {
-		case <-wait.C:
-		case <-ctx.Done():
-		}
-	}
 	// A request cut short gets one answer, whatever the directory decided.
 	if ctx.Err() != nil {
 		return identity.Result{}, &UnavailableError{Reason: "canceled", PasswordChecked: checked, Err: ctx.Err()}
@@ -306,10 +300,33 @@ func (s *Source) find(ctx context.Context, name string) (*goldap.Entry, error) {
 	e := res.Entries[0]
 	dn, err := goldap.ParseDN(e.DN)
 	if err != nil || len(dn.RDNs) != len(s.people.RDNs)+1 || !s.people.AncestorOfFold(dn) || dn.EqualFold(s.service) ||
-		identity.FoldUsername(e.GetEqualFoldAttributeValue("uid")) != name {
+		identity.FoldUsername(e.GetEqualFoldAttributeValue("uid")) != name || s.isService(ctx, conn, e) {
 		return nil, nil
 	}
 	return e, nil
+}
+
+// isService reports whether e is the service account's entry spelled another way: the same entryUUID, read through
+// the service bind once; or, when the service entry has none to read, a uid equal to the bind DN's first value.
+func (s *Source) isService(ctx context.Context, conn *goldap.Conn, e *goldap.Entry) bool {
+	s.mu.Lock()
+	uuid := s.serviceUUID
+	s.mu.Unlock()
+	if uuid == "" {
+		res, err := conn.Search(goldap.NewSearchRequest(s.bindDN, goldap.ScopeBaseObject, goldap.NeverDerefAliases,
+			1, max(1, int(s.searchTimeout/time.Second)), false, "(entryUUID=*)", []string{"entryUUID"}, nil))
+		if err == nil && ctx.Err() == nil && len(res.Entries) == 1 {
+			uuid = res.Entries[0].GetEqualFoldAttributeValue("entryUUID")
+			s.mu.Lock()
+			s.serviceUUID = uuid
+			s.mu.Unlock()
+		}
+	}
+	if uuid != "" {
+		return slices.Contains(e.GetEqualFoldAttributeValues("entryUUID"), uuid)
+	}
+	first := s.service.RDNs[0].Attributes
+	return len(first) == 1 && identity.FoldUsername(e.GetEqualFoldAttributeValue("uid")) == identity.FoldUsername(first[0].Value)
 }
 
 // failed is the directory failing at step, or the caller gone, which is not an outage.

@@ -22,6 +22,21 @@ type Entry struct {
 	Attrs    map[string][]string
 	Password string
 	Reader   bool
+	// Aliases are other spellings of DN, as a directory accepting another naming attribute would take them.
+	Aliases []string
+}
+
+// is reports whether dn names e, by its DN or an alias.
+func (e Entry) is(dn string) bool {
+	if sameDN(e.DN, dn) {
+		return true
+	}
+	for _, a := range e.Aliases {
+		if sameDN(a, dn) {
+			return true
+		}
+	}
+	return false
 }
 
 // Bind is one bind request the server received.
@@ -241,7 +256,7 @@ func (s *Server) bind(op *ber.Packet) (*Entry, Failure) {
 		return nil, Failure{Code: goldap.LDAPResultSuccess}
 	}
 	for i := range s.entries {
-		if e := &s.entries[i]; sameDN(e.DN, dn) && e.Password != "" && e.Password == password {
+		if e := &s.entries[i]; e.is(dn) && e.Password != "" && e.Password == password {
 			return e, Failure{Code: goldap.LDAPResultSuccess}
 		}
 	}
@@ -272,7 +287,8 @@ func (s *Server) search(w io.Writer, id int64, op *ber.Packet, bound *Entry) err
 	var found []Entry
 	for _, e := range s.entries {
 		visible := bound != nil && (bound.Reader || sameDN(bound.DN, e.DN))
-		if visible && inScope(base, e.DN, scope) && matches(filter, e) {
+		inBase := inScope(base, e.DN, scope) || (scope == goldap.ScopeBaseObject && e.is(base))
+		if visible && inBase && matches(filter, e) {
 			found = append(found, e)
 		}
 	}
