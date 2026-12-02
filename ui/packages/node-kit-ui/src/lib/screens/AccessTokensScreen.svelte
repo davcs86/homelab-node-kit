@@ -6,7 +6,10 @@
 		scopes: string[];
 		/** The token just created: shown while this prop holds it, never kept; a new value clears the form. */
 		created?: { name: string; token: string };
-		error?: string;
+		/** Shown with the new-token form. */
+		createError?: string;
+		/** Shown in the revoke dialog. */
+		revokeError?: string;
 		busy?: boolean;
 		/** Set false when a revoke starts and true when it succeeds; true closes the dialog. */
 		revoked?: boolean;
@@ -36,7 +39,8 @@
 		tokens,
 		scopes,
 		created,
-		error,
+		createError,
+		revokeError,
 		busy = false,
 		revoked = false,
 		onCreate,
@@ -93,10 +97,10 @@
 	}
 </script>
 
-{#snippet errorAlert()}
-	{#if error}
+{#snippet errorAlert(message: string | undefined)}
+	{#if message}
 		<Alert.Root variant="destructive">
-			<Alert.Description>{error}</Alert.Description>
+			<Alert.Description>{message}</Alert.Description>
 		</Alert.Root>
 	{/if}
 {/snippet}
@@ -107,7 +111,6 @@
 			{#if busy}<Spinner label="Working" />{/if}
 		{/snippet}
 	</PageHeader>
-	{#if !revoking}{@render errorAlert()}{/if}
 	{#if created}
 		<Alert.Root>
 			<Alert.Title>Token {created.name} created</Alert.Title>
@@ -136,7 +139,8 @@
 		<Card.Header>
 			<Card.Title>New token</Card.Title>
 		</Card.Header>
-		<Card.Content>
+		<Card.Content class="flex flex-col gap-4">
+			{@render errorAlert(createError)}
 			<form class="flex flex-col gap-4" onsubmit={submit}>
 				<Field label="Name">
 					{#snippet children(control)}
@@ -232,7 +236,7 @@
 				<Dialog.Title>Revoke {revoking.name}?</Dialog.Title>
 				<Dialog.Description>Anything using this token loses access at once.</Dialog.Description>
 			</Dialog.Header>
-			{@render errorAlert()}
+			{@render errorAlert(revokeError)}
 			<Dialog.Footer>
 				<Dialog.Close>
 					{#snippet child({ props })}

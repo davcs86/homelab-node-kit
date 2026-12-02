@@ -3,7 +3,15 @@
 		users: { id: string; username: string; roles: string[]; disabled: boolean }[];
 		/** Every role a user can be given. */
 		roles: string[];
-		error?: string;
+		/** Each error shows with its action: create and reset in their dialogs, assign and revoke in the roles dialog. */
+		createError?: string;
+		disableError?: string;
+		enableError?: string;
+		assignError?: string;
+		revokeError?: string;
+		resetPasswordError?: string;
+		/** The last disable or role revocation was refused: no enabled user would be left to manage users. */
+		lockedOut?: boolean;
 		busy?: boolean;
 		/** Set false when a create starts and true when it succeeds; true closes and clears the form. */
 		created?: boolean;
@@ -34,7 +42,13 @@
 	let {
 		users,
 		roles,
-		error,
+		createError,
+		disableError,
+		enableError,
+		assignError,
+		revokeError,
+		resetPasswordError,
+		lockedOut = false,
 		busy = false,
 		created = false,
 		passwordReset = false,
@@ -47,6 +61,8 @@
 	}: UsersScreenProps = $props();
 
 	const MISMATCH = 'The two passwords do not match.';
+	const LOCKED_OUT =
+		'That change would leave no one able to manage users. Give another user that permission first.';
 	const checkboxRow = 'flex min-h-11 items-center gap-3';
 	const checkbox = 'size-4 accent-primary';
 
@@ -64,8 +80,6 @@
 	let newRepeat = $state('');
 	let newRoles = $state<string[]>([]);
 	let newMismatch = $state(false);
-
-	const dialogOpen = $derived(creating || resetFor !== null || rolesFor !== null);
 
 	$effect(() => {
 		if (created) {
@@ -125,12 +139,12 @@
 	}
 </script>
 
-{#snippet errorAlert()}
-	{#if error}
+{#snippet errorAlert(messages: (string | undefined)[])}
+	{#each messages.filter(Boolean) as message (message)}
 		<Alert.Root variant="destructive">
-			<Alert.Description>{error}</Alert.Description>
+			<Alert.Description>{message}</Alert.Description>
 		</Alert.Root>
-	{/if}
+	{/each}
 {/snippet}
 
 <section class="flex flex-col gap-6" aria-busy={busy}>
@@ -140,7 +154,11 @@
 			<Button disabled={busy} onclick={openCreate}>Add user</Button>
 		{/snippet}
 	</PageHeader>
-	{#if !dialogOpen}{@render errorAlert()}{/if}
+	{@render errorAlert([
+		disableError,
+		enableError,
+		lockedOut && rolesFor === null ? LOCKED_OUT : undefined
+	])}
 	{#if users.length === 0}
 		<p class="text-muted-foreground">No users yet.</p>
 	{:else}
@@ -225,7 +243,7 @@
 		<Dialog.Header>
 			<Dialog.Title>Add user</Dialog.Title>
 		</Dialog.Header>
-		{@render errorAlert()}
+		{@render errorAlert([createError])}
 		<form class="flex flex-col gap-4" onsubmit={submitCreate}>
 			<Field label="Username">
 				{#snippet children(control)}
@@ -293,7 +311,7 @@
 				<Dialog.Title>Roles for {user.username}</Dialog.Title>
 				<Dialog.Description>Each change is saved when you make it.</Dialog.Description>
 			</Dialog.Header>
-			{@render errorAlert()}
+			{@render errorAlert([assignError, revokeError, lockedOut ? LOCKED_OUT : undefined])}
 			<fieldset class="flex flex-col">
 				<legend class="sr-only">Roles</legend>
 				{#each roles as role (role)}
@@ -324,7 +342,7 @@
 			<Dialog.Header>
 				<Dialog.Title>Reset password for {resetFor.username}</Dialog.Title>
 			</Dialog.Header>
-			{@render errorAlert()}
+			{@render errorAlert([resetPasswordError])}
 			<form class="flex flex-col gap-4" onsubmit={submitReset}>
 				<Field label="New password">
 					{#snippet children(control)}

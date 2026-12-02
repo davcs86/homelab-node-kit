@@ -136,13 +136,13 @@ Each screen renders from its props and reports actions through its callbacks; th
 is exported beside it: `LoginScreenProps`, `AccountScreenProps`, `UsersScreenProps`, `RolesScreenProps`,
 `AccessTokensScreenProps`.
 
-| Screen               | Props                                                                                                             | Callbacks                                                                                                                                                           |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LoginScreen`        | `appName`, `error?`, `busy?`, `ssoAvailable?`                                                                     | `onSubmit({ username, password })`, `onSso?()`                                                                                                                      |
-| `AccountScreen`      | `user { username, roles }`, `error?`, `busy?`, `saved?`                                                           | `onChangePassword({ current, next })`, after checking only that the new password was entered twice the same                                                         |
-| `UsersScreen`        | `users[] { id, username, roles, disabled }`, `roles[]`, `error?`, `busy?`, `created?`, `passwordReset?`           | `onCreate({ username, password, roles })`, `onDisable(id)`, `onEnable(id)`, `onAssign({ id, role })`, `onRevoke({ id, role })`, `onResetPassword({ id, password })` |
-| `RolesScreen`        | `roles[] { name, permissions[] }` (read-only: roles are defined in code)                                          |                                                                                                                                                                     |
-| `AccessTokensScreen` | `tokens[] { id, name, scopes, expiresAt }`, `scopes[]`, `error?`, `busy?`, `created? { name, token }`, `revoked?` | `onCreate({ name, scopes, ttl })` (`ttl` in seconds), `onRevoke(id)`, `onDismissCreated()`                                                                          |
+| Screen               | Props                                                                                                                                                                                                               | Callbacks                                                                                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LoginScreen`        | `appName`, `error?`, `busy?`, `ssoAvailable?`                                                                                                                                                                       | `onSubmit({ username, password })`, `onSso?()`                                                                                                                      |
+| `AccountScreen`      | `user { username, roles }`, `error?`, `busy?`, `saved?`                                                                                                                                                             | `onChangePassword({ current, next })`, after checking only that the new password was entered twice the same                                                         |
+| `UsersScreen`        | `users[] { id, username, roles, disabled }`, `roles[]`, `createError?`, `disableError?`, `enableError?`, `assignError?`, `revokeError?`, `resetPasswordError?`, `lockedOut?`, `busy?`, `created?`, `passwordReset?` | `onCreate({ username, password, roles })`, `onDisable(id)`, `onEnable(id)`, `onAssign({ id, role })`, `onRevoke({ id, role })`, `onResetPassword({ id, password })` |
+| `RolesScreen`        | `roles[] { name, permissions[] }` (read-only: roles are defined in code)                                                                                                                                            |                                                                                                                                                                     |
+| `AccessTokensScreen` | `tokens[] { id, name, scopes, expiresAt }`, `scopes[]`, `createError?`, `revokeError?`, `busy?`, `created? { name, token }`, `revoked?`                                                                             | `onCreate({ name, scopes, ttl })` (`ttl` in seconds), `onRevoke(id)`, `onDismissCreated()`                                                                          |
 
 ### How screens learn the outcome
 
@@ -150,8 +150,13 @@ A screen never treats a callback's return as success. A form or dialog that subm
 input, and the dialog stays open, until the app reports the outcome through props:
 
 - `busy`: a call is in flight; submit buttons are disabled.
-- `error`: the call failed. The message shows inside the open dialog, or on the page when none is open, and every
-  field keeps its value.
+- `error` (Login, Account), or one error prop per action (Users, AccessTokens): the call failed, and every field
+  keeps its value. A per-action error shows only with its action: Users shows `createError` in Add user,
+  `resetPasswordError` in Reset password, `assignError` and `revokeError` in the roles dialog, and `disableError`
+  and `enableError` on the page; AccessTokens shows `createError` with the new-token form and `revokeError` in the
+  revoke dialog.
+- `lockedOut` (Users): the last disable or role revocation was refused because no enabled user would be left to
+  manage users. It shows its own message, in the roles dialog when that is open and on the page otherwise.
 - The success signal for the action: `saved` (Account, change password), `created` and `passwordReset` (Users),
   `revoked` (AccessTokens revoke). Set it to `false` when the call starts and to `true` when it succeeds. The
   change to `true` acts as follows:

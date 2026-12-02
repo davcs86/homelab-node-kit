@@ -116,7 +116,7 @@ describe('UsersScreen', () => {
 		const screen = await renderInMain(UsersScreen, {
 			users,
 			roles,
-			error: 'The user could not be disabled.',
+			disableError: 'The user could not be disabled.',
 			...cb
 		});
 		await expect
@@ -124,11 +124,65 @@ describe('UsersScreen', () => {
 			.toHaveTextContent('The user could not be disabled.');
 		await expectNoAxeViolations();
 
-		await screen.rerender({ error: undefined, busy: true });
+		await screen.rerender({ disableError: undefined, busy: true });
 		await expect.element(screen.getByRole('status')).toHaveTextContent('Working');
 		await expect.element(screen.getByRole('button', { name: 'Disable test-admin' })).toBeDisabled();
 		await expect.element(screen.getByRole('button', { name: 'Add user' })).toBeDisabled();
 		await expectNoAxeViolations();
+	});
+
+	it('shows each error with its own action only', async () => {
+		const screen = await renderInMain(UsersScreen, {
+			users,
+			roles,
+			disableError: 'Disable failed.',
+			...callbacks()
+		});
+		await expect.element(screen.getByText('Disable failed.')).toBeVisible();
+		await screen.getByRole('button', { name: 'Add user' }).click();
+		const create = screen.getByRole('dialog', { name: 'Add user' });
+		await expect.element(create).toBeVisible();
+		expect(create.getByRole('alert').elements()).toHaveLength(0);
+		await screen.rerender({ disableError: undefined, createError: 'Create failed.' });
+		await expect.element(create.getByRole('alert')).toHaveTextContent('Create failed.');
+		await expectNoAxeViolations();
+		await userEvent.keyboard('{Escape}');
+		await expect.element(create).not.toBeInTheDocument();
+		await expect.element(screen.getByText('Create failed.')).not.toBeInTheDocument();
+
+		await screen.rerender({ createError: undefined, assignError: 'Assign failed.' });
+		await expect.element(screen.getByText('Assign failed.')).not.toBeInTheDocument();
+		await screen.getByRole('button', { name: 'Edit roles for test-admin' }).click();
+		const rolesDialog = screen.getByRole('dialog', { name: 'Roles for test-admin' });
+		await expect.element(rolesDialog.getByRole('alert')).toHaveTextContent('Assign failed.');
+		await screen.rerender({ assignError: undefined, revokeError: 'Revoke failed.' });
+		await expect.element(rolesDialog.getByRole('alert')).toHaveTextContent('Revoke failed.');
+		await userEvent.keyboard('{Escape}');
+
+		await screen.rerender({ revokeError: undefined, enableError: 'Enable failed.' });
+		await screen.getByRole('button', { name: 'Reset password for test-viewer' }).click();
+		const reset = screen.getByRole('dialog', { name: 'Reset password for test-viewer' });
+		await expect.element(reset).toBeVisible();
+		expect(reset.getByRole('alert').elements()).toHaveLength(0);
+	});
+
+	it('shows the lock-out refusal as its own message, where the change was made', async () => {
+		const screen = await renderInMain(UsersScreen, {
+			users,
+			roles,
+			lockedOut: true,
+			...callbacks()
+		});
+		const message =
+			'That change would leave no one able to manage users. Give another user that permission first.';
+		await expect.element(screen.getByRole('alert')).toHaveTextContent(message);
+		await expectNoAxeViolations();
+		await screen.getByRole('button', { name: 'Edit roles for test-admin' }).click();
+		const rolesDialog = screen.getByRole('dialog', { name: 'Roles for test-admin' });
+		await expect.element(rolesDialog.getByRole('alert')).toHaveTextContent(message);
+		await expectNoAxeViolations();
+		await screen.rerender({ lockedOut: false });
+		expect(rolesDialog.getByRole('alert').elements()).toHaveLength(0);
 	});
 
 	it('a failed create keeps the dialog open with every field; success closes and clears it', async () => {
@@ -145,7 +199,7 @@ describe('UsersScreen', () => {
 
 		await screen.rerender({ busy: true });
 		await expect.element(dialog.getByRole('button', { name: 'Create user' })).toBeDisabled();
-		await screen.rerender({ busy: false, error: 'That username is taken.' });
+		await screen.rerender({ busy: false, createError: 'That username is taken.' });
 		await expect.element(dialog).toBeVisible();
 		await expect.element(dialog.getByRole('alert')).toHaveTextContent('That username is taken.');
 		await expect.element(dialog.getByLabelText('Username')).toHaveValue('test-new');
@@ -154,7 +208,7 @@ describe('UsersScreen', () => {
 		await expect.element(dialog.getByRole('checkbox', { name: 'viewer' })).toBeChecked();
 		await expectNoAxeViolations();
 
-		await screen.rerender({ error: undefined, created: true });
+		await screen.rerender({ createError: undefined, created: true });
 		await expect.element(dialog).not.toBeInTheDocument();
 		await screen.rerender({ created: false });
 		await screen.getByRole('button', { name: 'Add user' }).click();
@@ -174,13 +228,13 @@ describe('UsersScreen', () => {
 		await dialog.getByRole('button', { name: 'Reset password' }).click();
 		expect(cb.onResetPassword).toHaveBeenCalledOnce();
 
-		await screen.rerender({ error: 'The password is too short.' });
+		await screen.rerender({ resetPasswordError: 'The password is too short.' });
 		await expect.element(dialog).toBeVisible();
 		await expect.element(dialog.getByRole('alert')).toHaveTextContent('The password is too short.');
 		await expect.element(dialog.getByLabelText('New password')).toHaveValue('pass-3');
 		await expect.element(dialog.getByLabelText('Repeat the new password')).toHaveValue('pass-3');
 
-		await screen.rerender({ error: undefined, passwordReset: true });
+		await screen.rerender({ resetPasswordError: undefined, passwordReset: true });
 		await expect.element(dialog).not.toBeInTheDocument();
 	});
 

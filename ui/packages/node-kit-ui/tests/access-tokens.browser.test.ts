@@ -119,7 +119,7 @@ describe('AccessTokensScreen', () => {
 		const screen = await renderInMain(AccessTokensScreen, {
 			tokens,
 			scopes,
-			error: 'The token could not be created.',
+			createError: 'The token could not be created.',
 			onCreate,
 			onRevoke: () => {},
 			onDismissCreated: () => {}
@@ -129,10 +129,32 @@ describe('AccessTokensScreen', () => {
 			.toHaveTextContent('The token could not be created.');
 		await expectNoAxeViolations();
 
-		await screen.rerender({ error: undefined, busy: true });
+		await screen.rerender({ createError: undefined, busy: true });
 		await expect.element(screen.getByRole('button', { name: /Create token/ })).toBeDisabled();
 		await expect.element(screen.getByRole('button', { name: 'Revoke ci' })).toBeDisabled();
 		await expect.element(screen.getByRole('status')).toHaveTextContent('Working');
+		await expectNoAxeViolations();
+	});
+
+	it('shows each error with its own action only', async () => {
+		const screen = await renderInMain(AccessTokensScreen, {
+			tokens,
+			scopes,
+			createError: 'Create failed.',
+			onCreate: () => {},
+			onRevoke: () => {},
+			onDismissCreated: () => {}
+		});
+		const form = screen.getByRole('button', { name: 'Create token' }).element().closest('form')!;
+		await expect.element(screen.getByRole('alert')).toHaveTextContent('Create failed.');
+		expect(screen.getByRole('alert').element().compareDocumentPosition(form)).toBe(
+			Node.DOCUMENT_POSITION_FOLLOWING
+		);
+		await screen.getByRole('button', { name: 'Revoke ci' }).click();
+		const dialog = screen.getByRole('dialog', { name: 'Revoke ci?' });
+		expect(dialog.getByRole('alert').elements()).toHaveLength(0);
+		await screen.rerender({ createError: undefined, revokeError: 'Revoke failed.' });
+		await expect.element(dialog.getByRole('alert')).toHaveTextContent('Revoke failed.');
 		await expectNoAxeViolations();
 	});
 
@@ -150,11 +172,11 @@ describe('AccessTokensScreen', () => {
 		await screen.getByRole('button', { name: 'Create token' }).click();
 		expect(onCreate).toHaveBeenCalledOnce();
 
-		await screen.rerender({ error: 'The token could not be created.' });
+		await screen.rerender({ createError: 'The token could not be created.' });
 		await expect.element(screen.getByLabelText('Name')).toHaveValue('deploy');
 		await expect.element(screen.getByRole('checkbox', { name: 'report:write' })).toBeChecked();
 
-		await screen.rerender({ error: undefined, created: { name: 'deploy', token: 'tok-1' } });
+		await screen.rerender({ createError: undefined, created: { name: 'deploy', token: 'tok-1' } });
 		await expect.element(screen.getByLabelText('Name')).toHaveValue('');
 		await expect.element(screen.getByRole('checkbox', { name: 'report:write' })).not.toBeChecked();
 	});
@@ -170,13 +192,13 @@ describe('AccessTokensScreen', () => {
 		await screen.getByRole('button', { name: 'Revoke ci' }).click();
 		const dialog = screen.getByRole('dialog', { name: 'Revoke ci?' });
 		await dialog.getByRole('button', { name: 'Revoke' }).click();
-		await screen.rerender({ error: 'The token could not be revoked.' });
+		await screen.rerender({ revokeError: 'The token could not be revoked.' });
 		await expect.element(dialog).toBeVisible();
 		await expect
 			.element(dialog.getByRole('alert'))
 			.toHaveTextContent('The token could not be revoked.');
 		await expectNoAxeViolations();
-		await screen.rerender({ error: undefined, revoked: true });
+		await screen.rerender({ revokeError: undefined, revoked: true });
 		await expect.element(dialog).not.toBeInTheDocument();
 	});
 
