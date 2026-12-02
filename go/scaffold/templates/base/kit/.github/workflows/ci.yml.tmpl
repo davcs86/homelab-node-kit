@@ -53,10 +53,12 @@ jobs:
         image: [[.PostgresImage]]
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: [[.PostgresInitDBArgs]]
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-timeout 5s --health-retries 30
     env:
+      # Test-only: trust auth, no password, on an ephemeral service reached on loopback, where plaintext is allowed.
       NODEKIT_TEST_POSTGRES: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
 [[- end]]
     steps:

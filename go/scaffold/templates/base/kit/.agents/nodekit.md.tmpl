@@ -78,13 +78,16 @@
   create or link accounts with `admin create-external` and `admin link` (a linked user's assigned roles stop applying).
 [[- if .Postgres]]
 - The store is PostgreSQL. The API connects through `DATABASE_URL`, the connection string: a secret, declared in
-  `edge-tenant.yml` as the owner-supplied `database_url`, never written anywhere else, and requiring TLS
-  (`sslmode=verify-full`). Until the platform's manifest has a `database` block, the platform owner creates this
+  `edge-tenant.yml` as the owner-supplied `database_url` and never written anywhere else. The kit refuses one that
+  allows plaintext to any host but a loopback address or a Unix socket. Use `sslmode=verify-full` with
+  `sslrootcert` naming the server's CA file: `require` encrypts but verifies neither the certificate nor the host
+  name, so it does not stop someone on the path from posing as the server. Until the platform's manifest has a
+  `database` block, the platform owner creates this
   service's database and role on the server by hand and sets that secret; nothing in this repository creates them.
   The manifest declares no volume and no `backup` entry: the data lives on the server, whose backups are not this
   manifest's.
 - Connections may pass through PgBouncer in transaction mode, and the pool holds at most `DATABASE_MAX_CONNS`
-  connections (default 4; stay within the role's connection limit). Keep no session state: no `SET` outside a
+  connections (default 4, at most 16; stay within the role's connection limit). Keep no session state: no `SET` outside a
   transaction, no session advisory lock, no `PREPARE`, `LISTEN` or temporary table that outlives a transaction. To
   serialise work, take a lock that ends with the transaction (`store.DB.LockTx`).
 - Queries use `$1` parameters. Never rely on the server's collation for ordering or uniqueness: the kit's tables

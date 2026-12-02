@@ -239,12 +239,23 @@ func TestDatabaseURLIsRequiredAndNeverEchoed(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
 		t.Fatalf("err %v, want one naming DATABASE_URL", err)
 	}
-	const unreachable = "postgres://tenant-role:not-the-secret@127.0.0.1:1/tenant_db?sslmode=disable&connect_timeout=2"
-	getenv := func(k string) string { return map[string]string{"DATABASE_URL": unreachable}[k] }
-	err = run(context.Background(), []string{"migrate"}, getenv, nil, io.Discard, io.Discard)
-	for _, part := range []string{"not-the-secret", "tenant-role", "tenant_db", "127.0.0.1"} {
-		if err == nil || strings.Contains(err.Error(), part) {
-			t.Fatalf("err %v: want a failure that does not hold %q", err, part)
+	for _, c := range []struct{ url, maxConns, names string }{
+		{"postgres://tenant-role:not-the-secret@127.0.0.1:1/tenant_db?sslmode=disable&connect_timeout=2", "", "unreachable"},
+		{"postgres://tenant-role:not-the-secret@db.tenant.test:5432/tenant_db?sslmode=prefer", "", "DATABASE_URL: "},
+		{"postgres://tenant-role:not-the-secret@[db.tenant.test/tenant_db", "", "DATABASE_URL: "},
+		{"postgres://tenant-role:not-the-secret@127.0.0.1:1/tenant_db?sslmode=disable", "999", "DATABASE_MAX_CONNS: "},
+	} {
+		getenv := func(k string) string {
+			return map[string]string{"DATABASE_URL": c.url, "DATABASE_MAX_CONNS": c.maxConns}[k]
+		}
+		err = run(context.Background(), []string{"migrate"}, getenv, nil, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), c.names) {
+			t.Fatalf("err %v: want one naming %q", err, c.names)
+		}
+		for _, part := range []string{"not-the-secret", "tenant-role", "tenant_db", "127.0.0.1", "db.tenant.test", "999"} {
+			if strings.Contains(err.Error(), part) {
+				t.Fatalf("err %v holds %q", err, part)
+			}
 		}
 	}
 }

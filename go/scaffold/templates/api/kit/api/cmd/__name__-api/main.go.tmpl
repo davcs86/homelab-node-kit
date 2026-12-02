@@ -3,7 +3,8 @@
 package main
 
 import (
-	"context"
+	"context"[[if .Postgres]]
+	"errors"[[end]]
 	"fmt"
 	"io"
 	"log/slog"
@@ -63,7 +64,8 @@ type settings struct {
 [[- if .Postgres]]
 	// DatabaseURL is the PostgreSQL connection string, a secret: no error or log line holds it.
 	DatabaseURL string `env:"DATABASE_URL,required"`
-	// DatabaseMaxConns caps the pool, within the server's limit for this service's role; 0 means the kit's default.
+	// DatabaseMaxConns caps the pool (0 to store.MaxConnsLimit), within the server's limit for this service's
+	// role; 0 means store.DefaultMaxConns.
 	DatabaseMaxConns int    `env:"DATABASE_MAX_CONNS"`
 	AuthMode         string `env:"AUTH_MODE" default:"[[.DefaultAuthMode]]"`
 [[- else]]
@@ -110,7 +112,13 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	open := func(ctx context.Context) error {
 		var err error
 [[- if .Postgres]]
-		if db, err = store.Open(ctx, store.Config{Driver: "postgres", DSN: cfg.DatabaseURL, MaxConns: cfg.DatabaseMaxConns}); err != nil {
+		db, err = store.Open(ctx, store.Config{Driver: "postgres", DSN: cfg.DatabaseURL, MaxConns: cfg.DatabaseMaxConns})
+		switch {
+		case errors.Is(err, store.ErrConnectionString):
+			return fmt.Errorf("config: DATABASE_URL: %w", err)
+		case errors.Is(err, store.ErrMaxConns):
+			return fmt.Errorf("config: DATABASE_MAX_CONNS: %w", err)
+		case err != nil:
 [[- else]]
 		if db, err = store.Open(ctx, store.Config{Driver: "[[.Store]]", DataDir: cfg.DataDir, Name: "[[.Name]]"}); err != nil {
 [[- end]]

@@ -1,9 +1,11 @@
 package scaffold
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -92,5 +94,39 @@ func TestCheckRequiresTheDatabaseSecret(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("check does not name %s; problems:\n%s", want, got)
 		}
+	}
+}
+
+// TestPostgresImageHasOneSource: render.go holds the pinned image and its initdb arguments; the kit's CI and every
+// generated file use those values and spell no other PostgreSQL image.
+func TestPostgresImageHasOneSource(t *testing.T) {
+	ci := read(t, filepath.Join(kitPath, ".."), ".github/workflows/ci.yml")
+	images := regexp.MustCompile(`(?m)^\s*image: (postgres:\S+)$`).FindAllStringSubmatch(ci, -1)
+	args := regexp.MustCompile(`(?m)^\s*POSTGRES_INITDB_ARGS: (.+)$`).FindAllStringSubmatch(ci, -1)
+	if len(images) != 2 || len(args) != 2 {
+		t.Fatalf("ci.yml has %d PostgreSQL services and %d initdb arguments, want 2 of each", len(images), len(args))
+	}
+	for i := range images {
+		if images[i][1] != postgresImage || args[i][1] != postgresInitDBArgs {
+			t.Errorf("ci.yml runs %s with %s, render.go pins %s with %s", images[i][1], args[i][1], postgresImage, postgresInitDBArgs)
+		}
+	}
+	anyImage := regexp.MustCompile(`postgres:[0-9]`)
+	err := fs.WalkDir(templates, "templates", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := templates.ReadFile(p)
+		if anyImage.Match(b) {
+			t.Errorf("template %s spells a PostgreSQL image; use [[.PostgresImage]]", p)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	generated := read(t, generatedRepos(t)[postgresConfig], ".github/workflows/ci.yml")
+	if !strings.Contains(generated, "image: "+postgresImage) || !strings.Contains(generated, "POSTGRES_INITDB_ARGS: "+postgresInitDBArgs) {
+		t.Errorf("the generated ci.yml does not run %s with %s", postgresImage, postgresInitDBArgs)
 	}
 }

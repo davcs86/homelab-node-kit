@@ -40,6 +40,9 @@ const (
 // smoke and end-to-end scripts and CI run the database a PostgreSQL tenant's tests need from it.
 const postgresImage = "postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5"
 
+// postgresInitDBArgs give CI's test server a non-C, non-English collation, so tests prove they rely on none.
+const postgresInitDBArgs = "--locale-provider=icu --icu-locale=tr-TR"
+
 // uiPort is the UI's port, in its image and in the manifest.
 const uiPort = 3000
 
@@ -123,8 +126,8 @@ type data struct {
 	// ExternalAccounts is nodekit.yaml's external_accounts, provision when unset.
 	ExternalAccounts string
 	// Postgres is set when store is postgres; PostgresImage runs the database its tests and scripts need.
-	Postgres      bool
-	PostgresImage string
+	Postgres                          bool
+	PostgresImage, PostgresInitDBArgs string
 }
 
 func newData(cfg Config) data {
@@ -156,8 +159,9 @@ func newData(cfg Config) data {
 		MCPPort:          mcpPort,
 		MCPBodyLimit:     mcpBodyLimit,
 
-		Postgres:      cfg.Store == "postgres",
-		PostgresImage: postgresImage,
+		Postgres:           cfg.Store == "postgres",
+		PostgresImage:      postgresImage,
+		PostgresInitDBArgs: postgresInitDBArgs,
 	}
 }
 
