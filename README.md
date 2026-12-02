@@ -7,7 +7,10 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `proto/edgekit/auth/v1/options.proto` | Options every RPC carries: `access` (a permission, `public` or `service`), `mcp_tool`, and the `resource` field option |
 | `go/` | The Go module `github.com/davcs86/homelab-node-kit/go` |
 | `go/cmd/protoc-gen-edgekit/` | Protobuf plugin that writes `permissions.gen.go`, `permissions.gen.ts` and `mcp_tools.gen.json` per package |
-| `go/internal/refsvc/` | Reference service the kit's own tests run against; its generated code is committed under `gen/` |
+| `go/rpc/` | The Connect interceptor chain: every call is authenticated, validated and authorized against the generated access table, and logged as one JSON line |
+| `go/principal/`, `go/acl/` | The caller type, and the `Authorizer` interface the chain asks |
+| `go/app/`, `go/config/`, `go/health/` | Entry point (`serve`, `admin`, `migrate`), environment loading, `/healthz` |
+| `go/internal/refsvc/` | Reference service the kit's own tests run against, served in memory; its generated code is committed under `gen/` |
 | `codegen/Dockerfile` | The codegen image: buf and every plugin, pinned once |
 
 A method without an `access` option fails code generation.
