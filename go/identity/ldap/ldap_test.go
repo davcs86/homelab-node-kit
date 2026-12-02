@@ -68,6 +68,7 @@ func (d *dir) source(t *testing.T) *Source {
 		t.Fatal(err)
 	}
 	s.floor = 0
+	s.dialTimeout, s.bindTimeout, s.searchTimeout = time.Second, 500*time.Millisecond, 500*time.Millisecond
 	return s
 }
 
@@ -121,13 +122,55 @@ func TestUnknownUserAndWrongPasswordAreIndistinguishable(t *testing.T) {
 	if wrong != unknown || !errors.Is(wrong, identity.ErrInvalidCredentials) {
 		t.Fatalf("wrong password %v, unknown user %v: want the same ErrInvalidCredentials", wrong, unknown)
 	}
-	// The same round trips: the service bind and one bind that fails.
-	if wrongBinds != 2 || unknownBinds != 2 {
-		t.Fatalf("binds: wrong password %d, unknown user %d; want 2 each", wrongBinds, unknownBinds)
+	// No stand-in bind: an unknown user costs the service bind only; the floor hides the difference.
+	if wrongBinds != 2 || unknownBinds != 1 {
+		t.Fatalf("binds: wrong password %d, unknown user %d; want 2 and 1", wrongBinds, unknownBinds)
 	}
-	// The stand-in bind goes to the service account, never to a person, and is refused.
-	if b := d.srv.Binds()[wrongBinds+1]; b.DN != d.svcDN || !b.Password {
-		t.Fatalf("the unknown user's second bind %+v, want the service account with a password", b)
+}
+
+// TestTheServiceAccountIsNoPerson: its name, with its password or any other, answers as an unknown user, and nothing
+// binds as it but the service bind itself.
+func TestTheServiceAccountIsNoPerson(t *testing.T) {
+	d := plainDir(t)
+	// Its entry as a person would be: in the tenant and a role group, with an entryUUID.
+	d.srv.Replace(ldaptest.Entry{DN: d.svcDN, Password: d.svcPass, Reader: true, Attrs: map[string][]string{
+		"uid": {"svc-ref"}, "entryUUID": {"uuid-svc"}, "memberOf": {group("ref"), group("ref-admin")}}})
+	s := d.source(t)
+	_, unknown := s.Authenticate(context.Background(), "nobody", d.svcPass)
+	for _, pw := range []string{d.svcPass, "another-password"} {
+		before := len(d.srv.Binds())
+		_, err := s.Authenticate(context.Background(), "SVC-REF", pw)
+		if err != unknown {
+			t.Fatalf("err %v, want the unknown user's %v", err, unknown)
+		}
+		if n := len(d.srv.Binds()) - before; n != 1 {
+			t.Fatalf("%d binds, want the service bind only", n)
+		}
+	}
+}
+
+// TestOutsideTheTenantIsNeverBoundAs: a person outside the tenant's access group gets the wrong-password answer
+// whether the password is right or not, and is never bound as; the answer still names who they are, for recording.
+func TestOutsideTheTenantIsNeverBoundAs(t *testing.T) {
+	d := plainDir(t)
+	pw := d.person("bob", "ref-editor", "other")
+	s := d.source(t)
+	var answers []error
+	for _, try := range []string{pw, pw + "-wrong"} {
+		before := len(d.srv.Binds())
+		res, err := s.Authenticate(context.Background(), "bob", try)
+		var out *NotInTenantError
+		if !errors.Is(err, identity.ErrInvalidCredentials) || !errors.As(err, &out) || out.Result.Subject != "uuid-bob" ||
+			res.Subject != "" {
+			t.Fatalf("%+v, %v; want not-in-tenant naming uuid-bob, and no result", res, err)
+		}
+		if n := len(d.srv.Binds()) - before; n != 1 {
+			t.Fatalf("%d binds, want the service bind only", n)
+		}
+		answers = append(answers, err)
+	}
+	if answers[0].Error() != answers[1].Error() || answers[0].Error() != identity.ErrInvalidCredentials.Error() {
+		t.Fatalf("answers %q and %q, want both %q", answers[0], answers[1], identity.ErrInvalidCredentials)
 	}
 }
 
@@ -141,14 +184,16 @@ func TestHostileUsernamesNeverWidenTheSearch(t *testing.T) {
 	hostile := []string{"*", "a)(uid=*", "admin)(|(uid=*", "ana\x00", "an\x00a", "ana,ou=people", `ana\2a`, `\`,
 		" ana", "ana ", " ana ", strings.Repeat("a", 10_000), "ANA*", "(uid=*)"}
 	for _, u := range hostile {
-		before := len(d.srv.Filters())
+		filters, conns := len(d.srv.Filters()), d.srv.Accepted()
 		if res, err := s.Authenticate(context.Background(), u, pw); !errors.Is(err, identity.ErrInvalidCredentials) {
 			t.Fatalf("username %q: %+v, %v; want ErrInvalidCredentials", u, res, err)
 		}
-		for _, f := range d.srv.Filters()[before:] {
-			if f != "(uid="+goldap.EscapeFilter(identity.FoldUsername(u))+")" {
-				t.Fatalf("username %q reached the directory as filter %q, not a literal match", u, f)
-			}
+		got := d.srv.Filters()[filters:]
+		switch want := "(uid=" + goldap.EscapeFilter(identity.FoldUsername(u)) + ")"; {
+		case d.srv.Accepted() == conns:
+			// Refused before any connection.
+		case len(got) != 1 || got[0] != want:
+			t.Fatalf("username %q reached the directory as filters %q, want exactly %q", u, got, want)
 		}
 	}
 	// A name that is legal, in another case, is matched as itself.
@@ -168,7 +213,7 @@ func TestPersonFilterIsLiteral(t *testing.T) {
 		" a ":            `(uid= a )`,
 		"ANA":            `(uid=ana)`,
 		"café":           `(uid=caf\c3\a9)`,
-		"x" + " " + "":   `(uid=x\e2\80\a8)`,
+		"x\u2028":        `(uid=x\e2\80\a8)`,
 	} {
 		if got := personFilter(in); got != want {
 			t.Errorf("personFilter(%q) = %q, want %q", in, got, want)
@@ -190,7 +235,6 @@ func TestTwoEntriesForOneUsernameRefused(t *testing.T) {
 func TestGroupsAreTheTenantsOnlyWithItsAccessGroup(t *testing.T) {
 	d := plainDir(t)
 	in := d.person("ana", "ref", "ref-editor")
-	out := d.person("bob", "ref-editor")
 	d.srv.Add(ldaptest.Entry{DN: dn("eve"), Password: in, Attrs: map[string][]string{
 		"uid": {"eve"}, "entryUUID": {"uuid-eve"},
 		// Group-like values outside ou=groups,<base> are not groups of this directory.
@@ -202,9 +246,10 @@ func TestGroupsAreTheTenantsOnlyWithItsAccessGroup(t *testing.T) {
 	if err != nil || !slices.Contains(res.Groups, "ref-editor") {
 		t.Fatalf("ana: %+v, %v", res, err)
 	}
-	res, err = s.Authenticate(context.Background(), "bob", out)
-	if err != nil || res.Groups == nil || len(res.Groups) != 0 {
-		t.Fatalf("bob, outside the access group: %+v, %v; want a proven identity holding no group", res, err)
+	clara := d.person("clara", "ref")
+	res, err = s.Authenticate(context.Background(), "clara", clara)
+	if err != nil || !slices.Equal(res.Groups, []string{"ref"}) {
+		t.Fatalf("clara, in the access group only: %+v, %v; want a proven identity holding that group", res, err)
 	}
 	res, err = s.Authenticate(context.Background(), "eve", in)
 	slices.Sort(res.Groups)
@@ -214,19 +259,27 @@ func TestGroupsAreTheTenantsOnlyWithItsAccessGroup(t *testing.T) {
 }
 
 func TestDirectoryFailuresAreUnavailable(t *testing.T) {
+	// checked: the person's password reached the directory before it failed.
 	cases := map[string]struct {
-		reason string
-		break_ func(*dir)
+		reason  string
+		checked bool
+		break_  func(*dir)
 	}{
-		"directory down":       {"dial", func(d *dir) { d.srv.Stop() }},
-		"service bind refused": {"service_bind", func(d *dir) { d.srv.Fail(ldaptest.Failure{BindDN: d.svcDN, Code: goldap.LDAPResultInvalidCredentials}) }},
-		"search fails":         {"search", func(d *dir) { d.srv.Fail(ldaptest.Failure{Search: true, Code: goldap.LDAPResultOther}) }},
-		"person bind fails otherwise": {"user_bind", func(d *dir) {
+		"directory down":       {"dial", false, func(d *dir) { d.srv.Stop() }},
+		"service bind refused": {"service_bind", false, func(d *dir) { d.srv.Fail(ldaptest.Failure{BindDN: d.svcDN, Code: goldap.LDAPResultInvalidCredentials}) }},
+		"search fails": {"search", false, func(d *dir) {
+			d.srv.Fail(ldaptest.Failure{Search: true, Code: goldap.LDAPResultOther, Message: "no entry " + dn("ana")})
+		}},
+		"person bind fails otherwise": {"user_bind", true, func(d *dir) {
 			d.srv.Fail(ldaptest.Failure{BindDN: dn("ana"), Code: goldap.LDAPResultUnwillingToPerform})
 		}},
-		"entry without entryUUID": {"entry", func(d *dir) {
-			d.srv.Add(ldaptest.Entry{DN: dn("nouuid"), Password: d.people["ana"], Attrs: map[string][]string{"uid": {"nouuid"}}})
+		"entry without entryUUID": {"entry", true, func(d *dir) {
+			d.srv.Add(ldaptest.Entry{DN: dn("nouuid"), Password: d.people["ana"], Attrs: map[string][]string{"uid": {"nouuid"},
+				"memberOf": {group("ref")}}})
 		}},
+		"service bind never answered": {"service_bind", false, func(d *dir) { d.srv.Fail(ldaptest.Failure{BindDN: d.svcDN, Hang: true}) }},
+		"search never answered":       {"search", false, func(d *dir) { d.srv.Fail(ldaptest.Failure{Search: true, Hang: true}) }},
+		"person bind never answered":  {"user_bind", true, func(d *dir) { d.srv.Fail(ldaptest.Failure{BindDN: dn("ana"), Hang: true}) }},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -240,8 +293,11 @@ func TestDirectoryFailuresAreUnavailable(t *testing.T) {
 			}
 			_, err := s.Authenticate(context.Background(), who, pw)
 			var u *UnavailableError
-			if !errors.Is(err, identity.ErrUnavailable) || !errors.As(err, &u) || u.Reason != c.reason {
-				t.Fatalf("err %v, want unavailable with reason %s", err, c.reason)
+			if !errors.Is(err, identity.ErrUnavailable) || !errors.As(err, &u) || u.Reason != c.reason || u.PasswordChecked != c.checked {
+				t.Fatalf("err %v (%+v), want unavailable with reason %s, password checked %t", err, u, c.reason, c.checked)
+			}
+			if strings.Contains(u.Class(), "ana") || u.Class() == "" {
+				t.Fatalf("class %q: want the kind of failure only, never the directory's text", u.Class())
 			}
 			if strings.Contains(err.Error(), pw) || strings.Contains(err.Error(), d.svcPass) {
 				t.Fatalf("the error holds a password: %v", err)
@@ -381,8 +437,41 @@ func TestContextEndsTheAttempt(t *testing.T) {
 	pw := d.person("ana", "ref", "ref-editor")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := d.source(t).Authenticate(ctx, "ana", pw); !errors.Is(err, identity.ErrUnavailable) {
-		t.Fatalf("err %v, want unavailable", err)
+	var u *UnavailableError
+	if _, err := d.source(t).Authenticate(ctx, "ana", pw); !errors.As(err, &u) || u.Reason != "canceled" || u.PasswordChecked {
+		t.Fatalf("err %v, want canceled before any password was checked", err)
+	}
+}
+
+// TestCanceledMidBind: a caller gone while the person's bind is pending ends the attempt as canceled, not as an outage,
+// with the password counted as checked; the connection is closed.
+func TestCanceledMidBind(t *testing.T) {
+	d := plainDir(t)
+	pw := d.person("ana", "ref", "ref-editor")
+	d.srv.Fail(ldaptest.Failure{BindDN: dn("ana"), Hang: true})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	var u *UnavailableError
+	if _, err := d.source(t).Authenticate(ctx, "ana", pw); !errors.As(err, &u) || u.Reason != "canceled" || !u.PasswordChecked {
+		t.Fatalf("err %v (%+v), want canceled after the password was checked", err, u)
+	}
+}
+
+// TestADeadlineInsideTheFloorAnswersAlike: cut short before the floor, a wrong password and an unknown user get the
+// same answer, never the wrong-password one; nor does a success.
+func TestADeadlineInsideTheFloorAnswersAlike(t *testing.T) {
+	d := plainDir(t)
+	pw := d.person("ana", "ref", "ref-editor")
+	s := d.source(t)
+	s.floor = time.Second
+	for _, c := range []struct{ user, password string }{{"ana", pw + "x"}, {"nobody", pw}} {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_, err := s.Authenticate(ctx, c.user, c.password)
+		cancel()
+		var u *UnavailableError
+		if !errors.As(err, &u) || u.Reason != "canceled" {
+			t.Fatalf("%s: %v, want canceled", c.user, err)
+		}
 	}
 }
 

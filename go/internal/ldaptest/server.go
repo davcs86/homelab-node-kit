@@ -31,12 +31,15 @@ type Bind struct {
 	Password bool
 }
 
-// Failure makes the server answer an operation with Code (an LDAP result code) instead of serving it.
+// Failure makes the server answer an operation with Code (an LDAP result code) and Message (its diagnostic text)
+// instead of serving it, or, with Hang, never answer it.
 type Failure struct {
 	// BindDN fails binds as this DN; Search fails every search.
-	BindDN string
-	Search bool
-	Code   int
+	BindDN  string
+	Search  bool
+	Code    int
+	Message string
+	Hang    bool
 }
 
 // Server is a running test directory.
@@ -45,13 +48,14 @@ type Server struct {
 	URL string
 	ln  net.Listener
 
-	mu      sync.Mutex
-	entries []Entry
-	binds   []Bind
-	filters []string
-	fail    []Failure
-	open    int
-	wg      sync.WaitGroup
+	mu       sync.Mutex
+	entries  []Entry
+	binds    []Bind
+	filters  []string
+	fail     []Failure
+	open     int
+	accepted int
+	wg       sync.WaitGroup
 }
 
 // Start runs a plain server on 127.0.0.1 until the test ends.
@@ -87,6 +91,7 @@ func serve(t testing.TB, ln net.Listener, url string) *Server {
 			}
 			s.mu.Lock()
 			s.open++
+			s.accepted++
 			s.mu.Unlock()
 			s.wg.Add(1)
 			go func() {
@@ -139,6 +144,13 @@ func (s *Server) Fail(f Failure) {
 	s.fail = append(s.fail, f)
 }
 
+// Accepted returns how many connections the server has accepted.
+func (s *Server) Accepted() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accepted
+}
+
 // Binds returns the binds received so far.
 func (s *Server) Binds() []Bind {
 	s.mu.Lock()
@@ -188,9 +200,12 @@ func (s *Server) handle(c net.Conn) {
 		op := p.Children[1]
 		switch op.Tag {
 		case goldap.ApplicationBindRequest:
-			var code int
-			bound, code = s.bind(op)
-			if write(c, result(id, goldap.ApplicationBindResponse, code)) != nil {
+			var f Failure
+			bound, f = s.bind(op)
+			if f.Hang {
+				continue
+			}
+			if write(c, result(id, goldap.ApplicationBindResponse, f.Code, f.Message)) != nil {
 				return
 			}
 		case goldap.ApplicationSearchRequest:
@@ -200,16 +215,17 @@ func (s *Server) handle(c net.Conn) {
 		case goldap.ApplicationUnbindRequest:
 			return
 		default:
-			if write(c, result(id, goldap.ApplicationExtendedResponse, goldap.LDAPResultUnwillingToPerform)) != nil {
+			if write(c, result(id, goldap.ApplicationExtendedResponse, goldap.LDAPResultUnwillingToPerform, "")) != nil {
 				return
 			}
 		}
 	}
 }
 
-func (s *Server) bind(op *ber.Packet) (*Entry, int) {
+// bind returns the entry bound as and the answer: a Failure whose Code is the result.
+func (s *Server) bind(op *ber.Packet) (*Entry, Failure) {
 	if len(op.Children) < 3 || op.Children[2].ClassType != ber.ClassContext || op.Children[2].Tag != 0 {
-		return nil, goldap.LDAPResultAuthMethodNotSupported
+		return nil, Failure{Code: goldap.LDAPResultAuthMethodNotSupported}
 	}
 	dn, password := op.Children[1].Data.String(), op.Children[2].Data.String()
 	s.mu.Lock()
@@ -217,24 +233,24 @@ func (s *Server) bind(op *ber.Packet) (*Entry, int) {
 	s.binds = append(s.binds, Bind{DN: dn, Password: password != ""})
 	for _, f := range s.fail {
 		if f.BindDN != "" && sameDN(f.BindDN, dn) {
-			return nil, f.Code
+			return nil, f
 		}
 	}
 	// An empty password is an unauthenticated bind (RFC 4513 5.1.2): it succeeds, as on many real servers.
 	if password == "" {
-		return nil, goldap.LDAPResultSuccess
+		return nil, Failure{Code: goldap.LDAPResultSuccess}
 	}
 	for i := range s.entries {
 		if e := &s.entries[i]; sameDN(e.DN, dn) && e.Password != "" && e.Password == password {
-			return e, goldap.LDAPResultSuccess
+			return e, Failure{Code: goldap.LDAPResultSuccess}
 		}
 	}
-	return nil, goldap.LDAPResultInvalidCredentials
+	return nil, Failure{Code: goldap.LDAPResultInvalidCredentials}
 }
 
 func (s *Server) search(w io.Writer, id int64, op *ber.Packet, bound *Entry) error {
 	if len(op.Children) < 8 {
-		return write(w, result(id, goldap.ApplicationSearchResultDone, goldap.LDAPResultProtocolError))
+		return write(w, result(id, goldap.ApplicationSearchResultDone, goldap.LDAPResultProtocolError, ""))
 	}
 	base := op.Children[0].Data.String()
 	scope, _ := op.Children[1].Value.(int64)
@@ -247,10 +263,10 @@ func (s *Server) search(w io.Writer, id int64, op *ber.Packet, bound *Entry) err
 	}
 	s.mu.Lock()
 	s.filters = append(s.filters, text)
-	failed := 0
+	var failed *Failure
 	for _, f := range s.fail {
 		if f.Search {
-			failed = f.Code
+			failed = &f
 		}
 	}
 	var found []Entry
@@ -261,8 +277,11 @@ func (s *Server) search(w io.Writer, id int64, op *ber.Packet, bound *Entry) err
 		}
 	}
 	s.mu.Unlock()
-	if failed != 0 {
-		return write(w, result(id, goldap.ApplicationSearchResultDone, failed))
+	switch {
+	case failed != nil && failed.Hang:
+		return nil
+	case failed != nil:
+		return write(w, result(id, goldap.ApplicationSearchResultDone, failed.Code, failed.Message))
 	}
 	code := goldap.LDAPResultSuccess
 	if limit > 0 && int64(len(found)) > limit {
@@ -273,7 +292,7 @@ func (s *Server) search(w io.Writer, id int64, op *ber.Packet, bound *Entry) err
 			return err
 		}
 	}
-	return write(w, result(id, goldap.ApplicationSearchResultDone, code))
+	return write(w, result(id, goldap.ApplicationSearchResultDone, code, ""))
 }
 
 func sameDN(a, b string) bool {
@@ -355,11 +374,11 @@ func envelope(id int64, op *ber.Packet) *ber.Packet {
 	return p
 }
 
-func result(id int64, app ber.Tag, code int) *ber.Packet {
+func result(id int64, app ber.Tag, code int, message string) *ber.Packet {
 	op := ber.Encode(ber.ClassApplication, ber.TypeConstructed, app, nil, "")
 	op.AppendChild(ber.NewInteger(ber.ClassUniversal, ber.TypePrimitive, ber.TagEnumerated, int64(code), ""))
 	op.AppendChild(ber.NewString(ber.ClassUniversal, ber.TypePrimitive, ber.TagOctetString, "", ""))
-	op.AppendChild(ber.NewString(ber.ClassUniversal, ber.TypePrimitive, ber.TagOctetString, "", ""))
+	op.AppendChild(ber.NewString(ber.ClassUniversal, ber.TypePrimitive, ber.TagOctetString, message, ""))
 	return envelope(id, op)
 }
 

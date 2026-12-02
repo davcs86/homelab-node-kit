@@ -80,9 +80,19 @@ func TestPlatformDirectory(t *testing.T) {
 		if err != nil || !slices.Equal(bob.Groups, []string{"ref"}) {
 			t.Fatalf("bob: %+v, %v", bob, err)
 		}
-		carol, err := src.Authenticate(ctx, "carol", people["carol"])
-		if err != nil || len(carol.Groups) != 0 {
-			t.Fatalf("carol: %+v, %v", carol, err)
+		// Outside the tenant's group: the wrong-password answer, right password or not.
+		for _, pw := range []string{people["carol"], people["carol"] + "x"} {
+			var out *NotInTenantError
+			if _, err := src.Authenticate(ctx, "carol", pw); !errors.As(err, &out) || out.Result.Subject == "" {
+				t.Fatalf("carol: %v, want not in the tenant", err)
+			}
+		}
+	})
+	t.Run("the service account's name answers as an unknown user", func(t *testing.T) {
+		uid := strings.TrimPrefix(strings.Split(settings.BindDN, ",")[0], "uid=")
+		_, unknown := src.Authenticate(ctx, "nobody", settings.BindPassword)
+		if _, err := src.Authenticate(ctx, uid, settings.BindPassword); err != unknown {
+			t.Fatalf("err %v, want %v", err, unknown)
 		}
 	})
 	t.Run("the service account's writes are refused", func(t *testing.T) {
@@ -107,10 +117,13 @@ func TestPlatformDirectory(t *testing.T) {
 		add.Attribute("objectClass", []string{"person"})
 		add.Attribute("uid", []string{"mallory"})
 		for name, write := range map[string]func() error{
-			"modify":          func() error { return conn.Modify(modify) },
-			"add":             func() error { return conn.Add(add) },
-			"delete":          func() error { return conn.Del(goldap.NewDelRequest("uid=bob,ou=people,"+settings.BaseDN, nil)) },
-			"password change": func() error { _, err := conn.PasswordModify(goldap.NewPasswordModifyRequest(ana, "", "Changed-1")); return err },
+			"modify": func() error { return conn.Modify(modify) },
+			"add":    func() error { return conn.Add(add) },
+			"delete": func() error { return conn.Del(goldap.NewDelRequest("uid=bob,ou=people,"+settings.BaseDN, nil)) },
+			"password change": func() error {
+				_, err := conn.PasswordModify(goldap.NewPasswordModifyRequest(ana, "", "Changed-1"))
+				return err
+			},
 		} {
 			if err := write(); err == nil {
 				t.Errorf("%s: the service account's write succeeded", name)
