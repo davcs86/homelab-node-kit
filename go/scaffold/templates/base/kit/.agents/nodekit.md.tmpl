@@ -43,7 +43,8 @@
   a service or an access token. The two permissions are the kit's: grant them in `api/acl/roles.yaml`. A role set that
   grants neither is valid, and then nobody can use user administration[[if .HasUI]] (`/admin/users`, `/admin/roles`)[[end]];
   `nodekit check` and `upgrade` then print a notice naming the lines to add[[if .HasUI]], and the kit's admin tests skip,
-  saying so. Its access-token test skips while no scope under `scopes:` is grantable to the admin role[[end]]. A scope with
+  saying so (`pnpm test:e2e` prints each skipped test with the entry to add). Its access-token test skips while no
+  scope under `scopes:` is grantable to the admin role[[end]]. A scope with
   no permissions grants nothing and is never offered for a token.
   A disable or role revocation that would leave no enabled user holding `nodekit_users:manage` is refused; recover
   from the host with `admin create` and `admin assign`.

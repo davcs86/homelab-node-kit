@@ -1,4 +1,8 @@
-import { defineConfig } from '@playwright/test';
+import { defineConfig, type ReporterDescription } from '@playwright/test';
+
+// The list reporter leaves out skip reasons; report-skips prints them.
+const listReporter: ReporterDescription = ['list'];
+const skipsReporter: ReporterDescription = ['./e2e/report-skips.ts'];
 
 // scripts/ui-e2e.sh starts the API and the UI and sets these.
 const baseURL = process.env.E2E_ORIGIN;
@@ -9,6 +13,7 @@ export default defineConfig({
 	testIgnore: 'visual/**',
 	workers: 1,
 	retries: 0,
+	reporter: [listReporter, skipsReporter],
 	use: {
 		baseURL,
 		// scripts/ui-e2e.sh starts the UI reading the client address from this header, as the image does.

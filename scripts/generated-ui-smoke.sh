@@ -64,11 +64,27 @@ pnpm install --no-frozen-lockfile
 pnpm check
 E2E_LOG="$(mktemp)"
 bash ../scripts/ui-e2e.sh | tee "$E2E_LOG"
-if [ -n "$LEGACY" ]; then
-  grep -Eq '[0-9]+ skipped' "$E2E_LOG" || { echo "--legacy-roles: no test was skipped" >&2; exit 1; }
-  grep -E '^\s+-\s' "$E2E_LOG" >&2 || true
-fi
+# The full role set skips nothing; the legacy one skips exactly the user-administration and token tests.
+skipped="$(sed -n 's/^SKIPPED \(.*\) -- .*/\1/p' "$E2E_LOG" | sort)"
 rm -f "$E2E_LOG"
+expected=""
+if [ -n "$LEGACY" ]; then
+  expected="$(sort <<'EOF'
+a11y.spec.ts › light theme › /admin/users passes axe
+a11y.spec.ts › light theme › /admin/roles passes axe
+a11y.spec.ts › dark theme › /admin/users passes axe
+a11y.spec.ts › dark theme › /admin/roles passes axe
+admin.spec.ts › an administrator creates, promotes, disables and enables a user
+admin.spec.ts › disabling the last administrator shows the lock-out and changes nothing
+tokens.spec.ts › a person creates an access token, sees it once, and revokes it
+EOF
+)"
+fi
+if [ "$skipped" != "$expected" ]; then
+  echo "skipped tests differ from what this role set allows:" >&2
+  diff <(echo "$expected") <(echo "$skipped") >&2 || true
+  exit 1
+fi
 
 # No baselines ship with the kit: writing them once proves the visual configuration runs.
 bash ../scripts/ui-e2e.sh visual --update-snapshots

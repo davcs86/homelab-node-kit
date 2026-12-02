@@ -23,7 +23,7 @@ var uiPaths = []string{
 	"ui/src/lib/server/api.ts", "ui/src/routes/login/+page.svelte", "ui/src/routes/logout/+server.ts",
 	"ui/src/routes/(app)/account/+page.svelte", "ui/src/routes/healthz/+server.ts",
 	"ui/src/routes/healthz/api/+server.ts", "ui/playwright.config.ts", "ui/playwright.visual.config.ts",
-	"ui/e2e/auth.spec.ts", "ui/package.json", "ui/src/app.html", "ui/src/routes/(app)/+page.svelte",
+	"ui/e2e/auth.spec.ts", "ui/e2e/report-skips.ts", "ui/package.json", "ui/src/app.html", "ui/src/routes/(app)/+page.svelte",
 	"ui/src/lib/gen/reports/v1/reports_pb.ts", "ui/README.md", "scripts/ui-e2e.sh", "scripts/ui-smoke.sh",
 }
 
