@@ -24,6 +24,7 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/rpc"
 	"github.com/davcs86/homelab-node-kit/go/session"
 	"github.com/davcs86/homelab-node-kit/go/store"
+	"github.com/davcs86/homelab-node-kit/go/useradmin"
 )
 
 const internalToken = "0123456789abcdef0123456789abcdef"
@@ -142,7 +143,7 @@ func TestRoleChangeAppliesOnNextCall(t *testing.T) {
 	tok := s.login(t, "ana")
 	ok(t, s.update(tok, "r1"))
 
-	ok(t, acl.Unassign(ctx, s.db, id, "editor"))
+	ok(t, useradmin.RevokeRole(ctx, s.db, id, "editor"))
 	wantCode(t, s.update(tok, "r1"), connect.CodePermissionDenied)
 
 	// A roles.yaml change that takes report:read from reader denies the reader's next list.
@@ -176,8 +177,8 @@ func TestDisabledUserIsDeniedWithLiveSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok(t, s.update(tok, "r1"))
-	ok(t, identity.SetDisabled(ctx, s.db, "ana", true))
-	ok(t, identity.SetDisabled(ctx, s.db, "ana", false))
+	ok(t, useradmin.SetDisabled(ctx, s.db, id, true))
+	ok(t, useradmin.SetDisabled(ctx, s.db, id, false))
 	wantCode(t, s.update(tok, "r1"), connect.CodeUnauthenticated)
 }
 

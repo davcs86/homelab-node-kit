@@ -24,6 +24,22 @@ services:
   billing: [report:read]
 `
 
+// AdminRolesYAML adds to RolesYAML a role and a scope with the kit's user-administration permissions, and
+// gives the internal service the manage permission, which the admin services must still refuse it.
+const AdminRolesYAML = `roles:
+  reader: [report:read]
+  editor: [report:read, report:write]
+  admin: [nodekit_users:read, nodekit_users:manage, report:read]
+scopes:
+  reports.read: [report:read]
+  reports.write: [report:read, report:write]
+  users.read: [nodekit_users:read]
+  users.manage: [nodekit_users:read, nodekit_users:manage]
+services:
+  billing: [report:read]
+  internal: [nodekit_users:read, nodekit_users:manage]
+`
+
 // Roles parses yaml as acl/roles.yaml.
 func Roles(t testing.TB, yaml string) acl.RoleSet {
 	t.Helper()
@@ -37,12 +53,18 @@ func Roles(t testing.TB, yaml string) acl.RoleSet {
 // Open returns a SQLite database in a temporary directory with the kit stream and RolesYAML applied.
 func Open(t testing.TB) (*store.DB, acl.RoleSet) {
 	t.Helper()
+	return OpenWith(t, RolesYAML)
+}
+
+// OpenWith is Open with yaml as roles.yaml.
+func OpenWith(t testing.TB, yaml string) (*store.DB, acl.RoleSet) {
+	t.Helper()
 	db, err := store.Open(context.Background(), store.Config{Driver: "sqlite", DataDir: t.TempDir(), Name: "svc"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	rs := Roles(t, RolesYAML)
+	rs := Roles(t, yaml)
 	Migrate(t, db, rs)
 	return db, rs
 }

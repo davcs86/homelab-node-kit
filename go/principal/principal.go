@@ -34,6 +34,8 @@ type Principal struct {
 	Roles    []string
 	Service  string
 	Scopes   []string
+	// Session is true only for a user signed in with a session, never for an access token.
+	Session bool
 }
 
 type ctxKey struct{}

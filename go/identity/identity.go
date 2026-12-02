@@ -93,35 +93,6 @@ func UserID(ctx context.Context, db *store.DB, username string) (string, error) 
 	return id, nil
 }
 
-// SetDisabled disables or enables a user; disabling also deletes the user's sessions and access tokens.
-func SetDisabled(ctx context.Context, db *store.DB, username string, disabled bool) (err error) {
-	tx, err := db.Writer().BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("identity: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		}
-	}()
-	var id string
-	if err = tx.QueryRowContext(ctx, `UPDATE users SET disabled = ? WHERE username = ? RETURNING id`, disabled, username).Scan(&id); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNoUser
-		}
-		return fmt.Errorf("identity: update user: %w", err)
-	}
-	if disabled {
-		if err = RevokeAll(ctx, tx, id); err != nil {
-			return err
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("identity: %w", err)
-	}
-	return nil
-}
-
 // RevokeAll deletes a user's sessions and access tokens inside tx.
 func RevokeAll(ctx context.Context, tx *sql.Tx, userID string) error {
 	return RevokeAllExcept(ctx, tx, userID, "")
@@ -143,15 +114,30 @@ type User struct {
 	ID       string
 	Username string
 	Disabled bool
-	// Directory is true when the user has a non-local identity.
-	Directory bool
+	// Source is LocalIssuer, or the issuer of the user's directory identity when there is one.
+	Source string
+}
+
+// userColumns selects User's fields from users u.
+const userColumns = `SELECT u.id, u.username, u.disabled, COALESCE((SELECT min(i.issuer)
+	FROM identities i WHERE i.user_id = u.id AND i.issuer <> 'local'), 'local') FROM users u`
+
+// Lookup returns the user with id, or ErrNoUser.
+func Lookup(ctx context.Context, db *store.DB, id string) (User, error) {
+	var u User
+	err := db.Reader().QueryRowContext(ctx, userColumns+` WHERE u.id = ?`, id).Scan(&u.ID, &u.Username, &u.Disabled, &u.Source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNoUser
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("identity: read users: %w", err)
+	}
+	return u, nil
 }
 
 // List returns every user, ordered by username.
 func List(ctx context.Context, db *store.DB) ([]User, error) {
-	rows, err := db.Reader().QueryContext(ctx, `SELECT u.id, u.username, u.disabled,
-		EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.issuer <> 'local')
-		FROM users u ORDER BY u.username`)
+	rows, err := db.Reader().QueryContext(ctx, userColumns+` ORDER BY u.username`)
 	if err != nil {
 		return nil, fmt.Errorf("identity: list users: %w", err)
 	}
@@ -159,7 +145,7 @@ func List(ctx context.Context, db *store.DB) ([]User, error) {
 	var out []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Username, &u.Disabled, &u.Directory); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.Disabled, &u.Source); err != nil {
 			return nil, fmt.Errorf("identity: list users: %w", err)
 		}
 		out = append(out, u)

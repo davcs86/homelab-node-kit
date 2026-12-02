@@ -125,7 +125,7 @@ func (m *Manager) Resolve(ctx context.Context, token string) (principal.Principa
 	if p.Roles, err = acl.UserRoles(ctx, m.db, p.UserID); err != nil {
 		return principal.Principal{}, err
 	}
-	p.Kind = principal.User
+	p.Kind, p.Session = principal.User, true
 	return p, nil
 }
 

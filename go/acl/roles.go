@@ -81,6 +81,20 @@ func (rs RoleSet) HasScope(name string) bool {
 	return ok
 }
 
+// Roles returns a copy of every role's permissions, each list sorted, by role name.
+func (rs RoleSet) Roles() map[string][]string { return sortedCopy(rs.roles) }
+
+// Scopes returns a copy of every scope's permissions, each list sorted, by scope name.
+func (rs RoleSet) Scopes() map[string][]string { return sortedCopy(rs.scopes) }
+
+func sortedCopy(m map[string][]string) map[string][]string {
+	out := make(map[string][]string, len(m))
+	for k, v := range m {
+		out[k] = slices.Sorted(slices.Values(v))
+	}
+	return out
+}
+
 // Permissions returns, sorted, the permissions roles hold, narrowed to scopes when any are given.
 func (rs RoleSet) Permissions(roles, scopes []string) []string {
 	set := map[string]bool{}

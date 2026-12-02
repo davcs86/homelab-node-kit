@@ -93,11 +93,23 @@ func checkPassword(password string) error {
 	return nil
 }
 
+var (
+	// ErrUsernameFormat refuses a username that does not match usernamePattern.
+	ErrUsernameFormat = fmt.Errorf("local: a username must match %s", usernamePattern)
+	// ErrUsernameTaken matches, through errors.Is, the error for a username another user holds.
+	ErrUsernameTaken = errors.New("local: username is taken")
+)
+
+type takenError string
+
+func (e takenError) Error() string        { return fmt.Sprintf("local: username %q is taken", string(e)) }
+func (e takenError) Is(target error) bool { return target == ErrUsernameTaken }
+
 // Create adds a user with a local password identity and roles, all in one transaction, and returns
 // the user's id. An unknown role fails with acl.ErrUnknownRole and creates nothing.
 func Create(ctx context.Context, db *store.DB, username, password string, roles ...string) (id string, err error) {
 	if !usernamePattern.MatchString(username) {
-		return "", fmt.Errorf("local: a username must match %s", usernamePattern)
+		return "", ErrUsernameFormat
 	}
 	if err := checkPassword(password); err != nil {
 		return "", err
@@ -123,7 +135,7 @@ func Create(ctx context.Context, db *store.DB, username, password string, roles 
 		return "", fmt.Errorf("local: read users: %w", err)
 	}
 	if taken {
-		return "", fmt.Errorf("local: username %q is taken", username)
+		return "", takenError(username)
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO users (id, username, created_at) VALUES (?, ?, ?)`, id, username, time.Now().Unix()); err != nil {
 		return "", fmt.Errorf("local: create user: %w", err)
@@ -157,19 +169,9 @@ func Create(ctx context.Context, db *store.DB, username, password string, roles 
 	return id, nil
 }
 
-// SetPassword replaces username's local password and deletes the user's sessions and access tokens.
-func SetPassword(ctx context.Context, db *store.DB, username, password string) error {
-	return setPassword(ctx, db, `(SELECT id FROM users WHERE username = ?)`, username, password, "")
-}
-
 // ChangePassword replaces the local password of the user with userID and deletes the user's access
-// tokens and every session except the one whose token hash is keepSession.
-func ChangePassword(ctx context.Context, db *store.DB, userID, password, keepSession string) error {
-	return setPassword(ctx, db, `?`, userID, password, keepSession)
-}
-
-// setPassword finds the user with the SQL expression who, which takes one argument, key.
-func setPassword(ctx context.Context, db *store.DB, who, key, password, keepSession string) (err error) {
+// tokens and every session except the one whose token hash is keepSession; "" keeps none.
+func ChangePassword(ctx context.Context, db *store.DB, userID, password, keepSession string) (err error) {
 	if err := checkPassword(password); err != nil {
 		return err
 	}
@@ -188,7 +190,7 @@ func setPassword(ctx context.Context, db *store.DB, who, key, password, keepSess
 	}()
 	var id string
 	err = tx.QueryRowContext(ctx, `UPDATE identities SET secret_hash = ?
-		WHERE issuer = 'local' AND user_id = `+who+` RETURNING user_id`, hash, key).Scan(&id)
+		WHERE issuer = 'local' AND user_id = ? RETURNING user_id`, hash, userID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return identity.ErrNoUser
 	}

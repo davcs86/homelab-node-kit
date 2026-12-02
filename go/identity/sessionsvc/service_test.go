@@ -19,7 +19,6 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/acl"
 	identityv1 "github.com/davcs86/homelab-node-kit/go/gen/nodekit/identity/v1"
 	"github.com/davcs86/homelab-node-kit/go/gen/nodekit/identity/v1/identityv1connect"
-	"github.com/davcs86/homelab-node-kit/go/identity"
 	"github.com/davcs86/homelab-node-kit/go/identity/local"
 	"github.com/davcs86/homelab-node-kit/go/internal/kittest"
 	"github.com/davcs86/homelab-node-kit/go/internal/refsvc"
@@ -28,6 +27,7 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/rpc"
 	"github.com/davcs86/homelab-node-kit/go/session"
 	"github.com/davcs86/homelab-node-kit/go/store"
+	"github.com/davcs86/homelab-node-kit/go/useradmin"
 )
 
 const (
@@ -207,10 +207,11 @@ func TestSignInReturnsASessionThatWorks(t *testing.T) {
 func TestWrongPasswordUnknownUserAndDisabledUserLookTheSame(t *testing.T) {
 	e := newEnv(t, AuthModeLocal)
 	ctx := context.Background()
-	if _, err := local.Create(ctx, e.db, "ben", benPassword); err != nil {
+	ben, err := local.Create(ctx, e.db, "ben", benPassword)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := identity.SetDisabled(ctx, e.db, "ben", true); err != nil {
+	if err := useradmin.SetDisabled(ctx, e.db, ben, true); err != nil {
 		t.Fatal(err)
 	}
 	attempts := map[string][2]string{
@@ -384,7 +385,7 @@ func TestWhoAmIListsRolesAndPermissions(t *testing.T) {
 		!slices.Equal(u.GetPermissions(), []string{"report:read", "report:write"}) {
 		t.Fatalf("whoami %v", u)
 	}
-	if err := acl.Unassign(context.Background(), e.db, e.ana, "editor"); err != nil {
+	if err := useradmin.RevokeRole(context.Background(), e.db, e.ana, "editor"); err != nil {
 		t.Fatal(err)
 	}
 	if u, err = e.whoAmI(token); err != nil {
@@ -403,7 +404,7 @@ func TestSessionLosesAccessOnTheNextCall(t *testing.T) {
 	if _, err := e.whoAmI(token); err != nil {
 		t.Fatal(err)
 	}
-	if err := identity.SetDisabled(ctx, e.db, "ana", true); err != nil {
+	if err := useradmin.SetDisabled(ctx, e.db, e.ana, true); err != nil {
 		t.Fatal(err)
 	}
 	_, err := e.whoAmI(token)
@@ -421,7 +422,7 @@ func TestSessionLosesAccessOnTheNextCall(t *testing.T) {
 	if err := update(); err != nil {
 		t.Fatalf("editor refused: %v", err)
 	}
-	if err := acl.Unassign(ctx, e.db, cara, "editor"); err != nil {
+	if err := useradmin.RevokeRole(ctx, e.db, cara, "editor"); err != nil {
 		t.Fatal(err)
 	}
 	wantCode(t, update(), connect.CodePermissionDenied)
@@ -441,7 +442,7 @@ func TestChangePasswordRevokesOtherSessionsAndTokens(t *testing.T) {
 	mine := e.mustSignIn(t, "ana", anaPassword, "192.0.2.1")
 	other := e.mustSignIn(t, "ana", anaPassword, "192.0.2.2")
 	tokens := session.NewTokens(e.db)
-	pat, err := tokens.Create(ctx, e.ana, "laptop", []string{"reports.read"}, time.Hour)
+	pat, _, err := tokens.Create(ctx, e.ana, "laptop", []string{"reports.read"}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

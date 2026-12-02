@@ -13,6 +13,7 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/internal/kittest"
 	"github.com/davcs86/homelab-node-kit/go/session"
 	"github.com/davcs86/homelab-node-kit/go/store"
+	"github.com/davcs86/homelab-node-kit/go/useradmin"
 )
 
 var pw = strings.Repeat("correct horse ", 2)
@@ -47,10 +48,11 @@ func TestWrongPasswordUnknownUserAndDisabledLookAlike(t *testing.T) {
 	if _, err := local.Create(ctx, db, "ana", pw); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := local.Create(ctx, db, "ben", pw); err != nil {
+	ben, err := local.Create(ctx, db, "ben", pw)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := identity.SetDisabled(ctx, db, "ben", true); err != nil {
+	if err := useradmin.SetDisabled(ctx, db, ben, true); err != nil {
 		t.Fatal(err)
 	}
 	for name, try := range map[string][2]string{
@@ -104,16 +106,16 @@ func TestCreateAndSetPasswordRules(t *testing.T) {
 	}
 
 	next := strings.Repeat("n", 16)
-	if err := local.SetPassword(ctx, db, "ana", "short"); err == nil {
+	if err := local.ChangePassword(ctx, db, id, "short", ""); err == nil {
 		t.Fatal("short reset accepted")
 	}
-	if err := local.SetPassword(ctx, db, "nobody", next); !errors.Is(err, identity.ErrNoUser) {
+	if err := local.ChangePassword(ctx, db, "nobody", next, ""); !errors.Is(err, identity.ErrNoUser) {
 		t.Fatalf("reset for unknown user: %v", err)
 	}
 	if _, err := db.Writer().ExecContext(ctx, "INSERT INTO sessions (token_hash, user_id, source, expires_at) VALUES ('h', ?, 'local', 1)", id); err != nil {
 		t.Fatal(err)
 	}
-	if err := local.SetPassword(ctx, db, "ana", next); err != nil {
+	if err := local.ChangePassword(ctx, db, id, next, ""); err != nil {
 		t.Fatal(err)
 	}
 	var n int
@@ -145,10 +147,11 @@ func TestPasswordMinimumCountsCharacters(t *testing.T) {
 	if _, err := local.Create(ctx, db, "ana", short); err == nil {
 		t.Fatal("15-character multi-byte password accepted")
 	}
-	if _, err := local.Create(ctx, db, "ana", short+"é"); err != nil {
+	id, err := local.Create(ctx, db, "ana", short+"é")
+	if err != nil {
 		t.Fatalf("16-character multi-byte password refused: %v", err)
 	}
-	if err := local.SetPassword(ctx, db, "ana", short); err == nil {
+	if err := local.ChangePassword(ctx, db, id, short, ""); err == nil {
 		t.Fatal("15-character multi-byte reset accepted")
 	}
 }
@@ -160,10 +163,10 @@ func TestResetRevokesAccessTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := session.NewTokens(db).Create(ctx, id, "laptop", []string{"reports.read"}, time.Hour); err != nil {
+	if _, _, err := session.NewTokens(db).Create(ctx, id, "laptop", []string{"reports.read"}, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if err := local.SetPassword(ctx, db, "ana", strings.Repeat("n", 16)); err != nil {
+	if err := local.ChangePassword(ctx, db, id, strings.Repeat("n", 16), ""); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, db, "SELECT count(*) FROM access_tokens"); n != 0 {

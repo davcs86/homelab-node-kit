@@ -5,13 +5,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/davcs86/homelab-node-kit/go/identity"
 	"github.com/davcs86/homelab-node-kit/go/identity/local"
 	"github.com/davcs86/homelab-node-kit/go/internal/kittest"
-	"github.com/davcs86/homelab-node-kit/go/session"
 	"github.com/davcs86/homelab-node-kit/go/store"
+	"github.com/davcs86/homelab-node-kit/go/useradmin"
 )
 
 func count(t *testing.T, db *store.DB, table string) int {
@@ -59,42 +58,10 @@ func TestFindUserByIssuerAndSubjectOnly(t *testing.T) {
 	if _, err := identity.FindUser(ctx, db, identity.Result{Issuer: identity.LocalIssuer, Subject: "ana", Username: "ana"}); err == nil {
 		t.Fatal("found a user by username")
 	}
-	if err := identity.SetDisabled(ctx, db, "ana", true); err != nil {
+	if err := useradmin.SetDisabled(ctx, db, id, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := identity.FindUser(ctx, db, res); !errors.Is(err, identity.ErrDisabled) {
 		t.Fatalf("disabled user: err = %v", err)
-	}
-}
-
-func TestDisableRevokesAccessTokens(t *testing.T) {
-	db, _ := kittest.Open(t)
-	ctx := context.Background()
-	id, err := local.Create(ctx, db, "ana", strings.Repeat("p", 16))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok, err := session.NewTokens(db).Create(ctx, id, "laptop", []string{"reports.read"}, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := identity.SetDisabled(ctx, db, "ana", true); err != nil {
-		t.Fatal(err)
-	}
-	if err := identity.SetDisabled(ctx, db, "ana", false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := session.NewTokens(db).Resolve(ctx, tok); err == nil {
-		t.Fatal("an access token survives disable and enable")
-	}
-	if n := count(t, db, "access_tokens"); n != 0 {
-		t.Fatalf("%d access tokens after disable", n)
-	}
-}
-
-func TestSetDisabledUnknownUser(t *testing.T) {
-	db, _ := kittest.Open(t)
-	if err := identity.SetDisabled(context.Background(), db, "nobody", true); !errors.Is(err, identity.ErrNoUser) {
-		t.Fatalf("err = %v", err)
 	}
 }

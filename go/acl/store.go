@@ -144,14 +144,6 @@ func Assign(ctx context.Context, db *store.DB, userID, role string) error {
 	return nil
 }
 
-// Unassign removes a role from a user; removing a role the user lacks is not an error.
-func Unassign(ctx context.Context, db *store.DB, userID, role string) error {
-	if _, err := db.Writer().ExecContext(ctx, `DELETE FROM assignments WHERE user_id = ? AND role = ?`, userID, role); err != nil {
-		return fmt.Errorf("acl: unassign: %w", err)
-	}
-	return nil
-}
-
 // CheckRole returns ErrUnknownRole unless role is in the roles table.
 func CheckRole(ctx context.Context, db *store.DB, role string) error {
 	var ok bool

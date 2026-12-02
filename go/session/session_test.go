@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -49,6 +50,12 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	return f
+}
+
+// setDisabled flips the flag alone; revoking on disable belongs to useradmin, which imports this package.
+func (f *fixture) setDisabled(disabled bool) error {
+	_, err := f.db.Writer().Exec(`UPDATE users SET disabled = ? WHERE id = ?`, disabled, f.uid)
+	return err
 }
 
 func TestSessionStoredAsHash(t *testing.T) {
@@ -118,7 +125,7 @@ func TestSessionExpiresAndRevokes(t *testing.T) {
 
 func TestCreateRefusesDisabledUser(t *testing.T) {
 	f := newFixture(t)
-	if err := identity.SetDisabled(context.Background(), f.db, "ana", true); err != nil {
+	if err := f.setDisabled(true); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := f.m.Create(context.Background(), f.uid, identity.LocalIssuer); err == nil {
@@ -168,7 +175,7 @@ func TestAccessTokenStoredAsHashWithScopesAndExpiry(t *testing.T) {
 	ctx := context.Background()
 	tokens := NewTokens(f.db)
 	tokens.now = func() time.Time { return f.now }
-	tok, err := tokens.Create(ctx, f.uid, "laptop", []string{"reports.read"}, time.Hour)
+	tok, _, err := tokens.Create(ctx, f.uid, "laptop", []string{"reports.read"}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,26 +194,95 @@ func TestAccessTokenStoredAsHashWithScopesAndExpiry(t *testing.T) {
 	if p.UserID != f.uid || !slices.Equal(p.Scopes, []string{"reports.read"}) || !slices.Equal(p.Roles, []string{"reader"}) {
 		t.Fatalf("principal = %+v", p)
 	}
-	if _, err := tokens.Create(ctx, f.uid, "laptop", []string{"reports.read"}, time.Hour); err == nil {
+	if _, _, err := tokens.Create(ctx, f.uid, "laptop", []string{"reports.read"}, time.Hour); err == nil {
 		t.Fatal("duplicate token name accepted")
 	}
-	if _, err := tokens.Create(ctx, f.uid, "other", nil, time.Hour); err == nil {
+	if _, _, err := tokens.Create(ctx, f.uid, "other", nil, time.Hour); err == nil {
 		t.Fatal("token without scopes accepted")
 	}
-	if _, err := tokens.Create(ctx, f.uid, "other", []string{"reports.read"}, 0); err == nil {
+	if _, _, err := tokens.Create(ctx, f.uid, "other", []string{"reports.read"}, 0); err == nil {
 		t.Fatal("token without expiry accepted")
 	}
-	if err := identity.SetDisabled(ctx, f.db, "ana", true); err != nil {
+	if err := f.setDisabled(true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tokens.Resolve(ctx, tok); err == nil {
 		t.Fatal("token of a disabled user resolved")
 	}
-	if err := identity.SetDisabled(ctx, f.db, "ana", false); err != nil {
+	if err := f.setDisabled(false); err != nil {
 		t.Fatal(err)
 	}
 	f.now = f.now.Add(time.Hour)
 	if _, err := tokens.Resolve(ctx, tok); err == nil {
 		t.Fatal("expired access token resolved")
+	}
+}
+
+func TestOnlyASessionPrincipalIsMarkedSession(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	stok, _, err := f.m.Create(ctx, f.uid, identity.LocalIssuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := f.m.Resolve(ctx, stok); err != nil || !p.Session {
+		t.Fatalf("session principal %+v, %v: want Session", p, err)
+	}
+	tokens := NewTokens(f.db)
+	atok, _, err := tokens.Create(ctx, f.uid, "laptop", []string{"reports.read"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := tokens.Resolve(ctx, atok); err != nil || p.Session {
+		t.Fatalf("access-token principal %+v, %v: want not Session", p, err)
+	}
+}
+
+func TestAccessTokensListAndRevokeByIDForTheirOwnerOnly(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	tokens := NewTokens(f.db)
+	tokens.now = func() time.Time { return f.now }
+	ben, err := local.Create(ctx, f.db, "ben", strings.Repeat("q", 16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, id, err := tokens.Create(ctx, f.uid, "laptop", []string{"reports.read", "reports.write"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id == "" || strings.Contains(tok, id) || strings.Contains(id, tok) {
+		t.Fatalf("id %q is empty or part of the token", id)
+	}
+	if _, _, err := tokens.Create(ctx, f.uid, "laptop", []string{"reports.read"}, time.Hour); !errors.Is(err, ErrTokenNameTaken) {
+		t.Fatalf("duplicate name: err = %v, want ErrTokenNameTaken", err)
+	}
+	list, err := tokens.List(ctx, f.uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TokenInfo{{ID: id, Name: "laptop", Scopes: []string{"reports.read", "reports.write"},
+		CreatedAt: f.now, ExpiresAt: f.now.Add(time.Hour)}}
+	if len(list) != 1 || list[0].ID != want[0].ID || list[0].Name != want[0].Name || !slices.Equal(list[0].Scopes, want[0].Scopes) ||
+		!list[0].CreatedAt.Equal(want[0].CreatedAt) || !list[0].ExpiresAt.Equal(want[0].ExpiresAt) {
+		t.Fatalf("List = %+v, want %+v", list, want)
+	}
+	if other, err := tokens.List(ctx, ben); err != nil || len(other) != 0 {
+		t.Fatalf("another user's list = %+v, %v", other, err)
+	}
+	if err := tokens.Revoke(ctx, ben, id); !errors.Is(err, ErrNoToken) {
+		t.Fatalf("revoke by another user: err = %v, want ErrNoToken", err)
+	}
+	if err := tokens.Revoke(ctx, f.uid, "no-such-id"); !errors.Is(err, ErrNoToken) {
+		t.Fatalf("revoke unknown id: err = %v, want ErrNoToken", err)
+	}
+	if _, err := tokens.Resolve(ctx, tok); err != nil {
+		t.Fatalf("a refused revoke ended the token: %v", err)
+	}
+	if err := tokens.Revoke(ctx, f.uid, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tokens.Resolve(ctx, tok); err == nil {
+		t.Fatal("revoked token resolved")
 	}
 }
