@@ -159,8 +159,13 @@ var loopbackHTTP = regexp.MustCompile(`^http://(localhost|127(\.(25[0-5]|2[0-4][
 
 func checkIssuer(raw string) error {
 	u, err := url.Parse(raw)
+	if err != nil {
+		u = &url.URL{}
+	}
+	port, perr := strconv.Atoi(u.Port())
 	if err != nil || !(strings.HasPrefix(raw, "https://") || loopbackHTTP.MatchString(raw)) || u.Host == "" ||
-		u.User != nil || strings.HasSuffix(raw, "/") || strings.ContainsAny(raw, "?#@") {
+		u.User != nil || strings.HasSuffix(raw, "/") || strings.ContainsAny(raw, `?#@\%`) ||
+		u.Port() != "" && (perr != nil || port > 65535) {
 		return errors.New("config: MCP_OAUTH_ISSUER must be an https URL, or plain http to localhost, 127.x.y.z or [::1], " +
 			"with no user, trailing slash, query or fragment")
 	}
@@ -241,9 +246,10 @@ func (v *OAuthVerifier) Authenticate(ctx context.Context, h http.Header) (princi
 		}
 		info, groups = &got, got.groups
 	}
-	// No groups claim is "unknown", not "none": refused, and no recorded role changes.
+	// No groups claim is "unknown", not "none": refused, recording nothing. Not insufficient_scope: the scope was
+	// granted, and that answer would send the client to authorize again in a loop.
 	if groups == nil {
-		return principal.Principal{}, false, ErrInsufficientScope
+		return principal.Principal{}, false, ErrNoAccount
 	}
 	userID, username, err := v.account(ctx, c, groups, info, openID, token)
 	if err != nil {

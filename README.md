@@ -119,7 +119,11 @@ with `sso` OAuth access tokens from `MCP_OAUTH_ISSUER` for `MCP_OAUTH_RESOURCE`,
 with `MCP_ACCEPT_ACCESS_TOKENS=true`. An OAuth token must carry the tenant's scope and `groups`: the
 protected-resource metadata's `scopes_supported` and the `insufficient_scope` challenge name both, so a client that
 discovers its scopes asks for `groups`. Groups come from the access token; userinfo is asked only for a token
-granted `openid`, which an MCP client at the platform's provider never is.
+granted `openid`, which an MCP client at the platform's provider never is. A token granted `groups` that carries no
+`groups` claim (or `null`) gets the no-account 403, not `insufficient_scope`, which would only send the client to
+authorize again; it records nothing. A present claim, even an empty one, decides. Web sign-in follows the same
+rule: with no `groups` from the ID token or userinfo the UI server refuses (reason `no_groups`) without asking
+the API.
 
 `external_accounts` in `nodekit.yaml` (`provision`, the default, or `existing`) becomes the API's
 `EXTERNAL_ACCOUNTS` default and governs every external identity source (SSO sign-in and OAuth on MCP), through one

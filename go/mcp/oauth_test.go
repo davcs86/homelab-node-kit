@@ -728,8 +728,10 @@ func TestAnAbsentGroupsClaimIsUnknown(t *testing.T) {
 		"absent": func(_, c map[string]any) { delete(c, "groups") },
 		"null":   func(_, c map[string]any) { c["groups"] = json.RawMessage("null") },
 	} {
-		if r := e.listReports(t, e.issuer.token(subject, edit)); r.status != http.StatusForbidden {
-			t.Fatalf("%s: status %d, want 403", name, r.status)
+		// The scope was granted: insufficient_scope would only send the client to authorize again, in a loop.
+		r := e.listReports(t, e.issuer.token(subject, edit))
+		if r.status != http.StatusForbidden || challengeOf(r) != "" || !strings.Contains(r.text, "sign in once") {
+			t.Fatalf("%s: status %d, challenge %q, body %q; want the no-access 403", name, r.status, challengeOf(r), r.text)
 		}
 		if n := recorded(); n != 1 {
 			t.Fatalf("%s: %d recorded roles, want the 1 from before", name, n)
