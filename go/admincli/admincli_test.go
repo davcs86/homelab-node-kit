@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -255,5 +256,15 @@ func TestExternalUserAndLink(t *testing.T) {
 	}
 	if n := c.users(t); n != 2 {
 		t.Fatalf("%d users, want 2", n)
+	}
+	// list shows a directory user's roles as their last sign-in through the issuer recorded them.
+	if out := c.must(t, "", "list"); !regexp.MustCompile(`(?m)^cy +enabled +directory +-$`).MatchString(out) {
+		t.Fatalf("before any sign-in:\n%s", out)
+	}
+	if _, err := c.db.Writer().Exec(`INSERT INTO directory_roles (user_id, role) SELECT id, 'reader' FROM users WHERE username = 'cy'`); err != nil {
+		t.Fatal(err)
+	}
+	if out := c.must(t, "", "list"); !regexp.MustCompile(`(?m)^cy +enabled +directory +reader$`).MatchString(out) {
+		t.Fatalf("after a sign-in gave reader:\n%s", out)
 	}
 }

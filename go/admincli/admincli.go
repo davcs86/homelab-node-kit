@@ -275,8 +275,10 @@ func list(ctx context.Context, env Env) error {
 			status = "disabled"
 		}
 		if u.Source != identity.LocalIssuer {
-			source, roles = "directory", "(directory groups)"
-		} else if len(u.Roles) > 0 {
+			source = "directory"
+		}
+		// A directory user's roles are those their groups gave at their last sign-in through the issuer.
+		if len(u.Roles) > 0 {
 			roles = strings.Join(u.Roles, ",")
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", u.Username, status, source, roles)
