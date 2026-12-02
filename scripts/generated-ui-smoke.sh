@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Kit CI only, on a copy outside git: generated-ui-smoke.sh <copy> [--legacy-roles|--without-member|--renamed-*].
-# Installs its UI from this checkout's packed packages (Go, pnpm, Chromium); each flag edits roles.yaml first.
+# Installs its UI from this checkout's packed packages (Go, pnpm, Chromium); a flag edits roles.yaml, restored at exit.
 set -euo pipefail
 
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -54,6 +54,9 @@ fs.writeFileSync(file, JSON.stringify(pkg, null, '\t') + '\n');
 JS
 
 roles="$TENANT/api/acl/roles.yaml"
+# Each mode starts from the generated role set, whatever ran before it.
+cp "$roles" "$roles.generated"
+trap 'mv -f "$roles.generated" "$roles"' EXIT
 case "$MODE" in
   --without-member | --renamed-member)
     grep -q '^  member:' "$roles" || { echo "$MODE: $roles has no member role" >&2; exit 1; }
@@ -96,28 +99,33 @@ EOF
     expected="$(grep -v 'creates, promotes' <<<"$expected")"
   fi
 fi
-# Without a role that lacks user administration, the single sign-on tests that need one skip.
-if [ "$MODE" = --without-member ] && grep -Eq '^identity: *\[.*\bsso\b' "$TENANT/nodekit.yaml"; then
-  expected="$(sort <<'EOF'
+# Without a role that lacks user administration, the tests that need one skip: single sign-on's, and, where no
+# local account can be the member, the admin test's.
+if [ "$MODE" = --without-member ]; then
+  if grep -Eq '^identity: *\[.*\bsso\b' "$TENANT/nodekit.yaml"; then
+    expected="$(sort <<'EOF'
 sso.spec.ts › the provider signs a person in, with a session token the browser did not hold
 sso.spec.ts › a callback is spent at its first use: replaying it signs nobody in
 sso.spec.ts › a cross-origin POST starts no sign-in and no link, even with the session
 EOF
 )"
-  if grep -Eq '^identity: *\[.*\blocal\b' "$TENANT/nodekit.yaml"; then
-    expected="$(sort <<EOF
+    if grep -Eq '^identity: *\[.*\blocal\b' "$TENANT/nodekit.yaml"; then
+      expected="$(sort <<EOF
 $expected
 sso.spec.ts › a first sign-in under a local username creates nothing and asks to link
 sso.spec.ts › linking asks the provider for a fresh sign-in and attaches it to the signed-in user
 EOF
 )"
-  else
+    fi
+  fi
+  if ! grep -Eq '^identity: *\[.*\blocal\b' "$TENANT/nodekit.yaml"; then
     expected="$(sort <<EOF
 $expected
 admin.spec.ts › without the permission there is no admin navigation and the pages answer 403
 EOF
 )"
   fi
+  expected="$(sed '/^$/d' <<<"$expected")"
 fi
 if [ "$skipped" != "$expected" ]; then
   echo "skipped tests differ from what this role set allows:" >&2

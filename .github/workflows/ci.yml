@@ -164,6 +164,20 @@ jobs:
         run: |
           for c in postgres-tls pgbouncer; do echo "== $c"; docker logs "$c" 2>&1 | tail -n 100 || true; done
 
+  # The LDAP source against the platform's pinned directory image, run as the platform runs it, with LDAPS.
+  ldap:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Sign-in, groups, a refused write and another CA against the directory image
+        run: scripts/ldap-integration-test.sh
+
   ui:
     runs-on: ubuntu-24.04
     defaults:
@@ -302,7 +316,10 @@ jobs:
       - name: "UI: a role set whose administrator role is not named admin passes"
         if: steps.parts.outputs.ui == 'true'
         run: scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant" --renamed-admin
-      - name: "UI: a role set without a member role skips the single sign-on tests that need one and passes"
+      - name: "UI: a role set whose member role is not named member passes"
+        if: steps.parts.outputs.ui == 'true'
+        run: scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant" --renamed-member
+      - name: "UI: a role set without a member role skips the tests that need one and passes"
         if: steps.parts.outputs.ui == 'true'
         run: scripts/generated-ui-smoke.sh "$RUNNER_TEMP/tenant" --without-member
       - name: "UI: a role set without user administration or scopes skips those tests and passes"
