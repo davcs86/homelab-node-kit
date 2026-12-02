@@ -61,7 +61,7 @@ func (s *Source) Authenticate(ctx context.Context, username, password string) (i
 	var disabled bool
 	err := s.db.Reader().QueryRowContext(ctx, `SELECT u.id, u.username, u.disabled, i.secret_hash
 		FROM users u JOIN identities i ON i.user_id = u.id AND i.issuer = 'local'
-		WHERE u.username = ?`, username).Scan(&id, &name, &disabled, &hash)
+		WHERE u.username = $1`, identity.FoldUsername(username)).Scan(&id, &name, &disabled, &hash)
 	found := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return identity.Result{}, fmt.Errorf("local: read identity: %w", err)
@@ -130,21 +130,24 @@ func Create(ctx context.Context, db *store.DB, username, password string, roles 
 		}
 	}()
 	var taken bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE username = ?)`, username).Scan(&taken); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE username = $1)`, username).Scan(&taken); err != nil {
 		return "", fmt.Errorf("local: read users: %w", err)
 	}
 	if taken {
 		return "", takenError(username)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO users (id, username, created_at) VALUES (?, ?, ?)`, id, username, time.Now().Unix()); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO users (id, username, created_at) VALUES ($1, $2, $3)`, id, username, time.Now().Unix()); err != nil {
+		if store.IsUniqueViolation(err) {
+			return "", takenError(username)
+		}
 		return "", fmt.Errorf("local: create user: %w", err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject, secret_hash) VALUES (?, 'local', ?, ?)`, id, id, hash); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject, secret_hash) VALUES ($1, 'local', $2, $3)`, id, id, hash); err != nil {
 		return "", fmt.Errorf("local: create identity: %w", err)
 	}
 	for _, role := range roles {
 		var res sql.Result
-		if res, err = tx.ExecContext(ctx, `INSERT INTO assignments (user_id, role) SELECT ?, name FROM roles WHERE name = ?
+		if res, err = tx.ExecContext(ctx, `INSERT INTO assignments (user_id, role) SELECT $1, name FROM roles WHERE name = $2
 			ON CONFLICT DO NOTHING`, id, role); err != nil {
 			return "", fmt.Errorf("local: assign role: %w", err)
 		}
@@ -154,7 +157,7 @@ func Create(ctx context.Context, db *store.DB, username, password string, roles 
 		}
 		if n == 0 {
 			var known bool
-			if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM roles WHERE name = ?)`, role).Scan(&known); err != nil {
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM roles WHERE name = $1)`, role).Scan(&known); err != nil {
 				return "", fmt.Errorf("local: read roles: %w", err)
 			}
 			if !known {
@@ -188,8 +191,8 @@ func ChangePassword(ctx context.Context, db *store.DB, userID, password, keepSes
 		}
 	}()
 	var id string
-	err = tx.QueryRowContext(ctx, `UPDATE identities SET secret_hash = ?
-		WHERE issuer = 'local' AND user_id = ? RETURNING user_id`, hash, userID).Scan(&id)
+	err = tx.QueryRowContext(ctx, `UPDATE identities SET secret_hash = $1
+		WHERE issuer = 'local' AND user_id = $2 RETURNING user_id`, hash, userID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return identity.ErrNoUser
 	}

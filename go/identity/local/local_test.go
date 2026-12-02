@@ -112,7 +112,7 @@ func TestCreateAndSetPasswordRules(t *testing.T) {
 	if err := local.ChangePassword(ctx, db, "nobody", next, ""); !errors.Is(err, identity.ErrNoUser) {
 		t.Fatalf("reset for unknown user: %v", err)
 	}
-	if _, err := db.Writer().ExecContext(ctx, "INSERT INTO sessions (token_hash, user_id, source, expires_at) VALUES ('h', ?, 'local', 1)", id); err != nil {
+	if _, err := db.Writer().ExecContext(ctx, "INSERT INTO sessions (token_hash, user_id, source, expires_at) VALUES ('h', $1, 'local', 1)", id); err != nil {
 		t.Fatal(err)
 	}
 	if err := local.ChangePassword(ctx, db, id, next, ""); err != nil {

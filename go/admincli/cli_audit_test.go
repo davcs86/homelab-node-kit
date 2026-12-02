@@ -62,7 +62,7 @@ func TestCLIResetPasswordNeedsALocalIdentityOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	const issuer = "https://sso.example.test"
-	if _, err := c.db.Writer().Exec(`INSERT INTO identities (user_id, issuer, subject) VALUES (?, ?, 's1')`, ana, issuer); err != nil {
+	if _, err := c.db.Writer().Exec(`INSERT INTO identities (user_id, issuer, subject) VALUES ($1, $2, 's1')`, ana, issuer); err != nil {
 		t.Fatal(err)
 	}
 	c.must(t, pw+"-2\n", "reset-password", "ana")
@@ -72,7 +72,7 @@ func TestCLIResetPasswordNeedsALocalIdentityOnly(t *testing.T) {
 	if _, err := c.db.Writer().Exec(`INSERT INTO users (id, username, created_at) VALUES ('b1', 'ben', 0)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.db.Writer().Exec(`INSERT INTO identities (user_id, issuer, subject) VALUES ('b1', ?, 's2')`, issuer); err != nil {
+	if _, err := c.db.Writer().Exec(`INSERT INTO identities (user_id, issuer, subject) VALUES ('b1', $1, 's2')`, issuer); err != nil {
 		t.Fatal(err)
 	}
 	var nl *useradmin.NotLocalError

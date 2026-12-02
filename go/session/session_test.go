@@ -54,7 +54,7 @@ func newFixture(t *testing.T) *fixture {
 
 // setDisabled flips the flag alone; revoking on disable belongs to useradmin, which imports this package.
 func (f *fixture) setDisabled(disabled bool) error {
-	_, err := f.db.Writer().Exec(`UPDATE users SET disabled = ? WHERE id = ?`, disabled, f.uid)
+	_, err := f.db.Writer().Exec(`UPDATE users SET disabled = $1 WHERE id = $2`, disabled, f.uid)
 	return err
 }
 

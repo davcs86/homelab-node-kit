@@ -113,7 +113,7 @@ func TestRoleMigrationIsIdempotentAndKeepsAssignments(t *testing.T) {
 	// editor loses write and reader is removed; a new role appears.
 	next := kittest.Roles(t, "roles:\n  editor: [report:read]\n  auditor: [audit:read]\n")
 	kittest.Migrate(t, db, rs, next)
-	if _, err := db.Writer().ExecContext(ctx, next.Migration("sqlite")); err != nil {
+	if _, err := db.Writer().ExecContext(ctx, next.Migration(db.Dialect())); err != nil {
 		t.Fatalf("re-running the role migration: %v", err)
 	}
 
@@ -123,10 +123,10 @@ func TestRoleMigrationIsIdempotentAndKeepsAssignments(t *testing.T) {
 	if got := rows(t, db, "SELECT role || '=' || permission FROM role_permissions ORDER BY 1"); !slices.Equal(got, []string{"auditor=audit:read", "editor=report:read"}) {
 		t.Errorf("role permissions = %v", got)
 	}
-	if got := rows(t, db, "SELECT role FROM assignments WHERE user_id = ?", u); !slices.Equal(got, []string{"editor"}) {
+	if got := rows(t, db, "SELECT role FROM assignments WHERE user_id = $1", u); !slices.Equal(got, []string{"editor"}) {
 		t.Errorf("assignments = %v, want the kept role only", got)
 	}
-	if got := rows(t, db, "SELECT role FROM grants WHERE user_id = ?", u); !slices.Equal(got, []string{"editor"}) {
+	if got := rows(t, db, "SELECT role FROM grants WHERE user_id = $1", u); !slices.Equal(got, []string{"editor"}) {
 		t.Errorf("grants = %v", got)
 	}
 }

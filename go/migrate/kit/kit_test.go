@@ -34,12 +34,14 @@ func TestNoUserInAnyMigration(t *testing.T) {
 }
 
 func TestStreamIsNamedKitAndRefusesUnknownDialect(t *testing.T) {
-	s, err := Stream("sqlite")
-	if err != nil || s.Name != "kit" || s.Dialect != "sqlite" {
-		t.Fatalf("got %+v, %v", s, err)
-	}
-	if _, err := fs.ReadFile(s.FS, "0001_identity.sql"); err != nil {
-		t.Fatalf("stream FS is not the dialect's directory: %v", err)
+	for _, dialect := range []string{"sqlite", "postgres"} {
+		s, err := Stream(dialect)
+		if err != nil || s.Name != "kit" || s.Dialect != dialect {
+			t.Fatalf("got %+v, %v", s, err)
+		}
+		if _, err := fs.ReadFile(s.FS, "0001_identity.sql"); err != nil {
+			t.Fatalf("stream FS is not the %s directory: %v", dialect, err)
+		}
 	}
 	if _, err := Stream("oracle"); err == nil {
 		t.Fatal("unknown dialect accepted")

@@ -400,10 +400,10 @@ func (e *env) ssoUser(t *testing.T, username, sub string) string {
 	t.Helper()
 	id := base64.RawURLEncoding.EncodeToString(randomBytes(12))
 	w := e.db.Writer()
-	if _, err := w.Exec(`INSERT INTO users (id, username, disabled, created_at) VALUES (?, ?, 0, ?)`, id, username, time.Now().Unix()); err != nil {
+	if _, err := w.Exec(`INSERT INTO users (id, username, disabled, created_at) VALUES ($1, $2, FALSE, $3)`, id, username, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Exec(`INSERT INTO identities (user_id, issuer, subject) VALUES (?, ?, ?)`, id, e.issuer.URL(), sub); err != nil {
+	if _, err := w.Exec(`INSERT INTO identities (user_id, issuer, subject) VALUES ($1, $2, $3)`, id, e.issuer.URL(), sub); err != nil {
 		t.Fatal(err)
 	}
 	return id

@@ -61,7 +61,7 @@ func FindUser(ctx context.Context, db *store.DB, res Result) (string, error) {
 	var id string
 	var disabled bool
 	err := db.Reader().QueryRowContext(ctx, `SELECT u.id, u.disabled FROM identities i JOIN users u ON u.id = i.user_id
-		WHERE i.issuer = ? AND i.subject = ?`, res.Issuer, res.Subject).Scan(&id, &disabled)
+		WHERE i.issuer = $1 AND i.subject = $2`, res.Issuer, res.Subject).Scan(&id, &disabled)
 	switch {
 	case err == nil && disabled:
 		return "", ErrDisabled
@@ -73,7 +73,7 @@ func FindUser(ctx context.Context, db *store.DB, res Result) (string, error) {
 		return "", ErrNoUser
 	}
 	var taken bool
-	if err := db.Reader().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE username = ?)`, res.Username).Scan(&taken); err != nil {
+	if err := db.Reader().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE username = $1)`, FoldUsername(res.Username)).Scan(&taken); err != nil {
 		return "", fmt.Errorf("identity: read users: %w", err)
 	}
 	if taken {
@@ -86,7 +86,7 @@ func FindUser(ctx context.Context, db *store.DB, res Result) (string, error) {
 // UserID returns the id of the user named username.
 func UserID(ctx context.Context, db *store.DB, username string) (string, error) {
 	var id string
-	err := db.Reader().QueryRowContext(ctx, `SELECT id FROM users WHERE username = ?`, username).Scan(&id)
+	err := db.Reader().QueryRowContext(ctx, `SELECT id FROM users WHERE username = $1`, FoldUsername(username)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNoUser
 	}
@@ -103,10 +103,10 @@ func RevokeAll(ctx context.Context, tx *sql.Tx, userID string) error {
 
 // RevokeAllExcept is RevokeAll keeping the one session whose token hash is keepSession.
 func RevokeAllExcept(ctx context.Context, tx *sql.Tx, userID, keepSession string) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, userID, keepSession); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2`, userID, keepSession); err != nil {
 		return fmt.Errorf("identity: revoke sessions: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM access_tokens WHERE user_id = ?`, userID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM access_tokens WHERE user_id = $1`, userID); err != nil {
 		return fmt.Errorf("identity: revoke access_tokens: %w", err)
 	}
 	return nil
@@ -128,7 +128,7 @@ const userColumns = `SELECT u.id, u.username, u.disabled, COALESCE((SELECT min(i
 // Lookup returns the user with id, or ErrNoUser.
 func Lookup(ctx context.Context, db *store.DB, id string) (User, error) {
 	var u User
-	err := db.Reader().QueryRowContext(ctx, userColumns+` WHERE u.id = ?`, id).Scan(&u.ID, &u.Username, &u.Disabled, &u.Source)
+	err := db.Reader().QueryRowContext(ctx, userColumns+` WHERE u.id = $1`, id).Scan(&u.ID, &u.Username, &u.Disabled, &u.Source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNoUser
 	}
@@ -213,7 +213,7 @@ func Provision(ctx context.Context, db *store.DB, res Result) (string, error) {
 	err := writeTx(ctx, db, func(tx *sql.Tx) error {
 		var disabled bool
 		err := tx.QueryRowContext(ctx, `SELECT u.id, u.disabled FROM identities i JOIN users u ON u.id = i.user_id
-			WHERE i.issuer = ? AND i.subject = ?`, res.Issuer, res.Subject).Scan(&id, &disabled)
+			WHERE i.issuer = $1 AND i.subject = $2`, res.Issuer, res.Subject).Scan(&id, &disabled)
 		switch {
 		case err == nil && disabled:
 			return ErrDisabled
@@ -225,6 +225,12 @@ func Provision(ctx context.Context, db *store.DB, res Result) (string, error) {
 		id, err = createExternal(ctx, tx, res.Username, res.Issuer, res.Subject)
 		return err
 	})
+	// Losing a race to a concurrent first use: the winner's committed user is the answer.
+	if errors.Is(err, ErrLinkRequired) || errors.Is(err, ErrIdentityTaken) {
+		if found, ferr := FindUser(ctx, db, res); ferr == nil || errors.Is(ferr, ErrDisabled) {
+			return found, ferr
+		}
+	}
 	return id, err
 }
 
@@ -256,7 +262,7 @@ func Link(ctx context.Context, tx *sql.Tx, userID, issuer, subject string) error
 		return ErrLocalIssuer
 	}
 	var ok bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = ?)`, userID).Scan(&ok); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)`, userID).Scan(&ok); err != nil {
 		return fmt.Errorf("identity: read users: %w", err)
 	}
 	if !ok {
@@ -265,7 +271,10 @@ func Link(ctx context.Context, tx *sql.Tx, userID, issuer, subject string) error
 	if err := identityFree(ctx, tx, issuer, subject); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES (?, ?, ?)`, userID, issuer, subject); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES ($1, $2, $3)`, userID, issuer, subject); err != nil {
+		if store.IsUniqueViolation(err) {
+			return ErrIdentityTaken
+		}
 		return fmt.Errorf("identity: link: %w", err)
 	}
 	return nil
@@ -273,7 +282,7 @@ func Link(ctx context.Context, tx *sql.Tx, userID, issuer, subject string) error
 
 func identityFree(ctx context.Context, tx *sql.Tx, issuer, subject string) error {
 	var taken bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM identities WHERE issuer = ? AND subject = ?)`,
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM identities WHERE issuer = $1 AND subject = $2)`,
 		issuer, subject).Scan(&taken); err != nil {
 		return fmt.Errorf("identity: read identities: %w", err)
 	}
@@ -293,12 +302,12 @@ func createExternal(ctx context.Context, tx *sql.Tx, username, issuer, subject s
 			return "", ErrUsernameFormat
 		}
 	}
-	username = asciiLower(username)
+	username = FoldUsername(username)
 	if !UsernamePattern.MatchString(username) {
 		return "", ErrUsernameFormat
 	}
 	var taken bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE username = ?)`, username).Scan(&taken); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE username = $1)`, username).Scan(&taken); err != nil {
 		return "", fmt.Errorf("identity: read users: %w", err)
 	}
 	if taken {
@@ -308,16 +317,23 @@ func createExternal(ctx context.Context, tx *sql.Tx, username, issuer, subject s
 	if err != nil {
 		return "", err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, username, created_at) VALUES (?, ?, ?)`, id, username, time.Now().Unix()); err != nil {
+	// A concurrent transaction can take the username or the identity after the checks: the constraints refuse.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, username, created_at) VALUES ($1, $2, $3)`, id, username, time.Now().Unix()); err != nil {
+		if store.IsUniqueViolation(err) {
+			return "", ErrLinkRequired
+		}
 		return "", fmt.Errorf("identity: create user: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES (?, ?, ?)`, id, issuer, subject); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES ($1, $2, $3)`, id, issuer, subject); err != nil {
+		if store.IsUniqueViolation(err) {
+			return "", ErrIdentityTaken
+		}
 		return "", fmt.Errorf("identity: create identity: %w", err)
 	}
 	return id, nil
 }
 
-// writeTx runs change in one write transaction, which holds the database's write lock.
+// writeTx runs change in one write transaction.
 func writeTx(ctx context.Context, db *store.DB, change func(*sql.Tx) error) (err error) {
 	tx, err := db.Writer().BeginTx(ctx, nil)
 	if err != nil {
@@ -337,8 +353,9 @@ func writeTx(ctx context.Context, db *store.DB, change func(*sql.Tx) error) (err
 	return nil
 }
 
-// asciiLower lowercases A to Z only; the caller has refused every non-ASCII byte.
-func asciiLower(s string) string {
+// FoldUsername is the form a username is stored and looked up in: A to Z lowered, every other byte kept.
+// Usernames are ASCII; this never depends on a database collation.
+func FoldUsername(s string) string {
 	b := []byte(s)
 	for i, c := range b {
 		if 'A' <= c && c <= 'Z' {

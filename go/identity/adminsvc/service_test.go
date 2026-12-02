@@ -489,7 +489,7 @@ func TestOtherIdentitySources(t *testing.T) {
 	e := newEnv(t, sessionsvc.AuthModeLocal)
 	ctx := context.Background()
 	const issuer = "https://sso.example.test"
-	if _, err := e.db.Writer().ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES (?, ?, 's1')`, e.ben, issuer); err != nil {
+	if _, err := e.db.Writer().ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES ($1, $2, 's1')`, e.ben, issuer); err != nil {
 		t.Fatal(err)
 	}
 	as := sessionOf(e.anaTok)
@@ -502,10 +502,10 @@ func TestOtherIdentitySources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.db.Writer().ExecContext(ctx, `INSERT INTO users (id, username, created_at) VALUES (?, 'cara', 0)`, cara); err != nil {
+	if _, err := e.db.Writer().ExecContext(ctx, `INSERT INTO users (id, username, created_at) VALUES ($1, 'cara', 0)`, cara); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.db.Writer().ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES (?, ?, 's2')`, cara, issuer); err != nil {
+	if _, err := e.db.Writer().ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES ($1, $2, 's2')`, cara, issuer); err != nil {
 		t.Fatal(err)
 	}
 	_, err = e.admin.ResetPassword(ctx, req(as, &identityv1.ResetPasswordRequest{UserId: cara, Password: newPassword}))

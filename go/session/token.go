@@ -68,8 +68,9 @@ func (t *Tokens) Create(ctx context.Context, userID, name string, scopes []strin
 	id = hex.EncodeToString(raw[:])
 	now := t.now()
 	w := t.db.Writer()
+	// The user row is held until the insert commits: a concurrent disable then revokes this token too.
 	res, err := w.ExecContext(ctx, `INSERT INTO access_tokens (id, token_hash, user_id, name, scopes, created_at, expires_at)
-		SELECT ?, ?, id, ?, ?, ?, ? FROM users WHERE id = ? AND disabled = 0 ON CONFLICT DO NOTHING`,
+		SELECT $1, $2, id, $3, $4, $5, $6 FROM users WHERE id = $7 AND disabled = FALSE`+t.db.ForShare()+` ON CONFLICT DO NOTHING`,
 		id, hash, name, strings.Join(scopes, " "), now.Unix(), now.Add(ttl).Unix(), userID)
 	if err != nil {
 		return "", "", fmt.Errorf("session: create token: %w", err)
@@ -80,7 +81,7 @@ func (t *Tokens) Create(ctx context.Context, userID, name string, scopes []strin
 		return token, id, nil
 	}
 	var enabled bool
-	if err := w.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND disabled = 0)`, userID).Scan(&enabled); err != nil {
+	if err := w.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND disabled = FALSE)`, userID).Scan(&enabled); err != nil {
 		return "", "", fmt.Errorf("session: create token: %w", err)
 	}
 	if enabled {
@@ -92,7 +93,7 @@ func (t *Tokens) Create(ctx context.Context, userID, name string, scopes []strin
 // List returns the user's tokens, ordered by name.
 func (t *Tokens) List(ctx context.Context, userID string) ([]TokenInfo, error) {
 	rows, err := t.db.Reader().QueryContext(ctx, `SELECT id, name, scopes, created_at, expires_at FROM access_tokens
-		WHERE user_id = ? ORDER BY name`, userID)
+		WHERE user_id = $1 ORDER BY name`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("session: list tokens: %w", err)
 	}
@@ -120,7 +121,7 @@ func (t *Tokens) List(ctx context.Context, userID string) ([]TokenInfo, error) {
 
 // Revoke deletes the user's token with id; any other id, including another user's, is ErrNoToken.
 func (t *Tokens) Revoke(ctx context.Context, userID, id string) error {
-	res, err := t.db.Writer().ExecContext(ctx, `DELETE FROM access_tokens WHERE id = ? AND user_id = ?`, id, userID)
+	res, err := t.db.Writer().ExecContext(ctx, `DELETE FROM access_tokens WHERE id = $1 AND user_id = $2`, id, userID)
 	if err != nil {
 		return fmt.Errorf("session: revoke token: %w", err)
 	}
@@ -142,7 +143,7 @@ func (t *Tokens) Resolve(ctx context.Context, token string) (principal.Principal
 	var expires int64
 	var disabled bool
 	err := t.db.Reader().QueryRowContext(ctx, `SELECT u.id, u.username, u.disabled, a.scopes, a.expires_at
-		FROM access_tokens a JOIN users u ON u.id = a.user_id WHERE a.token_hash = ?`, hashOf(token)).
+		FROM access_tokens a JOIN users u ON u.id = a.user_id WHERE a.token_hash = $1`, hashOf(token)).
 		Scan(&p.UserID, &p.Username, &disabled, &scopes, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return principal.Principal{}, ErrInvalid

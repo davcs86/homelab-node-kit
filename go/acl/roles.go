@@ -123,10 +123,10 @@ func (rs RoleSet) serviceAllows(service, permission string) bool {
 	return slices.Contains(rs.services[service], permission)
 }
 
-// Migration renders SQL that makes the roles and role_permissions tables equal to the role set.
-// Re-running it is harmless; deleting a role also deletes its assignments and grants.
+// Migration renders SQL, the same for sqlite and postgres, that makes the roles and role_permissions tables
+// equal to the role set. Re-running it is harmless; deleting a role also deletes its assignments and grants.
 func (rs RoleSet) Migration(dialect string) string {
-	if dialect != "sqlite" {
+	if dialect != "sqlite" && dialect != "postgres" {
 		panic(errors.New("acl: role migration for dialect " + dialect + " is not implemented"))
 	}
 	names := slices.Sorted(maps.Keys(rs.roles))

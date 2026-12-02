@@ -9,13 +9,14 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/migrate"
 )
 
-//go:embed sqlite/*.sql
+//go:embed sqlite/*.sql postgres/*.sql
 var files embed.FS
 
-// Stream returns the kit's migration stream for dialect; run it before the tenant's stream.
+// Stream returns the kit's migration stream for dialect, sqlite or postgres; run it before the tenant's stream.
+// Both dialects hold the same files by number, and file n leaves the same tables in each.
 func Stream(dialect string) (migrate.Stream, error) {
 	switch dialect {
-	case "sqlite":
+	case "sqlite", "postgres":
 		sub, err := fs.Sub(files, dialect)
 		if err != nil {
 			return migrate.Stream{}, err

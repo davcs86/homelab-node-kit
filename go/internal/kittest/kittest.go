@@ -1,9 +1,10 @@
-// Package kittest opens a migrated database for the kit's own tests.
+// Package kittest opens a migrated database for the kit's own tests, on each driver in turn.
 package kittest
 
 import (
 	"context"
 	"fmt"
+	"os"
 	"testing"
 	"testing/fstest"
 
@@ -11,7 +12,37 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/migrate"
 	"github.com/davcs86/homelab-node-kit/go/migrate/kit"
 	"github.com/davcs86/homelab-node-kit/go/store"
+	"github.com/davcs86/homelab-node-kit/go/store/storetest"
 )
+
+// Drivers is the table of drivers every package calling Main runs its whole suite on, in order.
+var Drivers = []string{"sqlite", "postgres"}
+
+var driver = Drivers[0]
+
+// Driver is the driver of the pass now running.
+func Driver() string { return driver }
+
+// Main runs the package's tests once per driver in Drivers; TestMain calls os.Exit(kittest.Main(m)). A
+// PostgreSQL pass without a server is skipped, saying so, or fails under CI (storetest.PostgresServer).
+func Main(m *testing.M) int {
+	code := 0
+	for _, d := range Drivers {
+		driver = d
+		if _, missing, required := storetest.PostgresServer(); d == "postgres" && missing != "" {
+			fmt.Fprintf(os.Stderr, "kittest: driver %s: %s\n", d, missing)
+			if required {
+				code = 1
+			}
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "kittest: driver %s\n", d)
+		if c := m.Run(); c != 0 {
+			code = c
+		}
+	}
+	return code
+}
 
 // RolesYAML is the roles file the kit's tests use, matching the reference service's permissions.
 const RolesYAML = `roles:
@@ -51,7 +82,7 @@ func Roles(t testing.TB, yaml string) acl.RoleSet {
 	return rs
 }
 
-// Open returns a SQLite database in a temporary directory with the kit stream and RolesYAML applied.
+// Open returns a new database of the pass's driver with the kit stream and RolesYAML applied.
 func Open(t testing.TB) (*store.DB, acl.RoleSet) {
 	t.Helper()
 	return OpenWith(t, RolesYAML)
@@ -60,11 +91,7 @@ func Open(t testing.TB) (*store.DB, acl.RoleSet) {
 // OpenWith is Open with yaml as roles.yaml.
 func OpenWith(t testing.TB, yaml string) (*store.DB, acl.RoleSet) {
 	t.Helper()
-	db, err := store.Open(context.Background(), store.Config{Driver: "sqlite", DataDir: t.TempDir(), Name: "svc"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := storetest.Open(t, driver)
 	rs := Roles(t, yaml)
 	Migrate(t, db, rs)
 	return db, rs

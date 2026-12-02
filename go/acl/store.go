@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/davcs86/homelab-node-kit/go/principal"
@@ -48,7 +49,7 @@ func (a *dbAuthorizer) Allow(ctx context.Context, p principal.Principal, permiss
 		SELECT 1 FROM grants g
 		JOIN role_permissions rp ON rp.role = g.role
 		JOIN users u ON u.id = g.user_id
-		WHERE g.user_id = ? AND u.disabled = 0 AND g.resource_type = ? AND g.resource_id = ? AND rp.permission = ?)`,
+		WHERE g.user_id = $1 AND u.disabled = FALSE AND g.resource_type = $2 AND g.resource_id = $3 AND rp.permission = $4)`,
 		p.UserID, resourceType, resourceID, permission).Scan(&ok)
 	if err != nil {
 		return false, fmt.Errorf("acl: read grants: %w", err)
@@ -70,7 +71,7 @@ func (a *dbAuthorizer) Visible(ctx context.Context, p principal.Principal, permi
 	rows, err := a.db.Reader().QueryContext(ctx, `SELECT DISTINCT g.resource_id FROM grants g
 		JOIN role_permissions rp ON rp.role = g.role
 		JOIN users u ON u.id = g.user_id
-		WHERE g.user_id = ? AND u.disabled = 0 AND g.resource_type = ? AND rp.permission = ?
+		WHERE g.user_id = $1 AND u.disabled = FALSE AND g.resource_type = $2 AND rp.permission = $3
 		ORDER BY g.resource_id`, p.UserID, resourceType, permission)
 	if err != nil {
 		return false, nil, fmt.Errorf("acl: read grants: %w", err)
@@ -89,18 +90,20 @@ func (a *dbAuthorizer) inScope(p principal.Principal, permission string) bool {
 
 // global reports whether p is an enabled user and one of p.Roles has permission.
 func (a *dbAuthorizer) global(ctx context.Context, p principal.Principal, permission string) (bool, error) {
-	roleClause := "0"
+	roleClause := "FALSE"
 	args := []any{p.UserID, permission}
 	if len(p.Roles) > 0 {
-		roleClause = "rp.role IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(p.Roles)), ", ") + ")"
-		for _, r := range p.Roles {
+		params := make([]string, len(p.Roles))
+		for i, r := range p.Roles {
 			args = append(args, r)
+			params[i] = "$" + strconv.Itoa(len(args))
 		}
+		roleClause = "rp.role IN (" + strings.Join(params, ", ") + ")"
 	}
 	var ok bool
 	err := a.db.Reader().QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM users u, role_permissions rp
-		WHERE u.id = ? AND u.disabled = 0 AND rp.permission = ? AND `+roleClause+`)`, args...).Scan(&ok)
+		WHERE u.id = $1 AND u.disabled = FALSE AND rp.permission = $2 AND `+roleClause+`)`, args...).Scan(&ok)
 	if err != nil {
 		return false, fmt.Errorf("acl: read role permissions: %w", err)
 	}
@@ -111,7 +114,7 @@ func (a *dbAuthorizer) global(ctx context.Context, p principal.Principal, permis
 // directory identity, whose roles come from directory groups only and never combine with assignments.
 func UserRoles(ctx context.Context, db *store.DB, userID string) ([]string, error) {
 	rows, err := db.Reader().QueryContext(ctx, `SELECT a.role FROM assignments a
-		WHERE a.user_id = ? AND NOT EXISTS (
+		WHERE a.user_id = $1 AND NOT EXISTS (
 			SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.issuer <> 'local')
 		ORDER BY a.role`, userID)
 	if err != nil {
@@ -131,14 +134,14 @@ func Assign(ctx context.Context, db *store.DB, userID, role string) error {
 	}
 	var directory bool
 	if err := db.Reader().QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM identities WHERE user_id = ? AND issuer <> 'local')`, userID).Scan(&directory); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM identities WHERE user_id = $1 AND issuer <> 'local')`, userID).Scan(&directory); err != nil {
 		return fmt.Errorf("acl: read identities: %w", err)
 	}
 	if directory {
 		return ErrDirectoryUser
 	}
 	if _, err := db.Writer().ExecContext(ctx,
-		`INSERT INTO assignments (user_id, role) VALUES (?, ?) ON CONFLICT DO NOTHING`, userID, role); err != nil {
+		`INSERT INTO assignments (user_id, role) VALUES ($1, $2) ON CONFLICT DO NOTHING`, userID, role); err != nil {
 		return fmt.Errorf("acl: assign: %w", err)
 	}
 	return nil
@@ -147,7 +150,7 @@ func Assign(ctx context.Context, db *store.DB, userID, role string) error {
 // CheckRole returns ErrUnknownRole unless role is in the roles table.
 func CheckRole(ctx context.Context, db *store.DB, role string) error {
 	var ok bool
-	if err := db.Reader().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM roles WHERE name = ?)`, role).Scan(&ok); err != nil {
+	if err := db.Reader().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM roles WHERE name = $1)`, role).Scan(&ok); err != nil {
 		return fmt.Errorf("acl: read roles: %w", err)
 	}
 	if !ok {

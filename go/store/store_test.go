@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/davcs86/homelab-node-kit/go/store"
+	"github.com/davcs86/homelab-node-kit/go/store/storetest"
 )
 
 func open(t *testing.T, cfg store.Config) *store.DB {
@@ -91,9 +93,18 @@ func TestCheckFailsWithoutThePath(t *testing.T) {
 }
 
 func TestConcurrentWritersDoNotCorrupt(t *testing.T) {
-	db := open(t, store.Config{Driver: "sqlite", DataDir: t.TempDir(), Name: "svc"})
+	for _, driver := range []string{"sqlite", "postgres"} {
+		t.Run(driver, func(t *testing.T) { concurrentWriters(t, storetest.Open(t, driver)) })
+	}
+}
+
+func concurrentWriters(t *testing.T, db *store.DB) {
 	ctx := context.Background()
-	if _, err := db.Writer().ExecContext(ctx, "CREATE TABLE t (g INTEGER NOT NULL, i INTEGER NOT NULL, PRIMARY KEY (g, i)) STRICT"); err != nil {
+	table := map[string]string{
+		"sqlite":   "CREATE TABLE t (g INTEGER NOT NULL, i INTEGER NOT NULL, PRIMARY KEY (g, i)) STRICT",
+		"postgres": "CREATE TABLE t (g INTEGER NOT NULL, i INTEGER NOT NULL, PRIMARY KEY (g, i))",
+	}[db.Dialect()]
+	if _, err := db.Writer().ExecContext(ctx, table); err != nil {
 		t.Fatal(err)
 	}
 	const writers, each = 8, 50
@@ -107,7 +118,7 @@ func TestConcurrentWritersDoNotCorrupt(t *testing.T) {
 					errs <- err
 					return
 				}
-				if _, err := tx.ExecContext(ctx, "INSERT INTO t (g, i) VALUES (?, ?)", g, i); err != nil {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO t (g, i) VALUES ($1, $2)", g, i); err != nil {
 					_ = tx.Rollback()
 					errs <- err
 					return
@@ -134,14 +145,83 @@ func TestConcurrentWritersDoNotCorrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	var integrity string
 	if err := db.Reader().QueryRowContext(ctx, "SELECT count(*) FROM t").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Writer().QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil {
+	if n != writers*each {
+		t.Fatalf("rows %d, want %d", n, writers*each)
+	}
+	if db.Dialect() != "sqlite" {
+		return
+	}
+	var integrity string
+	if err := db.Writer().QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil || integrity != "ok" {
+		t.Fatalf("integrity %q, %v", integrity, err)
+	}
+}
+
+func TestPostgresPoolIsSmallAndCapped(t *testing.T) {
+	cfg := storetest.Config(t, "postgres")
+	for maxConns, want := range map[int]int{0: store.DefaultMaxConns, 2: 2} {
+		cfg.MaxConns = maxConns
+		db := open(t, cfg)
+		if n := db.Writer().Stats().MaxOpenConnections; n != want {
+			t.Errorf("MaxConns %d: pool max %d, want %d", maxConns, n, want)
+		}
+		if db.Reader() != db.Writer() || db.Dialect() != "postgres" {
+			t.Errorf("reader and writer are not one postgres pool")
+		}
+	}
+}
+
+// TestPostgresLeavesNoPreparedStatement: statements are unnamed, so none outlives its transaction
+// (PgBouncer's transaction mode hands the next one to another client).
+func TestPostgresLeavesNoPreparedStatement(t *testing.T) {
+	db := storetest.Open(t, "postgres")
+	ctx := context.Background()
+	conn, err := db.Writer().Conn(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if n != writers*each || integrity != "ok" {
-		t.Fatalf("rows %d, want %d; integrity %q", n, writers*each, integrity)
+	defer conn.Close()
+	for _, arg := range []string{"a", "b", "c"} {
+		var s string
+		if err := conn.QueryRowContext(ctx, `SELECT $1::text || $2::text`, "x", arg).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM pg_prepared_statements`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d prepared statements stay on the connection, err %v", n, err)
+	}
+}
+
+func TestPostgresErrorsNeverHoldTheConnectionString(t *testing.T) {
+	server := storetest.Config(t, "postgres").DSN
+	u, err := url.Parse(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongDB := *u
+	wrongDB.Path = "/nodekit_no_such_database_7f3a"
+	unreachable := "postgres://someone:hunter2-secret@127.0.0.1:1/nodekit_db_9c1e?sslmode=disable&connect_timeout=2"
+	for name, dsn := range map[string]string{
+		"unparsable":  "postgres://someone:hunter2-secret@[::1/nodekit_db_9c1e",
+		"unreachable": unreachable,
+		"refused":     wrongDB.String(),
+	} {
+		_, err := store.Open(context.Background(), store.Config{Driver: "postgres", DSN: dsn})
+		if err == nil {
+			t.Fatalf("%s: opened", name)
+		}
+		for _, part := range []string{"hunter2-secret", "someone", "nodekit_db_9c1e", "nodekit_no_such_database_7f3a", "127.0.0.1", u.Host} {
+			if strings.Contains(err.Error(), part) {
+				t.Errorf("%s: error %q holds %q", name, err, part)
+			}
+		}
+	}
+	_, err = store.Open(context.Background(), store.Config{Driver: "postgres", DSN: wrongDB.String()})
+	if !strings.Contains(err.Error(), "SQLSTATE 3D000") {
+		t.Errorf("a refusal %q does not name its SQLSTATE", err)
 	}
 }

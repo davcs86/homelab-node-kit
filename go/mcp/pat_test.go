@@ -57,7 +57,7 @@ func TestRevokedPATDenied(t *testing.T) {
 	}
 	// A disabled user's tokens stop too.
 	other, _ := e.pat(t, id, "reports.read")
-	if _, err := e.db.Writer().Exec(`UPDATE users SET disabled = 1 WHERE id = ?`, id); err != nil {
+	if _, err := e.db.Writer().Exec(`UPDATE users SET disabled = TRUE WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
 	if r := e.listReports(t, other); r.status != http.StatusUnauthorized {

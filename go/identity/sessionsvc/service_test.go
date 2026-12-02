@@ -510,7 +510,8 @@ func TestNoSecretInLogs(t *testing.T) {
 	wantCode(t, err, connect.CodeInternal)
 
 	logged := e.logs.String()
-	if strings.Count(logged, `"msg":"rpc"`) < 6 || !strings.Contains(logged, "no such table") {
+	noTable := map[string]string{"sqlite": "no such table", "postgres": `relation \"sessions\" does not exist`}[e.db.Dialect()]
+	if strings.Count(logged, `"msg":"rpc"`) < 6 || !strings.Contains(logged, noTable) {
 		t.Fatalf("the log misses calls or the store error:\n%s", logged)
 	}
 	for _, secret := range []string{anaPassword, benPassword, newPassword, token, session.TokenHash(token), internalToken} {

@@ -130,7 +130,7 @@ func TestProvisionRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Writer().Exec(`UPDATE users SET disabled = 1 WHERE id = ?`, id); err != nil {
+	if _, err := db.Writer().Exec(`UPDATE users SET disabled = TRUE WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := identity.Provision(ctx, db, res); !errors.Is(err, identity.ErrDisabled) {
@@ -204,5 +204,67 @@ func TestLocalUsernamesRefuseNonASCII(t *testing.T) {
 	}
 	if n := count(t, db, "users"); n != 0 {
 		t.Fatalf("%d users", n)
+	}
+}
+
+// TestUsernamesAreUniqueIgnoringASCIICase holds on any server collation: the PostgreSQL test server's is tr-TR.
+func TestUsernamesAreUniqueIgnoringASCIICase(t *testing.T) {
+	db, _ := kittest.Open(t)
+	ctx := context.Background()
+	id, err := local.Create(ctx, db, "ivan", strings.Repeat("p", 16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO users (id, username, created_at) VALUES ('x', 'IVAN', 0)`); err == nil {
+		t.Fatal("the database accepted IVAN beside ivan")
+	}
+	for _, name := range []string{"IVAN", "Ivan", "ivan"} {
+		if got, err := identity.UserID(ctx, db, name); err != nil || got != id {
+			t.Errorf("UserID(%q) = %q, %v; want ivan's id", name, got, err)
+		}
+	}
+	// Only A to Z fold: dotless and dotted capital I, and the Kelvin sign, name nobody here.
+	for _, name := range []string{"ıvan", "İvan", "Kivan"} {
+		if _, err := identity.UserID(ctx, db, name); !errors.Is(err, identity.ErrNoUser) {
+			t.Errorf("UserID(%q): %v, want ErrNoUser", name, err)
+		}
+	}
+	if _, err := identity.FindUser(ctx, db, identity.Result{Issuer: extIssuer, Subject: "s", Username: "IVAN"}); !errors.Is(err, identity.ErrLinkRequired) {
+		t.Errorf("a directory IVAN beside local ivan: %v, want ErrLinkRequired", err)
+	}
+}
+
+func TestConcurrentCreatesOfOneUsernameMakeOneUser(t *testing.T) {
+	db, _ := kittest.Open(t)
+	const n = 8
+	locals, external := make([]error, n), make([]error, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { <-start; _, locals[i] = local.Create(context.Background(), db, "ana", strings.Repeat("p", 16)) })
+		wg.Go(func() {
+			<-start
+			_, external[i] = identity.CreateExternal(context.Background(), db, "ANA", extIssuer, "sub-"+strings.Repeat("x", i+1))
+		})
+	}
+	close(start)
+	wg.Wait()
+	created := 0
+	for i := range n {
+		switch {
+		case locals[i] == nil:
+			created++
+		case !errors.Is(locals[i], local.ErrUsernameTaken):
+			t.Errorf("local create %d: %v, want ErrUsernameTaken", i, locals[i])
+		}
+		switch {
+		case external[i] == nil:
+			created++
+		case !errors.Is(external[i], identity.ErrLinkRequired):
+			t.Errorf("external create %d: %v, want ErrLinkRequired", i, external[i])
+		}
+	}
+	if created != 1 || count(t, db, "users") != 1 {
+		t.Fatalf("%d creates succeeded, %d users; want 1", created, count(t, db, "users"))
 	}
 }

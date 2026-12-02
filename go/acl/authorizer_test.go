@@ -164,7 +164,7 @@ func TestDisabledUserIsDeniedWithLiveSession(t *testing.T) {
 	ok(t, s.update(tok, "r1"))
 
 	// The flag alone denies, even while the session row is still there.
-	if _, err := s.db.Writer().ExecContext(ctx, "UPDATE users SET disabled = 1 WHERE id = ?", id); err != nil {
+	if _, err := s.db.Writer().ExecContext(ctx, "UPDATE users SET disabled = TRUE WHERE id = $1", id); err != nil {
 		t.Fatal(err)
 	}
 	wantCode(t, s.update(tok, "r1"), connect.CodeUnauthenticated)
@@ -173,7 +173,7 @@ func TestDisabledUserIsDeniedWithLiveSession(t *testing.T) {
 	}
 
 	// Disable through the kit also revokes the sessions; enabling does not bring them back.
-	if _, err := s.db.Writer().ExecContext(ctx, "UPDATE users SET disabled = 0 WHERE id = ?", id); err != nil {
+	if _, err := s.db.Writer().ExecContext(ctx, "UPDATE users SET disabled = FALSE WHERE id = $1", id); err != nil {
 		t.Fatal(err)
 	}
 	ok(t, s.update(tok, "r1"))
@@ -235,7 +235,7 @@ func TestRolesNeverCombineAcrossSources(t *testing.T) {
 
 	// A directory identity makes the assignment rows irrelevant: roles come from directory groups only.
 	if _, err := s.db.Writer().ExecContext(ctx,
-		"INSERT INTO identities (user_id, issuer, subject) VALUES (?, 'https://sso.example.test', 'sub-1')", id); err != nil {
+		"INSERT INTO identities (user_id, issuer, subject) VALUES ($1, 'https://sso.example.test', 'sub-1')", id); err != nil {
 		t.Fatal(err)
 	}
 	roles, err := acl.UserRoles(ctx, s.db, id)

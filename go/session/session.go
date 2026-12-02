@@ -89,11 +89,12 @@ func (m *Manager) Create(ctx context.Context, userID, source string) (string, ti
 	now := m.now()
 	expires := time.Unix(now.Add(m.ttl).Unix(), 0)
 	w := m.db.Writer()
-	if _, err := w.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now.Unix()); err != nil {
+	if _, err := w.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= $1`, now.Unix()); err != nil {
 		return "", time.Time{}, fmt.Errorf("session: purge expired: %w", err)
 	}
+	// The user row is held until the insert commits: a concurrent disable then revokes this session too.
 	res, err := w.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, source, expires_at)
-		SELECT ?, id, ?, ? FROM users WHERE id = ? AND disabled = 0`, hash, source, expires.Unix(), userID)
+		SELECT $1, id, $2, $3 FROM users WHERE id = $4 AND disabled = FALSE`+m.db.ForShare(), hash, source, expires.Unix(), userID)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("session: create: %w", err)
 	}
@@ -112,7 +113,7 @@ func (m *Manager) Resolve(ctx context.Context, token string) (principal.Principa
 	var expires int64
 	var disabled bool
 	err := m.db.Reader().QueryRowContext(ctx, `SELECT u.id, u.username, u.disabled, s.expires_at
-		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`, hashOf(token)).Scan(&p.UserID, &p.Username, &disabled, &expires)
+		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1`, hashOf(token)).Scan(&p.UserID, &p.Username, &disabled, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return principal.Principal{}, ErrInvalid
 	}
@@ -131,7 +132,7 @@ func (m *Manager) Resolve(ctx context.Context, token string) (principal.Principa
 
 // Revoke ends the session token belongs to; an unknown token is not an error.
 func (m *Manager) Revoke(ctx context.Context, token string) error {
-	if _, err := m.db.Writer().ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashOf(token)); err != nil {
+	if _, err := m.db.Writer().ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = $1`, hashOf(token)); err != nil {
 		return fmt.Errorf("session: revoke: %w", err)
 	}
 	return nil

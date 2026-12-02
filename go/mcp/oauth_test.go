@@ -133,7 +133,7 @@ func TestUnlinkedSubjectRefused(t *testing.T) {
 	if r := e.listReports(t, e.issuer.token("subject-unknown", nil)); r.status != http.StatusForbidden {
 		t.Fatalf("status %d, want 403", r.status)
 	}
-	if _, err := e.db.Writer().Exec(`UPDATE users SET disabled = 1`); err != nil {
+	if _, err := e.db.Writer().Exec(`UPDATE users SET disabled = TRUE`); err != nil {
 		t.Fatal(err)
 	}
 	if r := e.listReports(t, e.issuer.token(subject, nil)); r.status != http.StatusForbidden {
@@ -353,7 +353,7 @@ func TestProvisionOnFirstUse(t *testing.T) {
 	reportIDs(t, e.listReports(t, e.issuer.token("sub-new", named("newbie"))))
 	var id, username string
 	if err := e.db.Reader().QueryRow(`SELECT u.id, u.username FROM users u JOIN identities i ON i.user_id = u.id
-		WHERE i.issuer = ? AND i.subject = 'sub-new'`, e.issuer.URL()).Scan(&id, &username); err != nil || username != "newbie" {
+		WHERE i.issuer = $1 AND i.subject = 'sub-new'`, e.issuer.URL()).Scan(&id, &username); err != nil || username != "newbie" {
 		t.Fatalf("provisioned user %q, %v", username, err)
 	}
 	reportIDs(t, e.listReports(t, e.issuer.token("sub-new", named("newbie"))))
@@ -417,14 +417,14 @@ func TestDisabledUserRefusedInBothModes(t *testing.T) {
 	for _, accounts := range []identity.ExternalAccounts{identity.ProvisionAccounts, identity.ExistingAccounts} {
 		e := newEnv(t, envOptions{oauth: true, accounts: accounts})
 		id := e.ssoUser(t, "off", subject)
-		if _, err := e.db.Writer().Exec(`UPDATE users SET disabled = 1 WHERE id = ?`, id); err != nil {
+		if _, err := e.db.Writer().Exec(`UPDATE users SET disabled = TRUE WHERE id = $1`, id); err != nil {
 			t.Fatal(err)
 		}
 		if r := e.listReports(t, e.issuer.token(subject, named("off"))); r.status != http.StatusForbidden {
 			t.Errorf("%s: status %d, want 403", accounts, r.status)
 		}
 		var disabled bool
-		if err := e.db.Reader().QueryRow(`SELECT disabled FROM users WHERE id = ?`, id).Scan(&disabled); err != nil || !disabled || userCount(t, e) != 1 {
+		if err := e.db.Reader().QueryRow(`SELECT disabled FROM users WHERE id = $1`, id).Scan(&disabled); err != nil || !disabled || userCount(t, e) != 1 {
 			t.Errorf("%s: disabled %t, users %d, err %v", accounts, disabled, userCount(t, e), err)
 		}
 	}

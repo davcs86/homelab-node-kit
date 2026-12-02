@@ -48,7 +48,7 @@ func TestDisableRevokesSessionsAndAccessTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Writer().ExecContext(ctx, "INSERT INTO sessions (token_hash, user_id, source, expires_at) VALUES ('h', ?, 'local', 9e9)", id); err != nil {
+	if _, err := db.Writer().ExecContext(ctx, "INSERT INTO sessions (token_hash, user_id, source, expires_at) VALUES ('h', $1, 'local', 9e9)", id); err != nil {
 		t.Fatal(err)
 	}
 	if err := useradmin.New(db, acl.RoleSet{}, nil).SetDisabled(ctx, useradmin.HostOperator, id, true); err != nil {
@@ -143,10 +143,10 @@ func directoryUser(t *testing.T, db *store.DB, username, issuer string) string {
 		t.Fatal(err)
 	}
 	w := db.Writer()
-	if _, err := w.Exec(`INSERT INTO users (id, username, created_at) VALUES (?, ?, 0)`, id, username); err != nil {
+	if _, err := w.Exec(`INSERT INTO users (id, username, created_at) VALUES ($1, $2, 0)`, id, username); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Exec(`INSERT INTO identities (user_id, issuer, subject) VALUES (?, ?, ?)`, id, issuer, id); err != nil {
+	if _, err := w.Exec(`INSERT INTO identities (user_id, issuer, subject) VALUES ($1, $2, $3)`, id, issuer, id); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -159,7 +159,7 @@ func TestPasswordResetNeedsALocalIdentity(t *testing.T) {
 	admin := useradmin.New(db, acl.RoleSet{}, nil)
 	const issuer = "https://sso.example.test"
 	ana := create(t, db, "ana")
-	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES (?, ?, 's1')`, ana, issuer); err != nil {
+	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO identities (user_id, issuer, subject) VALUES ($1, $2, 's1')`, ana, issuer); err != nil {
 		t.Fatal(err)
 	}
 	next := strings.Repeat("n", 16)

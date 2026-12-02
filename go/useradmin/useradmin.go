@@ -192,7 +192,7 @@ func (a *Admin) Provision(ctx context.Context, res identity.Result) (id string, 
 func (a *Admin) SetDisabled(ctx context.Context, actor Actor, userID string, disabled bool) (err error) {
 	defer func() { a.Audit(ctx, actor, "SetUserDisabled", userID, err) }()
 	return a.guarded(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE users SET disabled = ? WHERE id = ?`, disabled, userID)
+		res, err := tx.ExecContext(ctx, `UPDATE users SET disabled = $1 WHERE id = $2`, disabled, userID)
 		if err != nil {
 			return fmt.Errorf("useradmin: update user: %w", err)
 		}
@@ -216,7 +216,7 @@ func (a *Admin) RevokeRole(ctx context.Context, actor Actor, userID, role string
 		if err := exists(ctx, tx, userID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM assignments WHERE user_id = ? AND role = ?`, userID, role); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM assignments WHERE user_id = $1 AND role = $2`, userID, role); err != nil {
 			return fmt.Errorf("useradmin: revoke role: %w", err)
 		}
 		return nil
@@ -289,8 +289,11 @@ func (a *Admin) RevokeToken(ctx context.Context, actor Actor, userID, id string)
 	return session.NewTokens(a.db).Revoke(ctx, userID, id)
 }
 
-// guarded runs change in one write transaction, which holds the write lock, and rolls it back with
-// ErrLastManager when it took the number of enabled managers from some to none.
+// guardLock serialises every guarded change, so each counts managers after the last one committed.
+const guardLock = "nodekit.useradmin.managers"
+
+// guarded runs change in one write transaction holding guardLock, and rolls it back with ErrLastManager when
+// it took the number of enabled managers from some to none.
 func (a *Admin) guarded(ctx context.Context, change func(*sql.Tx) error) (err error) {
 	tx, err := a.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
@@ -301,6 +304,9 @@ func (a *Admin) guarded(ctx context.Context, change func(*sql.Tx) error) (err er
 			_ = tx.Rollback()
 		}
 	}()
+	if err = a.db.LockTx(ctx, tx, guardLock); err != nil {
+		return err
+	}
 	before, err := managers(ctx, tx)
 	if err != nil {
 		return err
@@ -328,7 +334,7 @@ func managers(ctx context.Context, tx *sql.Tx) (int, error) {
 	err := tx.QueryRowContext(ctx, `SELECT count(DISTINCT a.user_id) FROM assignments a
 		JOIN role_permissions rp ON rp.role = a.role
 		JOIN users u ON u.id = a.user_id
-		WHERE rp.permission = ? AND u.disabled = 0 AND NOT EXISTS (
+		WHERE rp.permission = $1 AND u.disabled = FALSE AND NOT EXISTS (
 			SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.issuer <> 'local')`,
 		identityv1.PermNodekitUsersManage).Scan(&n)
 	if err != nil {
@@ -339,7 +345,7 @@ func managers(ctx context.Context, tx *sql.Tx) (int, error) {
 
 func exists(ctx context.Context, tx *sql.Tx, userID string) error {
 	var ok bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = ?)`, userID).Scan(&ok); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)`, userID).Scan(&ok); err != nil {
 		return fmt.Errorf("useradmin: read users: %w", err)
 	}
 	if !ok {

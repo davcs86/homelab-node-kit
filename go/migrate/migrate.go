@@ -25,12 +25,22 @@ type Stream struct {
 
 var fileName = regexp.MustCompile(`^([0-9]{4})_.+\.sql$`)
 
-const versionTable = `CREATE TABLE IF NOT EXISTS nodekit_schema_version (
+// versionTables holds, per dialect, the table that keeps each stream's version.
+var versionTables = map[string]string{
+	"sqlite": `CREATE TABLE IF NOT EXISTS nodekit_schema_version (
 	stream  TEXT PRIMARY KEY,
 	version INTEGER NOT NULL
-) STRICT`
+) STRICT`,
+	"postgres": `CREATE TABLE IF NOT EXISTS nodekit_schema_version (
+	stream  TEXT COLLATE "C" PRIMARY KEY,
+	version INTEGER NOT NULL
+)`,
+}
 
-const versionQuery = `SELECT coalesce(max(version), 0) FROM nodekit_schema_version WHERE stream = ?`
+const versionQuery = `SELECT coalesce(max(version), 0) FROM nodekit_schema_version WHERE stream = $1`
+
+// lockName serialises migrators for the rest of a transaction (store.DB.LockTx).
+const lockName = "nodekit.migrate"
 
 // Run checks every stream, then applies each file above its stream's stored version, one transaction
 // per file. A gap, a duplicate, a dialect mismatch or a stored version newer than the files is refused.
@@ -55,9 +65,16 @@ func Run(ctx context.Context, db *store.DB, streams ...Stream) error {
 		plans[i] = files
 	}
 
+	versionTable, ok := versionTables[db.Dialect()]
+	if !ok {
+		return fmt.Errorf("migrate: no version table for dialect %q", db.Dialect())
+	}
 	w := db.Writer()
+	// A concurrent migrator can create the table first and fail this one; the retry then finds it.
 	if _, err := w.ExecContext(ctx, versionTable); err != nil {
-		return fmt.Errorf("migrate: create version table: %w", err)
+		if _, err := w.ExecContext(ctx, versionTable); err != nil {
+			return fmt.Errorf("migrate: create version table: %w", err)
+		}
 	}
 	from := make([]int, len(streams))
 	for i, s := range streams {
@@ -126,7 +143,7 @@ func stored(ctx context.Context, db *store.DB, stream string) (int, error) {
 	return v, nil
 }
 
-// apply re-reads the version inside the transaction: another process may have applied n already.
+// apply re-reads the version inside the transaction, under the lock: another process may have applied n already.
 func apply(ctx context.Context, db *store.DB, s Stream, n int, name string) (err error) {
 	body, err := fs.ReadFile(s.FS, name)
 	if err != nil {
@@ -141,6 +158,9 @@ func apply(ctx context.Context, db *store.DB, s Stream, n int, name string) (err
 			_ = tx.Rollback()
 		}
 	}()
+	if err = db.LockTx(ctx, tx, lockName); err != nil {
+		return err
+	}
 	var v int
 	if err = tx.QueryRowContext(ctx, versionQuery, s.Name).Scan(&v); err != nil {
 		return err
@@ -154,7 +174,7 @@ func apply(ctx context.Context, db *store.DB, s Stream, n int, name string) (err
 	if _, err = tx.ExecContext(ctx, string(body)); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO nodekit_schema_version (stream, version) VALUES (?, ?)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO nodekit_schema_version (stream, version) VALUES ($1, $2)
 		ON CONFLICT (stream) DO UPDATE SET version = excluded.version`, s.Name, n); err != nil {
 		return err
 	}

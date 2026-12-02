@@ -276,7 +276,7 @@ func (v *OAuthVerifier) account(ctx context.Context, c claims, token string) (st
 	var id, username string
 	var disabled bool
 	err := v.cfg.DB.Reader().QueryRowContext(ctx, `SELECT u.id, u.username, u.disabled FROM identities i
-		JOIN users u ON u.id = i.user_id WHERE i.issuer = ? AND i.subject = ?`, v.cfg.Issuer, c.sub).Scan(&id, &username, &disabled)
+		JOIN users u ON u.id = i.user_id WHERE i.issuer = $1 AND i.subject = $2`, v.cfg.Issuer, c.sub).Scan(&id, &username, &disabled)
 	switch {
 	case err == nil && disabled:
 		return "", "", ErrNoAccount

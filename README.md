@@ -15,7 +15,7 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `go/useradmin/` | The user-administration operations the admin CLI and `AdminService` share; a disable or role revocation that would leave no enabled user holding `nodekit_users:manage` is refused |
 | `go/admincli/` | The `admin` verbs: `create`, `list`, `disable`, `enable`, `reset-password`, `assign`, `revoke`, `grant`, `ungrant`, `token create`, `create-external` and `link` (a user whose roles come from an external issuer's groups); passwords on stdin only |
 | `go/mcp/` | MCP: the RPCs marked `mcp_tool` served over Streamable HTTP (official Go SDK), each call dispatched in process as a Connect call through a chain whose rules hold the tool methods only; the listener's guard (401, 403, 503) with personal access tokens (`PATVerifier`) or OAuth access tokens (`OAuthVerifier`: RS256 `at+jwt`, exact issuer and audience, a required scope, JWKS from the issuer's discovery document, roles from `groups` or userinfo, protected-resource metadata) |
-| `go/store/`, `go/migrate/` | The database as one writer and a read-only pool (SQLite under `store/sqlite/`), and the runner that applies numbered SQL files from independent streams, each with its own version row; `migrate/kit/` is the kit's own stream, run before the tenant's |
+| `go/store/`, `go/migrate/` | The database: SQLite as one writer and a read-only pool (`store/sqlite/`), or PostgreSQL as one small pool that works through PgBouncer's transaction mode (`store/postgres/`); `store/storetest/` gives a test a new database of either. The runner applies numbered SQL files from independent streams, each with its own version row; `migrate/kit/` is the kit's own stream, in both dialects, run before the tenant's |
 | `go/app/`, `go/config/`, `go/health/` | Entry point (`serve`, `admin`, `migrate`; a server with a `TLSConfig` is served over TLS), environment loading, `/healthz` |
 | `go/internal/refsvc/` | Reference service the kit's own tests run against, served in memory; its generated code is committed under `gen/` |
 | `codegen/Dockerfile` | The codegen image: buf and every plugin, pinned once (`protoc-gen-es` by `codegen/package-lock.json`) |
@@ -37,6 +37,10 @@ gofmt -l .
 go vet ./...
 go test -race ./...
 ```
+
+The kit's suites run once per driver (`internal/kittest`). The PostgreSQL pass needs a server whose role may create
+databases, named by `NODEKIT_TEST_POSTGRES` (a connection string); unset, it is skipped and says so, and under CI
+(`CI` set) it fails instead.
 
 The scaffold tests generate and test real tenant repositories: they need `buf`, `protoc-gen-go`,
 `protoc-gen-connect-go` and `protoc-gen-es` on `PATH` at the versions in `codegen/Dockerfile` (`protoc-gen-es`:
