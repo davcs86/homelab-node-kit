@@ -1,5 +1,5 @@
-// Package sessionsvc implements nodekit.identity.v1.SessionService: signing in with a local password,
-// signing out, the caller's own account and password. Every tenant's API serves it behind the chain.
+// Package sessionsvc implements nodekit.identity.v1.SessionService: signing in with a password (local or the
+// directory's) or through the provider, signing out, the caller's own account and password. Every tenant's API serves it behind the chain.
 package sessionsvc
 
 import (
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	identityv1 "github.com/davcs86/homelab-node-kit/go/gen/nodekit/identity/v1"
 	"github.com/davcs86/homelab-node-kit/go/gen/nodekit/identity/v1/identityv1connect"
 	"github.com/davcs86/homelab-node-kit/go/identity"
+	"github.com/davcs86/homelab-node-kit/go/identity/ldap"
 	"github.com/davcs86/homelab-node-kit/go/identity/local"
 	"github.com/davcs86/homelab-node-kit/go/principal"
 	"github.com/davcs86/homelab-node-kit/go/rpc"
@@ -25,7 +27,7 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/useradmin"
 )
 
-// AUTH_MODE values. Local and both allow password sign-in; oidc refuses it.
+// AUTH_MODE values. Local and both allow password sign-in (local passwords, the directory's, or both); oidc refuses it.
 const (
 	AuthModeLocal = "local"
 	AuthModeBoth  = "both"
@@ -41,6 +43,7 @@ type Service struct {
 	localSignIn bool
 	oidcSignIn  bool
 	oidc        *OIDC
+	ldap        *LDAP
 	admin       *useradmin.Admin
 	log         *slog.Logger
 	limit       *limiter
@@ -76,15 +79,41 @@ func WithOIDC(cfg OIDC) Option {
 	}
 }
 
+// LDAP configures password sign-in against the directory (identity/ldap), after the local source when there is one.
+type LDAP struct {
+	Source identity.Source
+	// GroupPrefix starts each group that grants a role: <GroupPrefix><role>.
+	GroupPrefix string
+	// Accounts decides what becomes of a person no user holds; empty means provision.
+	Accounts identity.ExternalAccounts
+}
+
+// WithLDAP adds the directory to password sign-in in the auth modes local and both.
+func WithLDAP(cfg LDAP) Option {
+	return func(s *Service) error {
+		accounts, err := identity.ParseExternalAccounts(string(cfg.Accounts))
+		switch {
+		case err != nil:
+			return fmt.Errorf("sessionsvc: LDAP.Accounts %w", err)
+		case cfg.Source == nil || cfg.GroupPrefix == "":
+			return errors.New("sessionsvc: LDAP needs the source and the group prefix")
+		}
+		cfg.Accounts = accounts
+		s.ldap = &cfg
+		return nil
+	}
+}
+
 var _ identityv1connect.SessionServiceHandler = (*Service)(nil)
 
-// New returns the service. authMode is AUTH_MODE; log receives the causes of internal errors only.
+// New returns the service. source is the local password source, nil when the tenant has none; authMode is AUTH_MODE;
+// log receives the causes of internal errors and an audit line for each refused sign-in.
 func New(db *store.DB, source *local.Source, sessions *session.Manager, roles acl.RoleSet, authMode string, log *slog.Logger, opts ...Option) (*Service, error) {
-	if db == nil || source == nil || sessions == nil || log == nil {
-		return nil, errors.New("sessionsvc: the service needs a database, the local source, the session manager and a logger")
+	if db == nil || sessions == nil || log == nil {
+		return nil, errors.New("sessionsvc: the service needs a database, the session manager and a logger")
 	}
 	var adminOpts []useradmin.Option
-	if authMode == AuthModeOIDC {
+	if authMode == AuthModeOIDC || source == nil {
 		adminOpts = append(adminOpts, useradmin.WithoutLocalSignIn())
 	}
 	s := &Service{db: db, source: source, sessions: sessions, roles: roles, admin: useradmin.New(db, roles, log, adminOpts...), log: log,
@@ -116,51 +145,117 @@ func errTooMany() error {
 	return connect.NewError(connect.CodeResourceExhausted, errors.New("too many failed attempts; try again in a minute"))
 }
 
+// errUnavailable answers a sign-in the directory could not decide; it says nothing about the directory.
+func errUnavailable() error {
+	return connect.NewError(connect.CodeUnavailable, errors.New("sign-in is unavailable; try again later"))
+}
+
+// maxAuditedUsername bounds, in bytes, the attempted username an audit line holds.
+const maxAuditedUsername = 64
+
+// auditSignIn writes the one audit line of a sign-in refused before any user was found, naming the username tried.
+func (s *Service) auditSignIn(ctx context.Context, username, outcome string) {
+	if len(username) > maxAuditedUsername {
+		username = strings.ToValidUTF8(username[:maxAuditedUsername], "")
+	}
+	s.log.InfoContext(ctx, "audit", slog.String("actor_kind", "person"), slog.String("username", strconv.QuoteToASCII(username)),
+		slog.String("action", "SignIn"), slog.String("outcome", outcome))
+}
+
 // usernameKey folds case: usernames match without regard to it.
 func usernameKey(username string) string { return "username:" + strings.ToLower(username) }
 
+// SignIn tries the local password first, then, when it does not match, the directory's.
 func (s *Service) SignIn(ctx context.Context, req *connect.Request[identityv1.SignInRequest]) (*connect.Response[identityv1.SignInResponse], error) {
 	// Refusals that do not depend on the user come before Authenticate, which costs the same for every user.
-	if !s.localSignIn {
+	if !s.localSignIn || (s.source == nil && s.ldap == nil) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("password sign-in is not enabled"))
 	}
 	m := req.Msg
 	keys := []string{"address:" + m.GetClientAddress(), usernameKey(m.GetUsername())}
 	at := s.now()
 	if !s.limit.acquire(at, keys...) {
+		s.auditSignIn(ctx, m.GetUsername(), "too_many")
 		return nil, errTooMany()
 	}
-	res, err := s.source.Authenticate(ctx, m.GetUsername(), m.GetPassword())
-	switch {
-	case errors.Is(err, identity.ErrInvalidCredentials):
-		return nil, errSignIn()
-	case errors.Is(err, identity.ErrLoginClosed):
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("sign-in is closed until the first user is created"))
-	case err != nil:
-		return nil, s.internal(ctx, "authenticate", err)
+	err := identity.ErrInvalidCredentials
+	if s.source != nil {
+		var res identity.Result
+		if res, err = s.source.Authenticate(ctx, m.GetUsername(), m.GetPassword()); err == nil {
+			return s.signInLocal(ctx, res, at, keys)
+		}
 	}
+	switch {
+	// With no local user at all, only local sign-in is closed: the directory still decides.
+	case errors.Is(err, identity.ErrLoginClosed) && s.ldap == nil:
+		s.auditSignIn(ctx, m.GetUsername(), "closed")
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("sign-in is closed until the first user is created"))
+	case !errors.Is(err, identity.ErrInvalidCredentials) && !errors.Is(err, identity.ErrLoginClosed):
+		return nil, s.internal(ctx, "authenticate", err)
+	case s.ldap == nil:
+		s.auditSignIn(ctx, m.GetUsername(), "invalid_credentials")
+		return nil, errSignIn()
+	}
+	return s.signInDirectory(ctx, m, at, keys)
+}
+
+func (s *Service) signInLocal(ctx context.Context, res identity.Result, at time.Time, keys []string) (*connect.Response[identityv1.SignInResponse], error) {
 	userID, err := identity.FindUser(ctx, s.db, res)
 	switch {
 	case errors.Is(err, identity.ErrDisabled), errors.Is(err, identity.ErrNoUser):
+		s.auditSignIn(ctx, res.Username, "invalid_credentials")
 		return nil, errSignIn()
 	case err != nil:
 		return nil, s.internal(ctx, "find user", err)
 	}
-	// Roles are read first: a session created before a later failure would be stored with its token lost.
-	roles, err := acl.UserRoles(ctx, s.db, userID)
+	user, token, expires, err := s.newSession(ctx, userID, res.Issuer)
 	if err != nil {
-		return nil, s.internal(ctx, "read roles", err)
-	}
-	token, expires, err := s.sessions.Create(ctx, userID, res.Issuer)
-	if err != nil {
-		return nil, s.internal(ctx, "create session", err)
+		return nil, err
 	}
 	s.limit.release(at, keys...)
-	return connect.NewResponse(&identityv1.SignInResponse{
-		SessionToken: token,
-		ExpiresAt:    timestamppb.New(expires),
-		User:         &identityv1.User{Id: userID, Username: res.Username, Roles: roles, Permissions: s.roles.Permissions(roles, nil)},
-	}), nil
+	return connect.NewResponse(&identityv1.SignInResponse{SessionToken: token, ExpiresAt: timestamppb.New(expires), User: user}), nil
+}
+
+// signInDirectory proves the password at the directory, then admits the person as a sign-in through the provider
+// would be: the groups' roles are recorded, and a person with none is refused.
+func (s *Service) signInDirectory(ctx context.Context, m *identityv1.SignInRequest, at time.Time, keys []string) (*connect.Response[identityv1.SignInResponse], error) {
+	res, err := s.ldap.Source.Authenticate(ctx, m.GetUsername(), m.GetPassword())
+	switch {
+	case errors.Is(err, identity.ErrInvalidCredentials):
+		s.auditSignIn(ctx, m.GetUsername(), "invalid_credentials")
+		return nil, errSignIn()
+	case errors.Is(err, identity.ErrUnavailable):
+		// An outage is nobody's failed attempt.
+		s.limit.release(at, keys...)
+		reason := "unknown"
+		if u := (*ldap.UnavailableError)(nil); errors.As(err, &u) {
+			reason = u.Reason
+		}
+		s.log.WarnContext(ctx, "sessionsvc: directory unavailable", slog.String("reason", reason), slog.String("error", err.Error()))
+		s.auditSignIn(ctx, m.GetUsername(), "unavailable")
+		return nil, errUnavailable()
+	case err != nil:
+		return nil, s.internal(ctx, "authenticate at the directory", err)
+	}
+	adm, err := s.admin.Admit(ctx, res, s.ldap.GroupPrefix, s.ldap.Accounts, true)
+	switch {
+	case errors.Is(err, identity.ErrLinkRequired):
+		return nil, connect.NewError(connect.CodeAlreadyExists,
+			errors.New("a user with this username exists; an administrator must link the directory account to it"))
+	case errors.Is(err, identity.ErrNoRole):
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("no role in this tenant: none of your groups grants one"))
+	case errors.Is(err, identity.ErrDisabled), errors.Is(err, identity.ErrNotLinked),
+		errors.Is(err, identity.ErrNoUsername), errors.Is(err, identity.ErrUsernameFormat):
+		return nil, errNoAccess()
+	case err != nil:
+		return nil, s.internal(ctx, "admit", err)
+	}
+	user, token, expires, err := s.newSession(ctx, adm.ID, res.Issuer)
+	if err != nil {
+		return nil, err
+	}
+	s.limit.release(at, keys...)
+	return connect.NewResponse(&identityv1.SignInResponse{SessionToken: token, ExpiresAt: timestamppb.New(expires), User: user}), nil
 }
 
 // errNoAccess is the one answer to a person who may not sign in here: no role group, not linked, disabled, or a
@@ -236,25 +331,30 @@ func (s *Service) link(ctx context.Context, token string, res identity.Result) (
 	return out, nil
 }
 
-// startSession creates a session for userID, its roles read first so no stored session's token is lost.
+// startSession creates a session for userID and answers CreateOIDCSession.
 func (s *Service) startSession(ctx context.Context, userID, issuer string) (*connect.Response[identityv1.CreateOIDCSessionResponse], error) {
+	user, token, expires, err := s.newSession(ctx, userID, issuer)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&identityv1.CreateOIDCSessionResponse{SessionToken: token, ExpiresAt: timestamppb.New(expires), User: user}), nil
+}
+
+// newSession creates a session for userID, its user and roles read first so no stored session's token is lost.
+func (s *Service) newSession(ctx context.Context, userID, issuer string) (*identityv1.User, string, time.Time, error) {
 	u, err := identity.Lookup(ctx, s.db, userID)
 	if err != nil {
-		return nil, s.internal(ctx, "read user", err)
+		return nil, "", time.Time{}, s.internal(ctx, "read user", err)
 	}
 	roles, err := acl.UserRoles(ctx, s.db, userID)
 	if err != nil {
-		return nil, s.internal(ctx, "read roles", err)
+		return nil, "", time.Time{}, s.internal(ctx, "read roles", err)
 	}
 	token, expires, err := s.sessions.Create(ctx, userID, issuer)
 	if err != nil {
-		return nil, s.internal(ctx, "create session", err)
+		return nil, "", time.Time{}, s.internal(ctx, "create session", err)
 	}
-	return connect.NewResponse(&identityv1.CreateOIDCSessionResponse{
-		SessionToken: token,
-		ExpiresAt:    timestamppb.New(expires),
-		User:         &identityv1.User{Id: userID, Username: u.Username, Roles: roles, Permissions: s.roles.Permissions(roles, nil)},
-	}), nil
+	return &identityv1.User{Id: userID, Username: u.Username, Roles: roles, Permissions: s.roles.Permissions(roles, nil)}, token, expires, nil
 }
 
 func (s *Service) SignOut(ctx context.Context, req *connect.Request[identityv1.SignOutRequest]) (*connect.Response[identityv1.SignOutResponse], error) {
@@ -281,8 +381,11 @@ func (s *Service) ChangePassword(ctx context.Context, req *connect.Request[ident
 	if p.Kind != principal.User || token == "" {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("changing a password needs a signed-in session"))
 	}
-	if !s.localSignIn {
+	switch {
+	case !s.localSignIn:
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("password sign-in is not enabled"))
+	case s.source == nil:
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("passwords are kept by the directory, not here"))
 	}
 	key := usernameKey(p.Username)
 	at := s.now()

@@ -107,7 +107,7 @@ func req[T any](who caller, msg *T) *connect.Request[T] {
 }
 
 // newEnv serves the admin, token and session services behind the kit's chain, as a generated API does.
-func newEnv(t *testing.T, authMode string) *env {
+func newEnv(t *testing.T, authMode string, opts ...Option) *env {
 	t.Helper()
 	ctx := context.Background()
 	db, roles := kittest.OpenWith(t, kittest.AdminRolesYAML)
@@ -121,7 +121,7 @@ func newEnv(t *testing.T, authMode string) *env {
 	}
 	e := &env{db: db, roles: roles, logs: &syncBuffer{}}
 	log := slog.New(slog.NewJSONHandler(e.logs, nil))
-	if e.svc, err = New(db, roles, authMode, log); err != nil {
+	if e.svc, err = New(db, roles, authMode, log, opts...); err != nil {
 		t.Fatal(err)
 	}
 	signIn, err := sessionsvc.New(db, local.NewSource(db), sessions, roles, sessionsvc.AuthModeLocal, log)
@@ -715,4 +715,29 @@ func TestAnEmptyScopeIsNotGrantable(t *testing.T) {
 	}
 	_, err = e.tokens.CreateToken(ctx, req(sessionOf(e.anaTok), &identityv1.CreateTokenRequest{Name: "e", Scopes: []string{"empty"}, Ttl: ttl(time.Hour)}))
 	wantCode(t, err, connect.CodePermissionDenied)
+}
+
+// TestWithoutLocalSource: a tenant whose people all come from the directory has no local passwords to create or
+// reset, and its lock-out guard counts only directory users.
+func TestWithoutLocalSource(t *testing.T) {
+	e := newEnv(t, sessionsvc.AuthModeLocal, WithoutLocalSource())
+	ctx := context.Background()
+	as := sessionOf(e.anaTok)
+	_, err := e.admin.CreateUser(ctx, req(as, &identityv1.CreateUserRequest{Username: "cara", Password: newPassword}))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	if !strings.Contains(err.Error(), "directory") {
+		t.Fatalf("the refusal %q does not name the directory", err)
+	}
+	_, err = e.admin.ResetPassword(ctx, req(as, &identityv1.ResetPasswordRequest{UserId: e.ben, Password: newPassword}))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	dora, err := useradmin.New(e.db, e.roles, nil).Admit(ctx, identity.Result{Issuer: "ldap", Subject: "uuid-dora", Username: "dora",
+		Groups: []string{"ref-admin"}}, "ref-", identity.ProvisionAccounts, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.admin.SetUserDisabled(ctx, req(as, &identityv1.SetUserDisabledRequest{UserId: dora.ID, Disabled: true}))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	if !strings.Contains(err.Error(), "manage users") {
+		t.Fatalf("err %v, want the lock-out refusal: ana's assigned role counts for nothing here", err)
+	}
 }

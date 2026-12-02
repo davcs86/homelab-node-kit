@@ -35,8 +35,10 @@ const usage = `usage: admin <verb>
   grant <username> <resource-type> <resource-id> <role>
   ungrant <username> <resource-type> <resource-id> <role>
   token create <username> --name <name> --scope <scope> [--scope <scope> ...] --ttl <duration>
-  create-external <username> --issuer <url> --subject <subject>   roles from the issuer's groups
-  link <username> --issuer <url> --subject <subject>              roles from then on from the issuer's groups
+  create-external <username> --issuer <issuer> --subject <subject>   roles from the issuer's groups
+  link <username> --issuer <issuer> --subject <subject>              roles from then on from the issuer's groups
+      the issuer is the provider's URL as the service is configured with it, or ldap for the directory, whose
+      subject is the person's entryUUID
       link keeps the user's local password, sessions and access tokens, but drops their assigned roles:
       a local sign-in, a session or an access token of a linked user then holds no role at all`
 
@@ -55,7 +57,7 @@ type Env struct {
 
 // errNoLocalSignIn refuses a local password where nobody signs in with one.
 var errNoLocalSignIn = errors.New("admin: password sign-in is off here (no local identity source, or AUTH_MODE is " +
-	"oidc): people sign in through the provider; use create-external or link")
+	"oidc): people sign in through the directory or the provider; use create-external or link")
 
 // localSignIn reports whether anyone can sign in with a password.
 func (e Env) localSignIn() bool {
@@ -252,8 +254,8 @@ func create(ctx context.Context, env Env, args []string) error {
 func external(ctx context.Context, env Env, verb string, args []string) error {
 	var issuer, subject string
 	pos, err := parse(env, args, 1, func(fs *flag.FlagSet) {
-		fs.StringVar(&issuer, "issuer", "", "the issuer URL, as the service is configured with it")
-		fs.StringVar(&subject, "subject", "", "the person's subject at the issuer")
+		fs.StringVar(&issuer, "issuer", "", "the provider's URL as the service is configured with it, or ldap")
+		fs.StringVar(&subject, "subject", "", "the person's subject at the issuer; for ldap, their entryUUID")
 	})
 	if err != nil {
 		return err

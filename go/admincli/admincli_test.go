@@ -284,6 +284,8 @@ func TestWithoutLocalSignInTheCLICreatesNoPassword(t *testing.T) {
 	}{
 		"sso only":             {[]string{"sso"}, "oidc"},
 		"both, AUTH_MODE oidc": {[]string{"local", "sso"}, "oidc"},
+		"ldap only":            {[]string{"ldap"}, "local"},
+		"ldap and sso":         {[]string{"ldap", "sso"}, "both"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, rs := kittest.OpenWith(t, kittest.AdminRolesYAML)

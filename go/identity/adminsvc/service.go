@@ -32,8 +32,17 @@ type Service struct {
 	roles    acl.RoleSet
 	tokens   *session.Tokens
 	authMode string
-	log      *slog.Logger
+	// noLocal is a tenant with no local identity source: nobody has a password here.
+	noLocal bool
+	log     *slog.Logger
 }
+
+// Option configures New.
+type Option func(*Service)
+
+// WithoutLocalSource is for a tenant whose identity sources hold no local one: no password is created or reset, and
+// the lock-out guard counts only directory users.
+func WithoutLocalSource() Option { return func(s *Service) { s.noLocal = true } }
 
 var (
 	_ identityv1connect.AdminServiceHandler       = (*Service)(nil)
@@ -42,7 +51,7 @@ var (
 
 // New returns the service. authMode is AUTH_MODE; log receives one audit line per mutation and the causes
 // of internal errors.
-func New(db *store.DB, roles acl.RoleSet, authMode string, log *slog.Logger) (*Service, error) {
+func New(db *store.DB, roles acl.RoleSet, authMode string, log *slog.Logger, opts ...Option) (*Service, error) {
 	if db == nil || log == nil {
 		return nil, errors.New("adminsvc: the service needs a database and a logger")
 	}
@@ -52,11 +61,21 @@ func New(db *store.DB, roles acl.RoleSet, authMode string, log *slog.Logger) (*S
 		return nil, fmt.Errorf("adminsvc: AUTH_MODE must be one of %s, %s or %s",
 			sessionsvc.AuthModeLocal, sessionsvc.AuthModeBoth, sessionsvc.AuthModeOIDC)
 	}
-	var opts []useradmin.Option
-	if authMode == sessionsvc.AuthModeOIDC {
-		opts = append(opts, useradmin.WithoutLocalSignIn())
+	s := &Service{roles: roles, tokens: session.NewTokens(db), authMode: authMode, log: log}
+	for _, o := range opts {
+		o(s)
 	}
-	return &Service{ops: useradmin.New(db, roles, log, opts...), roles: roles, tokens: session.NewTokens(db), authMode: authMode, log: log}, nil
+	var adminOpts []useradmin.Option
+	if !s.localPasswords() {
+		adminOpts = append(adminOpts, useradmin.WithoutLocalSignIn())
+	}
+	s.ops = useradmin.New(db, roles, log, adminOpts...)
+	return s, nil
+}
+
+// localPasswords reports whether anyone signs in with a local password here.
+func (s *Service) localPasswords() bool {
+	return !s.noLocal && s.authMode != sessionsvc.AuthModeOIDC
 }
 
 func (s *Service) ListUsers(ctx context.Context, req *connect.Request[identityv1.ListUsersRequest]) (*connect.Response[identityv1.ListUsersResponse], error) {
@@ -242,7 +261,7 @@ func (s *Service) mutator(ctx context.Context, action, target string) (useradmin
 
 // localUsers refuses, and audits, a local-password change while password sign-in is off.
 func (s *Service) localUsers(ctx context.Context, actor useradmin.Actor, action, target string) error {
-	if s.authMode != sessionsvc.AuthModeOIDC {
+	if s.localPasswords() {
 		return nil
 	}
 	s.ops.Audit(ctx, actor, action, target, useradmin.ErrLocalUsersOff)
@@ -275,8 +294,10 @@ func (s *Service) fail(ctx context.Context, op string, err error) error {
 			e.AddDetail(d)
 		}
 		return e
-	case errors.Is(err, useradmin.ErrLocalUsersOff):
+	case errors.Is(err, useradmin.ErrLocalUsersOff) && s.authMode == sessionsvc.AuthModeOIDC:
 		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("users sign in through %s; local passwords are not used", s.authMode))
+	case errors.Is(err, useradmin.ErrLocalUsersOff):
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New("users sign in through the directory or the provider; local passwords are not used"))
 	case errors.As(err, &notLocal):
 		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("the user's identity comes from %s, not local", notLocal.Source))
 	case errors.As(err, &undeclared):
