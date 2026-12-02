@@ -152,13 +152,20 @@ func NewOAuthVerifier(cfg OAuthConfig) (*OAuthVerifier, error) {
 	}, nil
 }
 
+// checkIssuer allows plain http only on a loopback host, as the UI's relying party does: a test's stub provider.
 func checkIssuer(raw string) error {
 	u, err := url.Parse(raw)
-	if raw == "" || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" ||
-		u.Fragment != "" || strings.HasSuffix(raw, "/") || strings.Contains(raw, "?") || strings.Contains(raw, "#") {
+	if raw == "" || err != nil || !(u.Scheme == "https" || u.Scheme == "http" && loopback(u.Hostname())) || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(raw, "/") || strings.Contains(raw, "?") ||
+		strings.Contains(raw, "#") {
 		return errors.New("config: MCP_OAUTH_ISSUER must be an https URL with no trailing slash, query or fragment")
 	}
 	return nil
+}
+
+func loopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 func checkResource(raw string) error {

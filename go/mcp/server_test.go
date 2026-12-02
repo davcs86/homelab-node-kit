@@ -295,6 +295,9 @@ func TestNewGuardFollowsTheIdentitySources(t *testing.T) {
 		{[]string{"sso"}, sso, []string{"oauth"}},
 		{[]string{"local", "sso"}, sso, []string{"oauth"}},
 		{[]string{"sso"}, Settings{OAuthIssuer: sso.OAuthIssuer, OAuthResource: sso.OAuthResource, AcceptAccessTokens: true}, []string{"oauth", "pat"}},
+		// Plain http only on a loopback host, as the UI's relying party allows: a test's stub provider.
+		{[]string{"sso"}, Settings{OAuthIssuer: "http://127.0.0.1:13001", OAuthResource: sso.OAuthResource}, []string{"oauth"}},
+		{[]string{"sso"}, Settings{OAuthIssuer: "http://localhost:13001", OAuthResource: sso.OAuthResource}, []string{"oauth"}},
 	} {
 		g, err := NewGuard(c.sources, c.s, "", db, roles, tenant, nil)
 		if err != nil {
@@ -312,6 +315,7 @@ func TestNewGuardFollowsTheIdentitySources(t *testing.T) {
 	}{
 		{[]string{"sso"}, Settings{OAuthResource: sso.OAuthResource}, "MCP_OAUTH_ISSUER"},
 		{[]string{"sso"}, Settings{OAuthIssuer: "http://" + secretish, OAuthResource: sso.OAuthResource}, "MCP_OAUTH_ISSUER"},
+		{[]string{"sso"}, Settings{OAuthIssuer: "http://127.0.0.1.nip.io", OAuthResource: sso.OAuthResource}, "MCP_OAUTH_ISSUER"},
 		{[]string{"sso"}, Settings{OAuthIssuer: sso.OAuthIssuer + "/", OAuthResource: sso.OAuthResource}, "MCP_OAUTH_ISSUER"},
 		{[]string{"sso"}, Settings{OAuthIssuer: sso.OAuthIssuer}, "MCP_OAUTH_RESOURCE"},
 		{[]string{"sso"}, Settings{OAuthIssuer: sso.OAuthIssuer, OAuthResource: "https://" + secretish + "/other"}, "MCP_OAUTH_RESOURCE"},
