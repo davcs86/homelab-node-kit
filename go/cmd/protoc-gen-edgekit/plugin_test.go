@@ -33,30 +33,45 @@ func TestMethodWithoutAccessFails(t *testing.T) {
 }
 
 func TestInvalidAccessFails(t *testing.T) {
+	public := &authv1.Access{Rule: &authv1.Access_Public{Public: true}}
+	service := &authv1.Access{Rule: &authv1.Access_Service{Service: true}}
+	const bad = "test.v1.TestService.Bad"
 	cases := map[string]struct {
 		access *authv1.Access
 		input  string
+		tool   bool
+		names  string // what the error must name
 		want   string
 	}{
-		"empty rule":       {&authv1.Access{}, "Empty", "exactly one of"},
-		"public false":     {&authv1.Access{Rule: &authv1.Access_Public{Public: false}}, "Empty", "public must be true"},
-		"service false":    {&authv1.Access{Rule: &authv1.Access_Service{Service: false}}, "Empty", "service must be true"},
-		"bad permission":   {perm("Report.Read"), "Empty", `"<resource>:<action>"`},
-		"empty permission": {perm(""), "Empty", `"<resource>:<action>"`},
-		"resource on public": {
-			&authv1.Access{Rule: &authv1.Access_Public{Public: true}}, "ResourceRequest", "needs a permission",
+		"empty rule":            {&authv1.Access{}, "Empty", false, bad, "exactly one of"},
+		"public false":          {&authv1.Access{Rule: &authv1.Access_Public{Public: false}}, "Empty", false, bad, "public must be true"},
+		"service false":         {&authv1.Access{Rule: &authv1.Access_Service{Service: false}}, "Empty", false, bad, "service must be true"},
+		"bad permission":        {perm("Report.Read"), "Empty", false, bad, `"<resource>:<action>"`},
+		"empty permission":      {perm(""), "Empty", false, bad, `"<resource>:<action>"`},
+		"resource on public":    {public, "ResourceRequest", false, bad, "needs a permission"},
+		"two resource fields":   {perm("report:read"), "TwoResourcesRequest", false, bad, "more than one resource field"},
+		"resource without type": {perm("report:read"), "UntypedResourceRequest", false, bad, "resource type"},
+		"resource in nested message": {
+			perm("report:read"), "NestedResourceRequest", false, "test.v1.Holder.report_id", "not a top-level field",
 		},
-		"two resource fields":   {perm("report:read"), "TwoResourcesRequest", "more than one resource field"},
-		"resource without type": {perm("report:read"), "UntypedResourceRequest", "resource type"},
+		"resource on repeated field": {perm("report:read"), "RepeatedResourceRequest", false, bad, "singular string or integer"},
+		"resource on message field":  {perm("report:read"), "MessageResourceRequest", false, bad, "singular string or integer"},
+		"resource on bytes field":    {perm("report:read"), "BytesResourceRequest", false, bad, "singular string or integer"},
+		"mcp tool on public":         {public, "Empty", true, bad, "MCP tool needs a permission"},
+		"mcp tool on service":        {service, "Empty", true, bad, "MCP tool needs a permission"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := run(t, testFile(method("Bad", tc.input, tc.access)))
+			m := method("Bad", tc.input, tc.access)
+			if tc.tool {
+				m.Options = withTool(m.Options, "A tool.")
+			}
+			_, err := run(t, testFile(m))
 			if err == nil {
 				t.Fatal("generation succeeded")
 			}
-			if !strings.Contains(err.Error(), "test.v1.TestService.Bad") || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error %q does not name the method or say %q", err, tc.want)
+			if !strings.Contains(err.Error(), tc.names) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not name %s or say %q", err, tc.names, tc.want)
 			}
 		})
 	}
@@ -224,7 +239,7 @@ func testFile(methods ...*descriptorpb.MethodDescriptorProto) *descriptorpb.File
 	}
 	required := &descriptorpb.FieldOptions{}
 	proto.SetExtension(required, validate.E_Field, &validate.FieldRules{Required: proto.Bool(true)})
-	return &descriptorpb.FileDescriptorProto{
+	f := &descriptorpb.FileDescriptorProto{
 		Name:       proto.String(testFileName),
 		Package:    proto.String("test.v1"),
 		Syntax:     proto.String("proto3"),
@@ -250,6 +265,21 @@ func testFile(methods ...*descriptorpb.MethodDescriptorProto) *descriptorpb.File
 			{Name: proto.String("UntypedResourceRequest"), Field: []*descriptorpb.FieldDescriptorProto{
 				withOpts(field("a_id", 1, str, ""), resourceOpt("")),
 			}},
+			{Name: proto.String("Holder"), Field: []*descriptorpb.FieldDescriptorProto{
+				withOpts(field("report_id", 1, str, ""), resourceOpt("report")),
+			}},
+			{Name: proto.String("NestedResourceRequest"), Field: []*descriptorpb.FieldDescriptorProto{
+				field("holder", 1, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(), ".test.v1.Holder"),
+			}},
+			{Name: proto.String("RepeatedResourceRequest"), Field: []*descriptorpb.FieldDescriptorProto{
+				withOpts(repeated(field("report_ids", 1, str, "")), resourceOpt("report")),
+			}},
+			{Name: proto.String("MessageResourceRequest"), Field: []*descriptorpb.FieldDescriptorProto{
+				withOpts(field("inner", 1, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(), ".test.v1.Inner"), resourceOpt("report")),
+			}},
+			{Name: proto.String("BytesResourceRequest"), Field: []*descriptorpb.FieldDescriptorProto{
+				withOpts(field("report_id", 1, descriptorpb.FieldDescriptorProto_TYPE_BYTES.Enum(), ""), resourceOpt("report")),
+			}},
 			{
 				Name: proto.String("SampleRequest"),
 				Field: []*descriptorpb.FieldDescriptorProto{
@@ -274,6 +304,39 @@ func testFile(methods ...*descriptorpb.MethodDescriptorProto) *descriptorpb.File
 		},
 		Service: []*descriptorpb.ServiceDescriptorProto{{Name: proto.String("TestService"), Method: methods}},
 	}
+	keepReachable(f)
+	return f
+}
+
+// keepReachable drops the fixture messages no method reaches, as the plugin rejects resource options on them.
+func keepReachable(f *descriptorpb.FileDescriptorProto) {
+	byName := map[string]*descriptorpb.DescriptorProto{}
+	for _, m := range f.MessageType {
+		byName[".test.v1."+m.GetName()] = m
+	}
+	keep := map[string]bool{}
+	var visit func(name string)
+	visit = func(name string) {
+		m, ok := byName[name]
+		if !ok || keep[name] {
+			return
+		}
+		keep[name] = true
+		for _, fld := range m.Field {
+			visit(fld.GetTypeName())
+		}
+	}
+	for _, m := range f.Service[0].Method {
+		visit(m.GetInputType())
+		visit(m.GetOutputType())
+	}
+	var msgs []*descriptorpb.DescriptorProto
+	for _, m := range f.MessageType {
+		if keep[".test.v1."+m.GetName()] {
+			msgs = append(msgs, m)
+		}
+	}
+	f.MessageType = msgs
 }
 
 func method(name, input string, access *authv1.Access) *descriptorpb.MethodDescriptorProto {

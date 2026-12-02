@@ -7,10 +7,55 @@ import (
 
 	"google.golang.org/protobuf/compiler/protogen"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	authv1 "github.com/davcs86/homelab-node-kit/go/gen/edgekit/auth/v1"
 	"github.com/davcs86/homelab-node-kit/go/rpc"
 )
+
+var resourceKinds = map[protoreflect.Kind]bool{
+	protoreflect.StringKind: true,
+	protoreflect.Int32Kind:  true, protoreflect.Sint32Kind: true, protoreflect.Sfixed32Kind: true,
+	protoreflect.Int64Kind: true, protoreflect.Sint64Kind: true, protoreflect.Sfixed64Kind: true,
+	protoreflect.Uint32Kind: true, protoreflect.Fixed32Kind: true,
+	protoreflect.Uint64Kind: true, protoreflect.Fixed64Kind: true,
+}
+
+// checkResourcePlacement fails on a resource option the generator would not read:
+// one on a field that is not a top-level field of some method's input.
+func checkResourcePlacement(files []*protogen.File) error {
+	inputs := map[protoreflect.FullName]bool{}
+	for _, f := range files {
+		for _, svc := range f.Services {
+			for _, m := range svc.Methods {
+				inputs[m.Input.Desc.FullName()] = true
+			}
+		}
+	}
+	var walk func(msgs []*protogen.Message) error
+	walk = func(msgs []*protogen.Message) error {
+		for _, msg := range msgs {
+			for _, fld := range msg.Fields {
+				if proto.HasExtension(fld.Desc.Options(), authv1.E_Resource) && !inputs[msg.Desc.FullName()] {
+					return fmt.Errorf("%s: resource option on a field that is not a top-level field of a method input", fld.Desc.FullName())
+				}
+			}
+			if err := walk(msg.Messages); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, f := range files {
+		if !f.Generate {
+			continue
+		}
+		if err := walk(f.Messages); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 var permissionPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$`)
 
@@ -55,6 +100,8 @@ func methodAccess(m *protogen.Method) (rpc.MethodAccess, error) {
 			return a, fmt.Errorf("%s: field %s needs a resource type", name, f.Desc.Name())
 		case a.Permission == "":
 			return a, fmt.Errorf("%s: field %s marks a resource, which needs a permission rule", name, f.Desc.Name())
+		case f.Desc.IsList() || f.Desc.IsMap() || !resourceKinds[f.Desc.Kind()]:
+			return a, fmt.Errorf("%s: resource field %s must be a singular string or integer field", name, f.Desc.Name())
 		}
 		a.ResourceType, a.ResourceField = res.GetType(), string(f.Desc.Name())
 	}
@@ -63,6 +110,9 @@ func methodAccess(m *protogen.Method) (rpc.MethodAccess, error) {
 	if tool != nil {
 		if m.Desc.IsStreamingClient() || m.Desc.IsStreamingServer() {
 			return a, fmt.Errorf("%s: an MCP tool must be a unary method", name)
+		}
+		if a.Permission == "" {
+			return a, fmt.Errorf("%s: an MCP tool needs a permission rule, not public or service", name)
 		}
 		if strings.TrimSpace(tool.GetDescription()) == "" {
 			return a, fmt.Errorf("%s: an MCP tool needs a description", name)

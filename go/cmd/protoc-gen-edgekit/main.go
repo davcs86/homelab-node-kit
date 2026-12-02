@@ -48,6 +48,9 @@ type goPackage struct {
 
 func generate(gen *protogen.Plugin) error {
 	gen.SupportedFeatures = uint64(pluginpb.CodeGeneratorResponse_FEATURE_PROTO3_OPTIONAL)
+	if err := checkResourcePlacement(gen.Files); err != nil {
+		return err
+	}
 	var pkgs []*goPackage
 	for _, f := range gen.Files {
 		if !f.Generate || len(f.Services) == 0 {
