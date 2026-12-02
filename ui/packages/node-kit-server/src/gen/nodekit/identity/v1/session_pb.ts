@@ -2,290 +2,278 @@
 // @generated from file nodekit/identity/v1/session.proto (package nodekit.identity.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage, GenService } from '@bufbuild/protobuf/codegenv2';
-import { fileDesc, messageDesc, serviceDesc } from '@bufbuild/protobuf/codegenv2';
-import { file_buf_validate_validate } from '../../../buf/validate/validate_pb.js';
-import type { Timestamp } from '@bufbuild/protobuf/wkt';
-import { file_google_protobuf_timestamp } from '@bufbuild/protobuf/wkt';
-import { file_nodekit_auth_v1_options } from '../../auth/v1/options_pb.js';
-import type { Message } from '@bufbuild/protobuf';
+import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import { file_buf_validate_validate } from "../../../buf/validate/validate_pb.js";
+import type { Timestamp } from "@bufbuild/protobuf/wkt";
+import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
+import { file_nodekit_auth_v1_options } from "../../auth/v1/options_pb.js";
+import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file nodekit/identity/v1/session.proto.
  */
-export const file_nodekit_identity_v1_session: GenFile =
-	/*@__PURE__*/
-	fileDesc(
-		'CiFub2Rla2l0L2lkZW50aXR5L3YxL3Nlc3Npb24ucHJvdG8SE25vZGVraXQuaWRlbnRpdHkudjEiSAoEVXNlchIKCgJpZBgBIAEoCRIQCgh1c2VybmFtZRgCIAEoCRINCgVyb2xlcxgDIAMoCRITCgtwZXJtaXNzaW9ucxgEIAMoCSJwCg1TaWduSW5SZXF1ZXN0EhwKCHVzZXJuYW1lGAEgASgJQgq6SAfIAQFyAhhAEh0KCHBhc3N3b3JkGAIgASgJQgu6SAjIAQFyAyiACBIiCg5jbGllbnRfYWRkcmVzcxgDIAEoCUIKukgHyAEBcgIoQCKAAQoOU2lnbkluUmVzcG9uc2USFQoNc2Vzc2lvbl90b2tlbhgBIAEoCRIuCgpleHBpcmVzX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBInCgR1c2VyGAMgASgLMhkubm9kZWtpdC5pZGVudGl0eS52MS5Vc2VyIjQKDlNpZ25PdXRSZXF1ZXN0EiIKDXNlc3Npb25fdG9rZW4YASABKAlCC7pICMgBAXIDKIABIhEKD1NpZ25PdXRSZXNwb25zZSK7AQoYQ3JlYXRlT0lEQ1Nlc3Npb25SZXF1ZXN0EhsKBmlzc3VlchgBIAEoCUILukgIyAEBcgMogAQSHAoHc3ViamVjdBgCIAEoCUILukgIyAEBcgMo/wESGgoIdXNlcm5hbWUYAyABKAlCCLpIBXIDKP8BEiIKBmdyb3VwcxgEIAMoCUISukgPkgEMEIACIgdyBRABKP8BEiQKEmxpbmtfc2Vzc2lvbl90b2tlbhgFIAEoCUIIukgFcgMogAEiiwEKGUNyZWF0ZU9JRENTZXNzaW9uUmVzcG9uc2USFQoNc2Vzc2lvbl90b2tlbhgBIAEoCRIuCgpleHBpcmVzX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBInCgR1c2VyGAMgASgLMhkubm9kZWtpdC5pZGVudGl0eS52MS5Vc2VyIg8KDVdob0FtSVJlcXVlc3QiOQoOV2hvQW1JUmVzcG9uc2USJwoEdXNlchgBIAEoCzIZLm5vZGVraXQuaWRlbnRpdHkudjEuVXNlciJhChVDaGFuZ2VQYXNzd29yZFJlcXVlc3QSJQoQY3VycmVudF9wYXNzd29yZBgBIAEoCUILukgIyAEBcgMogAgSIQoMbmV3X3Bhc3N3b3JkGAIgASgJQgu6SAjIAQFyAyiACCIYChZDaGFuZ2VQYXNzd29yZFJlc3BvbnNlMpMECg5TZXNzaW9uU2VydmljZRJZCgZTaWduSW4SIi5ub2Rla2l0LmlkZW50aXR5LnYxLlNpZ25JblJlcXVlc3QaIy5ub2Rla2l0LmlkZW50aXR5LnYxLlNpZ25JblJlc3BvbnNlIgaKtRgCGAESXAoHU2lnbk91dBIjLm5vZGVraXQuaWRlbnRpdHkudjEuU2lnbk91dFJlcXVlc3QaJC5ub2Rla2l0LmlkZW50aXR5LnYxLlNpZ25PdXRSZXNwb25zZSIGirUYAhgBEnoKEUNyZWF0ZU9JRENTZXNzaW9uEi0ubm9kZWtpdC5pZGVudGl0eS52MS5DcmVhdGVPSURDU2Vzc2lvblJlcXVlc3QaLi5ub2Rla2l0LmlkZW50aXR5LnYxLkNyZWF0ZU9JRENTZXNzaW9uUmVzcG9uc2UiBoq1GAIYARJZCgZXaG9BbUkSIi5ub2Rla2l0LmlkZW50aXR5LnYxLldob0FtSVJlcXVlc3QaIy5ub2Rla2l0LmlkZW50aXR5LnYxLldob0FtSVJlc3BvbnNlIgaKtRgCKAEScQoOQ2hhbmdlUGFzc3dvcmQSKi5ub2Rla2l0LmlkZW50aXR5LnYxLkNoYW5nZVBhc3N3b3JkUmVxdWVzdBorLm5vZGVraXQuaWRlbnRpdHkudjEuQ2hhbmdlUGFzc3dvcmRSZXNwb25zZSIGirUYAigBQktaSWdpdGh1Yi5jb20vZGF2Y3M4Ni9ob21lbGFiLW5vZGUta2l0L2dvL2dlbi9ub2Rla2l0L2lkZW50aXR5L3YxO2lkZW50aXR5djFiBnByb3RvMw',
-		[file_buf_validate_validate, file_google_protobuf_timestamp, file_nodekit_auth_v1_options]
-	);
+export const file_nodekit_identity_v1_session: GenFile = /*@__PURE__*/
+  fileDesc("CiFub2Rla2l0L2lkZW50aXR5L3YxL3Nlc3Npb24ucHJvdG8SE25vZGVraXQuaWRlbnRpdHkudjEiSAoEVXNlchIKCgJpZBgBIAEoCRIQCgh1c2VybmFtZRgCIAEoCRINCgVyb2xlcxgDIAMoCRITCgtwZXJtaXNzaW9ucxgEIAMoCSJwCg1TaWduSW5SZXF1ZXN0EhwKCHVzZXJuYW1lGAEgASgJQgq6SAfIAQFyAhhAEh0KCHBhc3N3b3JkGAIgASgJQgu6SAjIAQFyAyiACBIiCg5jbGllbnRfYWRkcmVzcxgDIAEoCUIKukgHyAEBcgIoQCKAAQoOU2lnbkluUmVzcG9uc2USFQoNc2Vzc2lvbl90b2tlbhgBIAEoCRIuCgpleHBpcmVzX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBInCgR1c2VyGAMgASgLMhkubm9kZWtpdC5pZGVudGl0eS52MS5Vc2VyIjQKDlNpZ25PdXRSZXF1ZXN0EiIKDXNlc3Npb25fdG9rZW4YASABKAlCC7pICMgBAXIDKIABIhEKD1NpZ25PdXRSZXNwb25zZSK7AQoYQ3JlYXRlT0lEQ1Nlc3Npb25SZXF1ZXN0EhsKBmlzc3VlchgBIAEoCUILukgIyAEBcgMogAQSHAoHc3ViamVjdBgCIAEoCUILukgIyAEBcgMo/wESGgoIdXNlcm5hbWUYAyABKAlCCLpIBXIDKP8BEiIKBmdyb3VwcxgEIAMoCUISukgPkgEMEIACIgdyBRABKP8BEiQKEmxpbmtfc2Vzc2lvbl90b2tlbhgFIAEoCUIIukgFcgMogAEiiwEKGUNyZWF0ZU9JRENTZXNzaW9uUmVzcG9uc2USFQoNc2Vzc2lvbl90b2tlbhgBIAEoCRIuCgpleHBpcmVzX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBInCgR1c2VyGAMgASgLMhkubm9kZWtpdC5pZGVudGl0eS52MS5Vc2VyIg8KDVdob0FtSVJlcXVlc3QiOQoOV2hvQW1JUmVzcG9uc2USJwoEdXNlchgBIAEoCzIZLm5vZGVraXQuaWRlbnRpdHkudjEuVXNlciJhChVDaGFuZ2VQYXNzd29yZFJlcXVlc3QSJQoQY3VycmVudF9wYXNzd29yZBgBIAEoCUILukgIyAEBcgMogAgSIQoMbmV3X3Bhc3N3b3JkGAIgASgJQgu6SAjIAQFyAyiACCIYChZDaGFuZ2VQYXNzd29yZFJlc3BvbnNlMpMECg5TZXNzaW9uU2VydmljZRJZCgZTaWduSW4SIi5ub2Rla2l0LmlkZW50aXR5LnYxLlNpZ25JblJlcXVlc3QaIy5ub2Rla2l0LmlkZW50aXR5LnYxLlNpZ25JblJlc3BvbnNlIgaKtRgCGAESXAoHU2lnbk91dBIjLm5vZGVraXQuaWRlbnRpdHkudjEuU2lnbk91dFJlcXVlc3QaJC5ub2Rla2l0LmlkZW50aXR5LnYxLlNpZ25PdXRSZXNwb25zZSIGirUYAhgBEnoKEUNyZWF0ZU9JRENTZXNzaW9uEi0ubm9kZWtpdC5pZGVudGl0eS52MS5DcmVhdGVPSURDU2Vzc2lvblJlcXVlc3QaLi5ub2Rla2l0LmlkZW50aXR5LnYxLkNyZWF0ZU9JRENTZXNzaW9uUmVzcG9uc2UiBoq1GAIYARJZCgZXaG9BbUkSIi5ub2Rla2l0LmlkZW50aXR5LnYxLldob0FtSVJlcXVlc3QaIy5ub2Rla2l0LmlkZW50aXR5LnYxLldob0FtSVJlc3BvbnNlIgaKtRgCKAEScQoOQ2hhbmdlUGFzc3dvcmQSKi5ub2Rla2l0LmlkZW50aXR5LnYxLkNoYW5nZVBhc3N3b3JkUmVxdWVzdBorLm5vZGVraXQuaWRlbnRpdHkudjEuQ2hhbmdlUGFzc3dvcmRSZXNwb25zZSIGirUYAigBQktaSWdpdGh1Yi5jb20vZGF2Y3M4Ni9ob21lbGFiLW5vZGUta2l0L2dvL2dlbi9ub2Rla2l0L2lkZW50aXR5L3YxO2lkZW50aXR5djFiBnByb3RvMw", [file_buf_validate_validate, file_google_protobuf_timestamp, file_nodekit_auth_v1_options]);
 
 /**
  * @generated from message nodekit.identity.v1.User
  */
-export type User = Message<'nodekit.identity.v1.User'> & {
-	/**
-	 * @generated from field: string id = 1;
-	 */
-	id: string;
+export type User = Message<"nodekit.identity.v1.User"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
 
-	/**
-	 * @generated from field: string username = 2;
-	 */
-	username: string;
+  /**
+   * @generated from field: string username = 2;
+   */
+  username: string;
 
-	/**
-	 * @generated from field: repeated string roles = 3;
-	 */
-	roles: string[];
+  /**
+   * @generated from field: repeated string roles = 3;
+   */
+  roles: string[];
 
-	/**
-	 * @generated from field: repeated string permissions = 4;
-	 */
-	permissions: string[];
+  /**
+   * @generated from field: repeated string permissions = 4;
+   */
+  permissions: string[];
 };
 
 /**
  * Describes the message nodekit.identity.v1.User.
  * Use `create(UserSchema)` to create a new message.
  */
-export const UserSchema: GenMessage<User> =
-	/*@__PURE__*/
-	messageDesc(file_nodekit_identity_v1_session, 0);
+export const UserSchema: GenMessage<User> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 0);
 
 /**
  * @generated from message nodekit.identity.v1.SignInRequest
  */
-export type SignInRequest = Message<'nodekit.identity.v1.SignInRequest'> & {
-	/**
-	 * @generated from field: string username = 1;
-	 */
-	username: string;
+export type SignInRequest = Message<"nodekit.identity.v1.SignInRequest"> & {
+  /**
+   * @generated from field: string username = 1;
+   */
+  username: string;
 
-	/**
-	 * @generated from field: string password = 2;
-	 */
-	password: string;
+  /**
+   * @generated from field: string password = 2;
+   */
+  password: string;
 
-	/**
-	 * The browser's address: sign-in failures are limited per address and per username.
-	 *
-	 * @generated from field: string client_address = 3;
-	 */
-	clientAddress: string;
+  /**
+   * The browser's address: sign-in failures are limited per address and per username.
+   *
+   * @generated from field: string client_address = 3;
+   */
+  clientAddress: string;
 };
 
 /**
  * Describes the message nodekit.identity.v1.SignInRequest.
  * Use `create(SignInRequestSchema)` to create a new message.
  */
-export const SignInRequestSchema: GenMessage<SignInRequest> =
-	/*@__PURE__*/
-	messageDesc(file_nodekit_identity_v1_session, 1);
+export const SignInRequestSchema: GenMessage<SignInRequest> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 1);
 
 /**
  * @generated from message nodekit.identity.v1.SignInResponse
  */
-export type SignInResponse = Message<'nodekit.identity.v1.SignInResponse'> & {
-	/**
-	 * Returned once; only its hash is stored.
-	 *
-	 * @generated from field: string session_token = 1;
-	 */
-	sessionToken: string;
+export type SignInResponse = Message<"nodekit.identity.v1.SignInResponse"> & {
+  /**
+   * Returned once; only its hash is stored.
+   *
+   * @generated from field: string session_token = 1;
+   */
+  sessionToken: string;
 
-	/**
-	 * @generated from field: google.protobuf.Timestamp expires_at = 2;
-	 */
-	expiresAt?: Timestamp | undefined;
+  /**
+   * @generated from field: google.protobuf.Timestamp expires_at = 2;
+   */
+  expiresAt?: Timestamp | undefined;
 
-	/**
-	 * @generated from field: nodekit.identity.v1.User user = 3;
-	 */
-	user?: User | undefined;
+  /**
+   * @generated from field: nodekit.identity.v1.User user = 3;
+   */
+  user?: User | undefined;
 };
 
 /**
  * Describes the message nodekit.identity.v1.SignInResponse.
  * Use `create(SignInResponseSchema)` to create a new message.
  */
-export const SignInResponseSchema: GenMessage<SignInResponse> =
-	/*@__PURE__*/
-	messageDesc(file_nodekit_identity_v1_session, 2);
+export const SignInResponseSchema: GenMessage<SignInResponse> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 2);
 
 /**
  * @generated from message nodekit.identity.v1.SignOutRequest
  */
-export type SignOutRequest = Message<'nodekit.identity.v1.SignOutRequest'> & {
-	/**
-	 * @generated from field: string session_token = 1;
-	 */
-	sessionToken: string;
+export type SignOutRequest = Message<"nodekit.identity.v1.SignOutRequest"> & {
+  /**
+   * @generated from field: string session_token = 1;
+   */
+  sessionToken: string;
 };
 
 /**
  * Describes the message nodekit.identity.v1.SignOutRequest.
  * Use `create(SignOutRequestSchema)` to create a new message.
  */
-export const SignOutRequestSchema: GenMessage<SignOutRequest> =
-	/*@__PURE__*/
-	messageDesc(file_nodekit_identity_v1_session, 3);
+export const SignOutRequestSchema: GenMessage<SignOutRequest> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 3);
 
 /**
  * @generated from message nodekit.identity.v1.SignOutResponse
  */
-export type SignOutResponse = Message<'nodekit.identity.v1.SignOutResponse'> & {};
+export type SignOutResponse = Message<"nodekit.identity.v1.SignOutResponse"> & {
+};
 
 /**
  * Describes the message nodekit.identity.v1.SignOutResponse.
  * Use `create(SignOutResponseSchema)` to create a new message.
  */
-export const SignOutResponseSchema: GenMessage<SignOutResponse> =
-	/*@__PURE__*/
-	messageDesc(file_nodekit_identity_v1_session, 4);
+export const SignOutResponseSchema: GenMessage<SignOutResponse> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 4);
 
 /**
  * @generated from message nodekit.identity.v1.CreateOIDCSessionRequest
  */
-export type CreateOIDCSessionRequest = Message<'nodekit.identity.v1.CreateOIDCSessionRequest'> & {
-	/**
-	 * The ID token's iss; it must be the issuer the API is configured with.
-	 *
-	 * @generated from field: string issuer = 1;
-	 */
-	issuer: string;
+export type CreateOIDCSessionRequest = Message<"nodekit.identity.v1.CreateOIDCSessionRequest"> & {
+  /**
+   * The ID token's iss; it must be the issuer the API is configured with.
+   *
+   * @generated from field: string issuer = 1;
+   */
+  issuer: string;
 
-	/**
-	 * @generated from field: string subject = 2;
-	 */
-	subject: string;
+  /**
+   * @generated from field: string subject = 2;
+   */
+  subject: string;
 
-	/**
-	 * preferred_username; empty when the provider sent none.
-	 *
-	 * @generated from field: string username = 3;
-	 */
-	username: string;
+  /**
+   * preferred_username; empty when the provider sent none.
+   *
+   * @generated from field: string username = 3;
+   */
+  username: string;
 
-	/**
-	 * Every group the provider lists; only <tenant>-<role> ones count.
-	 *
-	 * @generated from field: repeated string groups = 4;
-	 */
-	groups: string[];
+  /**
+   * Every group the provider lists; only <tenant>-<role> ones count.
+   *
+   * @generated from field: repeated string groups = 4;
+   */
+  groups: string[];
 
-	/**
-	 * The browser's current session, when the person is linking their account; it is replaced.
-	 *
-	 * @generated from field: string link_session_token = 5;
-	 */
-	linkSessionToken: string;
+  /**
+   * The browser's current session, when the person is linking their account; it is replaced.
+   *
+   * @generated from field: string link_session_token = 5;
+   */
+  linkSessionToken: string;
 };
 
 /**
  * Describes the message nodekit.identity.v1.CreateOIDCSessionRequest.
  * Use `create(CreateOIDCSessionRequestSchema)` to create a new message.
  */
-export const CreateOIDCSessionRequestSchema: GenMessage<CreateOIDCSessionRequest> =
-	/*@__PURE__*/
-	messageDesc(file_nodekit_identity_v1_session, 5);
+export const CreateOIDCSessionRequestSchema: GenMessage<CreateOIDCSessionRequest> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 5);
 
 /**
  * @generated from message nodekit.identity.v1.CreateOIDCSessionResponse
  */
-export type CreateOIDCSessionResponse = Message<'nodekit.identity.v1.CreateOIDCSessionResponse'> & {
-	/**
-	 * Returned once; only its hash is stored.
-	 *
-	 * @generated from field: string session_token = 1;
-	 */
-	sessionToken: string;
+export type CreateOIDCSessionResponse = Message<"nodekit.identity.v1.CreateOIDCSessionResponse"> & {
+  /**
+   * Returned once; only its hash is stored.
+   *
+   * @generated from field: string session_token = 1;
+   */
+  sessionToken: string;
 
-	/**
-	 * @generated from field: google.protobuf.Timestamp expires_at = 2;
-	 */
-	expiresAt?: Timestamp | undefined;
+  /**
+   * @generated from field: google.protobuf.Timestamp expires_at = 2;
+   */
+  expiresAt?: Timestamp | undefined;
 
-	/**
-	 * @generated from field: nodekit.identity.v1.User user = 3;
-	 */
-	user?: User | undefined;
+  /**
+   * @generated from field: nodekit.identity.v1.User user = 3;
+   */
+  user?: User | undefined;
 };
 
 /**
  * Describes the message nodekit.identity.v1.CreateOIDCSessionResponse.
  * Use `create(CreateOIDCSessionResponseSchema)` to create a new message.
  */
-export const CreateOIDCSessionResponseSchema: GenMessage<CreateOIDCSessionResponse> =
-	/*@__PURE__*/
-	messageDesc(file_nodekit_identity_v1_session, 6);
+export const CreateOIDCSessionResponseSchema: GenMessage<CreateOIDCSessionResponse> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 6);
 
 /**
  * @generated from message nodekit.identity.v1.WhoAmIRequest
  */
-export type WhoAmIRequest = Message<'nodekit.identity.v1.WhoAmIRequest'> & {};
+export type WhoAmIRequest = Message<"nodekit.identity.v1.WhoAmIRequest"> & {
+};
 
 /**
  * Describes the message nodekit.identity.v1.WhoAmIRequest.
  * Use `create(WhoAmIRequestSchema)` to create a new message.
  */
-export const WhoAmIRequestSchema: GenMessage<WhoAmIRequest> =
-	/*@__PURE__*/
-	messageDesc(file_nodekit_identity_v1_session, 7);
+export const WhoAmIRequestSchema: GenMessage<WhoAmIRequest> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 7);
 
 /**
  * @generated from message nodekit.identity.v1.WhoAmIResponse
  */
-export type WhoAmIResponse = Message<'nodekit.identity.v1.WhoAmIResponse'> & {
-	/**
-	 * @generated from field: nodekit.identity.v1.User user = 1;
-	 */
-	user?: User | undefined;
+export type WhoAmIResponse = Message<"nodekit.identity.v1.WhoAmIResponse"> & {
+  /**
+   * @generated from field: nodekit.identity.v1.User user = 1;
+   */
+  user?: User | undefined;
 };
 
 /**
  * Describes the message nodekit.identity.v1.WhoAmIResponse.
  * Use `create(WhoAmIResponseSchema)` to create a new message.
  */
-export const WhoAmIResponseSchema: GenMessage<WhoAmIResponse> =
-	/*@__PURE__*/
-	messageDesc(file_nodekit_identity_v1_session, 8);
+export const WhoAmIResponseSchema: GenMessage<WhoAmIResponse> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 8);
 
 /**
  * @generated from message nodekit.identity.v1.ChangePasswordRequest
  */
-export type ChangePasswordRequest = Message<'nodekit.identity.v1.ChangePasswordRequest'> & {
-	/**
-	 * @generated from field: string current_password = 1;
-	 */
-	currentPassword: string;
+export type ChangePasswordRequest = Message<"nodekit.identity.v1.ChangePasswordRequest"> & {
+  /**
+   * @generated from field: string current_password = 1;
+   */
+  currentPassword: string;
 
-	/**
-	 * @generated from field: string new_password = 2;
-	 */
-	newPassword: string;
+  /**
+   * @generated from field: string new_password = 2;
+   */
+  newPassword: string;
 };
 
 /**
  * Describes the message nodekit.identity.v1.ChangePasswordRequest.
  * Use `create(ChangePasswordRequestSchema)` to create a new message.
  */
-export const ChangePasswordRequestSchema: GenMessage<ChangePasswordRequest> =
-	/*@__PURE__*/
-	messageDesc(file_nodekit_identity_v1_session, 9);
+export const ChangePasswordRequestSchema: GenMessage<ChangePasswordRequest> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 9);
 
 /**
  * @generated from message nodekit.identity.v1.ChangePasswordResponse
  */
-export type ChangePasswordResponse = Message<'nodekit.identity.v1.ChangePasswordResponse'> & {};
+export type ChangePasswordResponse = Message<"nodekit.identity.v1.ChangePasswordResponse"> & {
+};
 
 /**
  * Describes the message nodekit.identity.v1.ChangePasswordResponse.
  * Use `create(ChangePasswordResponseSchema)` to create a new message.
  */
-export const ChangePasswordResponseSchema: GenMessage<ChangePasswordResponse> =
-	/*@__PURE__*/
-	messageDesc(file_nodekit_identity_v1_session, 10);
+export const ChangePasswordResponseSchema: GenMessage<ChangePasswordResponse> = /*@__PURE__*/
+  messageDesc(file_nodekit_identity_v1_session, 10);
 
 /**
  * Signing in and out, served by every tenant's API.
@@ -293,53 +281,55 @@ export const ChangePasswordResponseSchema: GenMessage<ChangePasswordResponse> =
  * @generated from service nodekit.identity.v1.SessionService
  */
 export const SessionService: GenService<{
-	/**
-	 * Only the tenant's UI server calls it, passing the browser's address.
-	 *
-	 * @generated from rpc nodekit.identity.v1.SessionService.SignIn
-	 */
-	signIn: {
-		methodKind: 'unary';
-		input: typeof SignInRequestSchema;
-		output: typeof SignInResponseSchema;
-	};
-	/**
-	 * Revokes the session; an unknown token is not an error.
-	 *
-	 * @generated from rpc nodekit.identity.v1.SessionService.SignOut
-	 */
-	signOut: {
-		methodKind: 'unary';
-		input: typeof SignOutRequestSchema;
-		output: typeof SignOutResponseSchema;
-	};
-	/**
-	 * Only the tenant's UI server calls it, once it has verified the provider's ID token. Without link_session_token
-	 * it signs the person in; with it, it links that session's user to the identity and replaces the session.
-	 *
-	 * @generated from rpc nodekit.identity.v1.SessionService.CreateOIDCSession
-	 */
-	createOIDCSession: {
-		methodKind: 'unary';
-		input: typeof CreateOIDCSessionRequestSchema;
-		output: typeof CreateOIDCSessionResponseSchema;
-	};
-	/**
-	 * @generated from rpc nodekit.identity.v1.SessionService.WhoAmI
-	 */
-	whoAmI: {
-		methodKind: 'unary';
-		input: typeof WhoAmIRequestSchema;
-		output: typeof WhoAmIResponseSchema;
-	};
-	/**
-	 * Revokes the user's other sessions and every access token; the calling session stays valid.
-	 *
-	 * @generated from rpc nodekit.identity.v1.SessionService.ChangePassword
-	 */
-	changePassword: {
-		methodKind: 'unary';
-		input: typeof ChangePasswordRequestSchema;
-		output: typeof ChangePasswordResponseSchema;
-	};
-}> = /*@__PURE__*/ serviceDesc(file_nodekit_identity_v1_session, 0);
+  /**
+   * Only the tenant's UI server calls it, passing the browser's address.
+   *
+   * @generated from rpc nodekit.identity.v1.SessionService.SignIn
+   */
+  signIn: {
+    methodKind: "unary";
+    input: typeof SignInRequestSchema;
+    output: typeof SignInResponseSchema;
+  },
+  /**
+   * Revokes the session; an unknown token is not an error.
+   *
+   * @generated from rpc nodekit.identity.v1.SessionService.SignOut
+   */
+  signOut: {
+    methodKind: "unary";
+    input: typeof SignOutRequestSchema;
+    output: typeof SignOutResponseSchema;
+  },
+  /**
+   * Only the tenant's UI server calls it, once it has verified the provider's ID token. Without link_session_token
+   * it signs the person in; with it, it links that session's user to the identity and replaces the session.
+   *
+   * @generated from rpc nodekit.identity.v1.SessionService.CreateOIDCSession
+   */
+  createOIDCSession: {
+    methodKind: "unary";
+    input: typeof CreateOIDCSessionRequestSchema;
+    output: typeof CreateOIDCSessionResponseSchema;
+  },
+  /**
+   * @generated from rpc nodekit.identity.v1.SessionService.WhoAmI
+   */
+  whoAmI: {
+    methodKind: "unary";
+    input: typeof WhoAmIRequestSchema;
+    output: typeof WhoAmIResponseSchema;
+  },
+  /**
+   * Revokes the user's other sessions and every access token; the calling session stays valid.
+   *
+   * @generated from rpc nodekit.identity.v1.SessionService.ChangePassword
+   */
+  changePassword: {
+    methodKind: "unary";
+    input: typeof ChangePasswordRequestSchema;
+    output: typeof ChangePasswordResponseSchema;
+  },
+}> = /*@__PURE__*/
+  serviceDesc(file_nodekit_identity_v1_session, 0);
+
