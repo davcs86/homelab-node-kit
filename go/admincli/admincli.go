@@ -44,6 +44,15 @@ type Env struct {
 
 var errUsage = errors.New("admin: invalid arguments; see usage")
 
+// userID resolves username for action; a refusal is audited by its outcome, never with the name given.
+func userID(ctx context.Context, env Env, action, username string) (string, error) {
+	id, err := identity.UserID(ctx, env.DB, username)
+	if err != nil {
+		ops(env).Audit(ctx, useradmin.HostOperator, action, "", err)
+	}
+	return id, err
+}
+
 // ops returns the shared operations; their audit lines go to Stderr, so Stdout stays as it was.
 func ops(env Env) *useradmin.Admin {
 	w := env.Stderr
@@ -80,7 +89,7 @@ func run(ctx context.Context, env Env, args []string) error {
 		if err != nil {
 			return err
 		}
-		id, err := identity.UserID(ctx, env.DB, pos[0])
+		id, err := userID(ctx, env, "SetUserDisabled", pos[0])
 		if err != nil {
 			return err
 		}
@@ -98,7 +107,7 @@ func run(ctx context.Context, env Env, args []string) error {
 		if err != nil {
 			return err
 		}
-		id, err := identity.UserID(ctx, env.DB, pos[0])
+		id, err := userID(ctx, env, "ResetPassword", pos[0])
 		if err != nil {
 			return err
 		}
@@ -112,7 +121,8 @@ func run(ctx context.Context, env Env, args []string) error {
 		if err != nil {
 			return err
 		}
-		id, err := identity.UserID(ctx, env.DB, pos[0])
+		action := map[string]string{"assign": "AssignRole", "revoke": "RevokeRole"}[verb]
+		id, err := userID(ctx, env, action, pos[0])
 		if err != nil {
 			return err
 		}
@@ -131,7 +141,8 @@ func run(ctx context.Context, env Env, args []string) error {
 		if err != nil {
 			return err
 		}
-		id, err := identity.UserID(ctx, env.DB, pos[0])
+		action := map[string]string{"grant": "Grant", "ungrant": "Ungrant"}[verb]
+		id, err := userID(ctx, env, action, pos[0])
 		if err != nil {
 			return err
 		}
@@ -258,9 +269,10 @@ func tokenCreate(ctx context.Context, env Env, args []string) error {
 	}
 	admin := ops(env)
 	if err := admin.CheckScopes(scopes); err != nil {
+		admin.Audit(ctx, useradmin.HostOperator, "CreateToken", "", err)
 		return err
 	}
-	id, err := identity.UserID(ctx, env.DB, pos[0])
+	id, err := userID(ctx, env, "CreateToken", pos[0])
 	if err != nil {
 		return err
 	}

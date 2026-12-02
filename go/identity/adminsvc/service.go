@@ -263,6 +263,7 @@ func (s *Service) grantable(p principal.Principal, perms []string) bool {
 func (s *Service) fail(ctx context.Context, op string, err error) error {
 	var notLocal *useradmin.NotLocalError
 	var undeclared *useradmin.UndeclaredScopeError
+	var empty *useradmin.EmptyScopeError
 	switch {
 	case errors.Is(err, useradmin.ErrLastManager):
 		e := connect.NewError(connect.CodeFailedPrecondition, errors.New("no other enabled user would be able to manage users"))
@@ -276,6 +277,8 @@ func (s *Service) fail(ctx context.Context, op string, err error) error {
 		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("the user's identity comes from %s, not local", notLocal.Source))
 	case errors.As(err, &undeclared):
 		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("scope %q is not declared", undeclared.Scope))
+	case errors.As(err, &empty):
+		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("scope %q grants no permission", empty.Scope))
 	case errors.Is(err, identity.ErrNoUser):
 		return connect.NewError(connect.CodeNotFound, errors.New("no such user"))
 	case errors.Is(err, session.ErrNoToken):

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/davcs86/homelab-node-kit/go/identity"
+	"github.com/davcs86/homelab-node-kit/go/internal/kittest"
 	"github.com/davcs86/homelab-node-kit/go/useradmin"
 )
 
@@ -91,4 +92,60 @@ func TestCLITokenCreateReportsTheScopeFirst(t *testing.T) {
 	if err := c.run("", "token", "create", "nobody", "--name", "t", "--scope", "reports.read", "--ttl", "1h"); !errors.Is(err, identity.ErrNoUser) {
 		t.Fatalf("err = %v, want the unknown user", err)
 	}
+}
+
+func auditOf(t *testing.T, stderr string) map[string]any {
+	t.Helper()
+	var line map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stderr)), &line); err != nil {
+		t.Fatalf("stderr %q is not one JSON line: %v", stderr, err)
+	}
+	return line
+}
+
+// A refusal before any user is found is audited too: the outcome, never the username given.
+func TestCLIAuditsRefusalsBeforeAUserIsFound(t *testing.T) {
+	c := newCLI(t)
+	for _, step := range []struct {
+		args            []string
+		action, outcome string
+	}{
+		{[]string{"disable", "nobody-here"}, "SetUserDisabled", "not_found"},
+		{[]string{"assign", "nobody-here", "reader"}, "AssignRole", "not_found"},
+		{[]string{"token", "create", "nobody-here", "--name", "t", "--scope", "nope", "--ttl", "1h"}, "CreateToken", "invalid"},
+		{[]string{"token", "create", "nobody-here", "--name", "t", "--scope", "reports.read", "--ttl", "1h"}, "CreateToken", "not_found"},
+	} {
+		if err := c.run("", step.args...); err == nil {
+			t.Fatalf("%v succeeded", step.args)
+		}
+		if c.stdout.Len() != 0 {
+			t.Fatalf("%v: stdout %q", step.args, c.stdout.String())
+		}
+		line := auditOf(t, c.stderr.String())
+		want := map[string]any{"msg": "audit", "actor_kind": "host", "actor_id": "", "action": step.action, "target_id": "", "outcome": step.outcome}
+		for k, v := range want {
+			if line[k] != v {
+				t.Errorf("%v: audit %s = %v, want %v", step.args, k, line[k], v)
+			}
+		}
+		if strings.Contains(c.stderr.String(), "nobody-here") {
+			t.Errorf("%v: the audit line names the username given", step.args)
+		}
+	}
+}
+
+// A scope with no permissions grants nothing: the CLI refuses it, as the API does.
+func TestCLITokenCreateRefusesAnEmptyScope(t *testing.T) {
+	db, rs := kittest.OpenWith(t, kittest.AdminRolesYAML)
+	c := &cli{db: db, rs: rs}
+	c.must(t, pw+"\n", "create", "ana", "--role", "admin")
+	err := c.run("", "token", "create", "ana", "--name", "t", "--scope", "empty", "--ttl", "1h")
+	var empty *useradmin.EmptyScopeError
+	if !errors.As(err, &empty) || empty.Scope != "empty" {
+		t.Fatalf("err = %v, want the empty scope refused", err)
+	}
+	if line := auditOf(t, c.stderr.String()); line["outcome"] != "invalid" {
+		t.Fatalf("audit %v", line)
+	}
+	c.must(t, "", "token", "create", "ana", "--name", "t", "--scope", "users.read", "--ttl", "1h")
 }

@@ -43,6 +43,13 @@ func (e *UndeclaredScopeError) Error() string {
 	return fmt.Sprintf("admin: scope %q is not declared in roles.yaml", e.Scope)
 }
 
+// EmptyScopeError refuses a token scope whose permission list is empty: it would grant nothing.
+type EmptyScopeError struct{ Scope string }
+
+func (e *EmptyScopeError) Error() string {
+	return fmt.Sprintf("admin: scope %q grants no permission", e.Scope)
+}
+
 // Actor kinds an audit line names.
 const (
 	ActorUser = "user"
@@ -125,6 +132,7 @@ func (a *Admin) Audit(ctx context.Context, actor Actor, action, target string, e
 func Outcome(err error) string {
 	var notLocal *NotLocalError
 	var undeclared *UndeclaredScopeError
+	var empty *EmptyScopeError
 	switch {
 	case err == nil:
 		return "ok"
@@ -140,7 +148,7 @@ func Outcome(err error) string {
 		return "exists"
 	case errors.Is(err, acl.ErrDirectoryUser):
 		return "directory_user"
-	case errors.As(err, &undeclared), errors.Is(err, acl.ErrUnknownRole), errors.Is(err, local.ErrPasswordLength),
+	case errors.As(err, &undeclared), errors.As(err, &empty), errors.Is(err, acl.ErrUnknownRole), errors.Is(err, local.ErrPasswordLength),
 		errors.Is(err, local.ErrUsernameFormat):
 		return "invalid"
 	}
@@ -225,11 +233,16 @@ func (a *Admin) ResetPassword(ctx context.Context, actor Actor, userID, password
 	return err
 }
 
-// CheckScopes returns an UndeclaredScopeError for the first scope roles.yaml does not declare.
+// CheckScopes refuses the first scope roles.yaml does not declare, or declares with no permissions.
 func (a *Admin) CheckScopes(scopes []string) error {
+	declared := a.roles.Scopes()
 	for _, s := range scopes {
-		if !a.roles.HasScope(s) {
+		perms, ok := declared[s]
+		switch {
+		case !ok:
 			return &UndeclaredScopeError{Scope: s}
+		case len(perms) == 0:
+			return &EmptyScopeError{Scope: s}
 		}
 	}
 	return nil

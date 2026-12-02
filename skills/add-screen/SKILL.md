@@ -119,6 +119,8 @@ and the `(app)` layout gives each page `data.user` (`username`, `roles`) and `da
    		/* sign in as nobody() with any password */
    	});
    });
-   ``` Run `pnpm check` and `pnpm test:e2e` in `ui/`; the script starts the API and the UI.
+   ```
+
+   Run `pnpm check` and `pnpm test:e2e` in `ui/`; the script starts the API and the UI.
    For a visual baseline add `ui/e2e/visual/items.visual.spec.ts`, run `pnpm test:visual:update`, look at the
    images and commit them.
