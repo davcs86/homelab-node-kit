@@ -51,6 +51,22 @@ func TestLoadRolesReadsAllSections(t *testing.T) {
 	}
 }
 
+func TestPermissionsAreTheRolesUnionNarrowedByScopes(t *testing.T) {
+	rs := kittest.Roles(t, kittest.RolesYAML)
+	for _, tc := range []struct {
+		roles, scopes, want []string
+	}{
+		{nil, nil, []string{}},
+		{[]string{"reader", "editor"}, nil, []string{"report:read", "report:write"}},
+		{[]string{"editor"}, []string{"reports.read"}, []string{"report:read"}},
+		{[]string{"unknown"}, nil, []string{}},
+	} {
+		if got := rs.Permissions(tc.roles, tc.scopes); !slices.Equal(got, tc.want) {
+			t.Errorf("roles %v scopes %v: got %v, want %v", tc.roles, tc.scopes, got, tc.want)
+		}
+	}
+}
+
 func rows(t *testing.T, db *store.DB, q string, args ...any) []string {
 	t.Helper()
 	r, err := db.Reader().QueryContext(context.Background(), q, args...)

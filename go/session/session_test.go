@@ -54,7 +54,7 @@ func newFixture(t *testing.T) *fixture {
 func TestSessionStoredAsHash(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	tok, err := f.m.Create(ctx, f.uid, identity.LocalIssuer)
+	tok, _, err := f.m.Create(ctx, f.uid, identity.LocalIssuer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,9 +84,12 @@ func TestSessionStoredAsHash(t *testing.T) {
 func TestSessionExpiresAndRevokes(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	tok, err := f.m.Create(ctx, f.uid, identity.LocalIssuer)
+	tok, expires, err := f.m.Create(ctx, f.uid, identity.LocalIssuer)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !expires.Equal(f.now.Add(time.Hour)) {
+		t.Fatalf("expires %v, want %v", expires, f.now.Add(time.Hour))
 	}
 	f.now = f.now.Add(time.Hour - time.Second)
 	if _, err := f.m.Resolve(ctx, tok); err != nil {
@@ -97,7 +100,7 @@ func TestSessionExpiresAndRevokes(t *testing.T) {
 		t.Fatal("expired session resolved")
 	}
 
-	tok, err = f.m.Create(ctx, f.uid, identity.LocalIssuer)
+	tok, _, err = f.m.Create(ctx, f.uid, identity.LocalIssuer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +121,7 @@ func TestCreateRefusesDisabledUser(t *testing.T) {
 	if err := identity.SetDisabled(context.Background(), f.db, "ana", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.m.Create(context.Background(), f.uid, identity.LocalIssuer); err == nil {
+	if _, _, err := f.m.Create(context.Background(), f.uid, identity.LocalIssuer); err == nil {
 		t.Fatal("session created for a disabled user")
 	}
 }
@@ -126,7 +129,7 @@ func TestCreateRefusesDisabledUser(t *testing.T) {
 func TestAuthenticateNeedsTheInternalToken(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	tok, err := f.m.Create(ctx, f.uid, identity.LocalIssuer)
+	tok, _, err := f.m.Create(ctx, f.uid, identity.LocalIssuer)
 	if err != nil {
 		t.Fatal(err)
 	}

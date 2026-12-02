@@ -95,7 +95,7 @@ func (e env) signIn(t *testing.T, username string, roles ...string) (userID, tok
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err = e.sessions.Create(ctx, id, "local")
+	token, _, err = e.sessions.Create(ctx, id, "local")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -83,9 +83,12 @@ func (s *Source) Authenticate(ctx context.Context, username, password string) (i
 	return identity.Result{Issuer: identity.LocalIssuer, Subject: id, Username: name}, nil
 }
 
+// ErrPasswordLength refuses a new password shorter than MinPasswordLen or longer than MaxPasswordLen.
+var ErrPasswordLength = fmt.Errorf("local: a password must be at least %d characters and at most %d bytes", MinPasswordLen, MaxPasswordLen)
+
 func checkPassword(password string) error {
 	if utf8.RuneCountInString(password) < MinPasswordLen || len(password) > MaxPasswordLen {
-		return fmt.Errorf("local: a password must be at least %d characters and at most %d bytes", MinPasswordLen, MaxPasswordLen)
+		return ErrPasswordLength
 	}
 	return nil
 }
@@ -155,7 +158,18 @@ func Create(ctx context.Context, db *store.DB, username, password string, roles 
 }
 
 // SetPassword replaces username's local password and deletes the user's sessions and access tokens.
-func SetPassword(ctx context.Context, db *store.DB, username, password string) (err error) {
+func SetPassword(ctx context.Context, db *store.DB, username, password string) error {
+	return setPassword(ctx, db, `(SELECT id FROM users WHERE username = ?)`, username, password, "")
+}
+
+// ChangePassword replaces the local password of the user with userID and deletes the user's access
+// tokens and every session except the one whose token hash is keepSession.
+func ChangePassword(ctx context.Context, db *store.DB, userID, password, keepSession string) error {
+	return setPassword(ctx, db, `?`, userID, password, keepSession)
+}
+
+// setPassword finds the user with the SQL expression who, which takes one argument, key.
+func setPassword(ctx context.Context, db *store.DB, who, key, password, keepSession string) (err error) {
 	if err := checkPassword(password); err != nil {
 		return err
 	}
@@ -174,14 +188,14 @@ func SetPassword(ctx context.Context, db *store.DB, username, password string) (
 	}()
 	var id string
 	err = tx.QueryRowContext(ctx, `UPDATE identities SET secret_hash = ?
-		WHERE issuer = 'local' AND user_id = (SELECT id FROM users WHERE username = ?) RETURNING user_id`, hash, username).Scan(&id)
+		WHERE issuer = 'local' AND user_id = `+who+` RETURNING user_id`, hash, key).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return identity.ErrNoUser
 	}
 	if err != nil {
 		return fmt.Errorf("local: set password: %w", err)
 	}
-	if err = identity.RevokeAll(ctx, tx, id); err != nil {
+	if err = identity.RevokeAllExcept(ctx, tx, id, keepSession); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

@@ -124,10 +124,16 @@ func SetDisabled(ctx context.Context, db *store.DB, username string, disabled bo
 
 // RevokeAll deletes a user's sessions and access tokens inside tx.
 func RevokeAll(ctx context.Context, tx *sql.Tx, userID string) error {
-	for _, table := range []string{"sessions", "access_tokens"} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE user_id = ?`, userID); err != nil {
-			return fmt.Errorf("identity: revoke %s: %w", table, err)
-		}
+	return RevokeAllExcept(ctx, tx, userID, "")
+}
+
+// RevokeAllExcept is RevokeAll keeping the one session whose token hash is keepSession.
+func RevokeAllExcept(ctx context.Context, tx *sql.Tx, userID, keepSession string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, userID, keepSession); err != nil {
+		return fmt.Errorf("identity: revoke sessions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM access_tokens WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("identity: revoke access_tokens: %w", err)
 	}
 	return nil
 }

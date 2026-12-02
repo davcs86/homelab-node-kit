@@ -81,6 +81,19 @@ func (rs RoleSet) HasScope(name string) bool {
 	return ok
 }
 
+// Permissions returns, sorted, the permissions roles hold, narrowed to scopes when any are given.
+func (rs RoleSet) Permissions(roles, scopes []string) []string {
+	set := map[string]bool{}
+	for _, r := range roles {
+		for _, p := range rs.roles[r] {
+			if len(scopes) == 0 || rs.scopesAllow(scopes, p) {
+				set[p] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
 // scopesAllow reports whether the union of scopes' permissions holds permission.
 func (rs RoleSet) scopesAllow(scopes []string, permission string) bool {
 	for _, s := range scopes {

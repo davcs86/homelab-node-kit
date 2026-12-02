@@ -39,6 +39,9 @@ func newToken() (token, hash string, err error) {
 
 func decode(token string) ([]byte, error) { return base64.RawURLEncoding.DecodeString(token) }
 
+// TokenHash is the stored form of a session or access token.
+func TokenHash(token string) string { return hashOf(token) }
+
 func hashOf(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
@@ -72,27 +75,28 @@ func NewManager(db *store.DB, internal *rpc.InternalToken, ttl time.Duration) (*
 	return &Manager{db: db, internal: internal, ttl: ttl, now: time.Now}, nil
 }
 
-// Create starts a session for an enabled user and returns its token, which is not stored.
-// source names the identity source that signed the user in.
-func (m *Manager) Create(ctx context.Context, userID, source string) (string, error) {
+// Create starts a session for an enabled user and returns its token, which is not stored, and when it
+// expires. source names the identity source that signed the user in.
+func (m *Manager) Create(ctx context.Context, userID, source string) (string, time.Time, error) {
 	token, hash, err := newToken()
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	now := m.now()
+	expires := time.Unix(now.Add(m.ttl).Unix(), 0)
 	w := m.db.Writer()
 	if _, err := w.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now.Unix()); err != nil {
-		return "", fmt.Errorf("session: purge expired: %w", err)
+		return "", time.Time{}, fmt.Errorf("session: purge expired: %w", err)
 	}
 	res, err := w.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, source, expires_at)
-		SELECT ?, id, ?, ? FROM users WHERE id = ? AND disabled = 0`, hash, source, now.Add(m.ttl).Unix(), userID)
+		SELECT ?, id, ?, ? FROM users WHERE id = ? AND disabled = 0`, hash, source, expires.Unix(), userID)
 	if err != nil {
-		return "", fmt.Errorf("session: create: %w", err)
+		return "", time.Time{}, fmt.Errorf("session: create: %w", err)
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return "", errors.New("session: no enabled user with that id")
+		return "", time.Time{}, errors.New("session: no enabled user with that id")
 	}
-	return token, nil
+	return token, expires, nil
 }
 
 // Resolve returns the user principal of a live session, with roles read now.

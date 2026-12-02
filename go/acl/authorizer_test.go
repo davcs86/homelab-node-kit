@@ -87,7 +87,7 @@ func (s *stack) login(t *testing.T, username string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := s.mgr.Create(ctx, id, res.Issuer)
+	tok, _, err := s.mgr.Create(ctx, id, res.Issuer)
 	if err != nil {
 		t.Fatal(err)
 	}
