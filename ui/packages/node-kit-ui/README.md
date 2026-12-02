@@ -153,9 +153,17 @@ input, and the dialog stays open, until the app reports the outcome through prop
 - `error`: the call failed. The message shows inside the open dialog, or on the page when none is open, and every
   field keeps its value.
 - The success signal for the action: `saved` (Account, change password), `created` and `passwordReset` (Users),
-  `revoked` (AccessTokens revoke). Set it to `false` when the call starts and to `true` when it succeeds; the
-  change to `true` clears the form and closes its dialog. On AccessTokens, a new `created` token clears the
-  new-token form.
+  `revoked` (AccessTokens revoke). Set it to `false` when the call starts and to `true` when it succeeds. The
+  change to `true` acts as follows:
+  - `saved` empties the three password fields.
+  - `created` closes Add user and empties its username, both passwords and its roles.
+  - `passwordReset` closes Reset password and empties both passwords.
+  - `revoked` closes the revoke dialog.
+
+  On AccessTokens, a new `created` token empties the new-token name and scopes.
+
+- A dialog's password fields are emptied whenever it closes, for any reason: the success signal, Escape or the
+  close button. Its other fields stay until it next opens, when Add user starts empty.
 - The users list is the only source of the role checkboxes: a click calls `onAssign` or `onRevoke` and the box
   stays as the `users` prop says until the app passes the updated list.
 - Direct actions (disable, enable, assign, revoke a role) have no form; the updated `users` prop is their outcome.

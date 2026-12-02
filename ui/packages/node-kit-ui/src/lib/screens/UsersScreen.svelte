@@ -78,8 +78,17 @@
 		if (passwordReset) resetFor = null;
 	});
 
+	// Passwords leave state whenever their dialog closes: success, Escape or the close button.
+	$effect(() => {
+		if (!creating) newPassword = newRepeat = '';
+	});
+
+	$effect(() => {
+		if (resetFor === null) resetPassword = resetRepeat = '';
+	});
+
 	function clearCreate() {
-		newUsername = newPassword = newRepeat = '';
+		newUsername = '';
 		newRoles = [];
 		newMismatch = false;
 	}
@@ -97,7 +106,6 @@
 	}
 
 	function openReset(user: User) {
-		resetPassword = resetRepeat = '';
 		resetMismatch = false;
 		resetFor = user;
 	}

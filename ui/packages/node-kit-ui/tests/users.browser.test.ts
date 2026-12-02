@@ -209,4 +209,38 @@ describe('UsersScreen', () => {
 		await expect.element(screen.getByRole('table')).not.toBeInTheDocument();
 		await expectNoAxeViolations();
 	});
+
+	it('passwords leave the reset dialog when it closes on success', async () => {
+		const screen = await renderInMain(UsersScreen, { users, roles, ...callbacks() });
+		const open = () =>
+			screen.getByRole('button', { name: 'Reset password for test-viewer' }).click();
+		await open();
+		const dialog = screen.getByRole('dialog', { name: 'Reset password for test-viewer' });
+		await dialog.getByLabelText('New password').fill('pass-3');
+		await dialog.getByLabelText('Repeat the new password').fill('pass-3');
+		await dialog.getByRole('button', { name: 'Reset password' }).click();
+		await screen.rerender({ passwordReset: true });
+		await expect.element(dialog).not.toBeInTheDocument();
+		await screen.rerender({ passwordReset: false });
+		await open();
+		await expect.element(dialog.getByLabelText('New password')).toHaveValue('');
+		await expect.element(dialog.getByLabelText('Repeat the new password')).toHaveValue('');
+		expect(document.body.innerHTML).not.toContain('pass-3');
+	});
+
+	for (const how of ['Escape', 'the close button']) {
+		it(`passwords leave the add user dialog when it is dismissed with ${how}`, async () => {
+			const screen = await renderInMain(UsersScreen, { users, roles, ...callbacks() });
+			await screen.getByRole('button', { name: 'Add user' }).click();
+			const dialog = screen.getByRole('dialog', { name: 'Add user' });
+			await dialog.getByLabelText('Password', { exact: true }).fill('pass-4');
+			await dialog.getByLabelText('Repeat the password').fill('pass-4');
+			if (how === 'Escape') await userEvent.keyboard('{Escape}');
+			else await dialog.getByRole('button', { name: 'Close' }).click();
+			await expect.element(dialog).not.toBeInTheDocument();
+			await screen.getByRole('button', { name: 'Add user' }).click();
+			await expect.element(dialog.getByLabelText('Password', { exact: true })).toHaveValue('');
+			await expect.element(dialog.getByLabelText('Repeat the password')).toHaveValue('');
+		});
+	}
 });
