@@ -10,9 +10,13 @@ RUN go mod download
 COPY go/ ./
 RUN go build -trimpath -o /out/protoc-gen-nodekit ./cmd/protoc-gen-nodekit
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+# protoc-gen-es runs on Node; its version and dependencies are pinned by codegen/package-lock.json.
+FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+WORKDIR /opt/protoc-gen-es
+COPY codegen/package.json codegen/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY --from=build /out/ /usr/local/bin/
-ENV HOME=/tmp
+ENV HOME=/tmp PATH=/opt/protoc-gen-es/node_modules/.bin:$PATH
 USER 10001:10001
 WORKDIR /workspace
 ENTRYPOINT ["buf"]

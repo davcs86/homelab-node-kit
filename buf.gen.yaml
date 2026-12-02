@@ -9,3 +9,12 @@ plugins:
   - local: protoc-gen-nodekit
     out: go
     opt: module=github.com/davcs86/homelab-node-kit/go
+  - local: protoc-gen-es
+    out: ui/packages/node-kit-server/src/gen
+    opt: [target=ts, import_extension=js]
+    include_imports: true
+    types: [nodekit.auth.v1, nodekit.identity.v1]
+  - local: protoc-gen-nodekit
+    out: ui/packages/node-kit-server/src
+    opt: [module=github.com/davcs86/homelab-node-kit/go, emit=ts]
+    types: [nodekit.auth.v1, nodekit.identity.v1]

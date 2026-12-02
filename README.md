@@ -6,7 +6,7 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 |---|---|
 | `proto/nodekit/auth/v1/options.proto` | Options every RPC carries: `access` (a permission, `public`, `service`, or `authenticated` for any signed-in user; `resource_type` marks a list method), `mcp_tool`, and the `resource` field option |
 | `go/` | The Go module `github.com/davcs86/homelab-node-kit/go` |
-| `go/cmd/protoc-gen-nodekit/` | Protobuf plugin that writes `permissions.gen.go`, `permissions.gen.ts` and `mcp_tools.gen.json` per package |
+| `go/cmd/protoc-gen-nodekit/` | Protobuf plugin that writes `permissions.gen.go`, `permissions.gen.ts` and `mcp_tools.gen.json` per package; with `emit=ts`, only `permissions.gen.ts` |
 | `go/rpc/` | The Connect interceptor chain: every call is authenticated, validated and authorized against the generated access table, and logged as one JSON line |
 | `go/principal/`, `go/acl/` | The caller type; `roles.yaml` (roles, scopes, service permissions) and its generated role migration, assignments, per-resource grants, and the `Authorizer` the chain asks, read from the database on every call |
 | `go/identity/`, `go/session/` | Identity sources (`identity/local/`: argon2id passwords) and user lookup by `(issuer, subject)`; sessions and personal access tokens stored as SHA-256 hashes; the session authenticator accepts a session only beside the internal token (`rpc.InternalTokenAuthenticator`, the one source of the internal service principal) |
@@ -15,7 +15,7 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `go/store/`, `go/migrate/` | The database as one writer and a read-only pool (SQLite under `store/sqlite/`), and the runner that applies numbered SQL files from independent streams, each with its own version row; `migrate/kit/` is the kit's own stream, run before the tenant's |
 | `go/app/`, `go/config/`, `go/health/` | Entry point (`serve`, `admin`, `migrate`), environment loading, `/healthz` |
 | `go/internal/refsvc/` | Reference service the kit's own tests run against, served in memory; its generated code is committed under `gen/` |
-| `codegen/Dockerfile` | The codegen image: buf and every plugin, pinned once |
+| `codegen/Dockerfile` | The codegen image: buf and every plugin, pinned once (`protoc-gen-es` by `codegen/package-lock.json`) |
 | `go/cmd/nodekit/`, `go/scaffold/` | The scaffolder: `nodekit new`, `add`, `check`, `upgrade`, `gen`; templates under `go/scaffold/templates/`, the edge manifest schema vendored under `go/scaffold/edgeschema/` |
 | `testdata/configs/` | The covering set of `nodekit.yaml` files that CI generates tenants from |
 
@@ -61,11 +61,12 @@ Through the codegen image, from the repository root:
 docker build -f codegen/Dockerfile -t nodekit-codegen .
 run() { docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" nodekit-codegen "$@"; }
 run lint
-rm -rf go/gen go/internal/refsvc/gen && run generate
+rm -rf go/gen go/internal/refsvc/gen ui/packages/node-kit-server/src/gen && run generate
 ```
 
-Without Docker, install buf and the plugins at the versions in `codegen/Dockerfile`, put them and
-`go install ./cmd/protoc-gen-nodekit` (from `go/`) on `PATH`, and run `buf lint` and `buf generate`.
+Without Docker, install buf and the plugins at the versions in `codegen/Dockerfile`, put them,
+`go install ./cmd/protoc-gen-nodekit` (from `go/`) and `codegen/node_modules/.bin` (after
+`npm ci --prefix codegen`, Node 24) on `PATH`, and run `buf lint` and `buf generate`.
 
 Generated code is committed; CI regenerates it and fails on any difference.
 

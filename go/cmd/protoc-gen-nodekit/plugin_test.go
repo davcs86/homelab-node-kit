@@ -147,6 +147,19 @@ func TestPermissionConstantsGenerated(t *testing.T) {
 	}
 }
 
+func TestEmitTSWritesOnlyTypeScript(t *testing.T) {
+	files, err := runWith(t, "paths=source_relative,emit=ts", testFile(method("Read", "Empty", perm("report:read"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || !strings.Contains(files["test/v1/permissions.gen.ts"], `export const PermReportRead = "report:read";`) {
+		t.Fatalf("emit=ts wrote %v", files)
+	}
+	if _, err := runWith(t, "paths=source_relative,emit=go", testFile(method("Read", "Empty", perm("report:read")))); err == nil {
+		t.Fatal("an unknown emit value was accepted")
+	}
+}
+
 func TestMCPToolSchemaFromMessage(t *testing.T) {
 	m := method("CreateThing", "SampleRequest", perm("thing:write"))
 	m.Options = withTool(m.Options, "Create a thing.")
@@ -240,7 +253,12 @@ func TestListResourceTypeRecorded(t *testing.T) {
 // generated files by name.
 func run(t *testing.T, f *descriptorpb.FileDescriptorProto) (map[string]string, error) {
 	t.Helper()
-	req := &pluginpb.CodeGeneratorRequest{FileToGenerate: []string{f.GetName()}, Parameter: proto.String("paths=source_relative")}
+	return runWith(t, "paths=source_relative", f)
+}
+
+func runWith(t *testing.T, param string, f *descriptorpb.FileDescriptorProto) (map[string]string, error) {
+	t.Helper()
+	req := &pluginpb.CodeGeneratorRequest{FileToGenerate: []string{f.GetName()}, Parameter: proto.String(param)}
 	seen := map[string]bool{}
 	var add func(fd protoreflect.FileDescriptor)
 	add = func(fd protoreflect.FileDescriptor) {

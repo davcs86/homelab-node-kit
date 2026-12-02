@@ -54,11 +54,19 @@ func respond(in []byte) *pluginpb.CodeGeneratorResponse {
 	if err := proto.Unmarshal(in, req); err != nil {
 		return fail(err)
 	}
-	gen, err := protogen.Options{}.New(req)
+	var tsOnly bool
+	opts := protogen.Options{ParamFunc: func(name, value string) error {
+		if name == "emit" && value == "ts" {
+			tsOnly = true
+			return nil
+		}
+		return fmt.Errorf("unknown parameter %s=%s; the plugin's own parameter is emit=ts", name, value)
+	}}
+	gen, err := opts.New(req)
 	if err != nil {
 		return fail(err)
 	}
-	if err := generate(gen); err != nil {
+	if err := generate(gen, tsOnly); err != nil {
 		gen.Error(err)
 	}
 	return gen.Response()
@@ -85,7 +93,8 @@ type goPackage struct {
 	tools      []tool
 }
 
-func generate(gen *protogen.Plugin) error {
+// generate writes every file per package, or with tsOnly only permissions.gen.ts.
+func generate(gen *protogen.Plugin, tsOnly bool) error {
 	gen.SupportedFeatures = uint64(pluginpb.CodeGeneratorResponse_FEATURE_PROTO3_OPTIONAL)
 	if err := checkResourcePlacement(gen.Files); err != nil {
 		return err
@@ -106,6 +115,10 @@ func generate(gen *protogen.Plugin) error {
 		}
 	}
 	for _, p := range pkgs {
+		if tsOnly {
+			p.writeTS(gen)
+			continue
+		}
 		if err := p.write(gen); err != nil {
 			return err
 		}
@@ -146,13 +159,29 @@ func (p *goPackage) add(f *protogen.File) error {
 	return nil
 }
 
-func (p *goPackage) write(gen *protogen.Plugin) error {
+func (p *goPackage) constNames() []string {
 	consts := make([]string, 0, len(p.perms))
 	for c := range p.perms {
 		consts = append(consts, c)
 	}
 	slices.Sort(consts)
+	return consts
+}
 
+func (p *goPackage) writeTS(gen *protogen.Plugin) {
+	consts := p.constNames()
+	ts := gen.NewGeneratedFile(p.dir+"/permissions.gen.ts", "")
+	ts.P(header)
+	for _, c := range consts {
+		ts.P("export const ", c, " = ", strconv.Quote(p.perms[c]), ";")
+	}
+	if len(consts) == 0 {
+		ts.P("export {};")
+	}
+}
+
+func (p *goPackage) write(gen *protogen.Plugin) error {
+	consts := p.constNames()
 	g := gen.NewGeneratedFile(p.dir+"/permissions.gen.go", p.importPath)
 	g.P(header)
 	g.P("package ", p.name)
@@ -169,14 +198,7 @@ func (p *goPackage) write(gen *protogen.Plugin) error {
 	}
 	g.P("}")
 
-	ts := gen.NewGeneratedFile(p.dir+"/permissions.gen.ts", "")
-	ts.P(header)
-	for _, c := range consts {
-		ts.P("export const ", c, " = ", strconv.Quote(p.perms[c]), ";")
-	}
-	if len(consts) == 0 {
-		ts.P("export {};")
-	}
+	p.writeTS(gen)
 
 	tools := p.tools
 	if tools == nil {

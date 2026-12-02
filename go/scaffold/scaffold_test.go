@@ -783,7 +783,8 @@ func TestVendoredCopiesMatchKit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, line := range strings.Split(string(codegen), "\n") {
-		if strings.HasPrefix(line, "FROM ") {
+		// The API builds with the codegen image's Go toolchain; their runtime stages differ.
+		if strings.HasPrefix(line, "FROM golang:") {
 			image := strings.Fields(line)[1]
 			if !bytes.Contains(dockerfile, []byte(image)) {
 				t.Errorf("api/Dockerfile does not use the kit's pinned %s", image)

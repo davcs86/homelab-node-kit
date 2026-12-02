@@ -35,7 +35,7 @@ jobs:
             nodekit-codegen breaking --against /base
       - name: Generated code is fresh
         run: |
-          rm -rf go/gen go/internal/refsvc/gen
+          rm -rf go/gen go/internal/refsvc/gen ui/packages/node-kit-server/src/gen
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" nodekit-codegen generate
           git add --intent-to-add --all
           git diff --exit-code
