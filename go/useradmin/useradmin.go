@@ -75,14 +75,27 @@ type Admin struct {
 	db    *store.DB
 	roles acl.RoleSet
 	log   *slog.Logger
+	// noLocalSignIn: nobody signs in with a password, so a local user's assigned roles manage nothing.
+	noLocalSignIn bool
 }
 
+// Option configures New.
+type Option func(*Admin)
+
+// WithoutLocalSignIn is for a service where password sign-in is off (AUTH_MODE oidc, or no local source): the
+// lock-out guard then counts only directory users, by the roles their last sign-in recorded.
+func WithoutLocalSignIn() Option { return func(a *Admin) { a.noLocalSignIn = true } }
+
 // New returns the operations over db; a nil log discards the audit lines.
-func New(db *store.DB, roles acl.RoleSet, log *slog.Logger) *Admin {
+func New(db *store.DB, roles acl.RoleSet, log *slog.Logger, opts ...Option) *Admin {
 	if log == nil {
 		log = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
-	return &Admin{db: db, roles: roles, log: log}
+	a := &Admin{db: db, roles: roles, log: log}
+	for _, o := range opts {
+		o(a)
+	}
+	return a
 }
 
 // User is a user with their roles (acl.UserRoles).
@@ -335,14 +348,14 @@ func (a *Admin) guarded(ctx context.Context, change func(*sql.Tx) error) (err er
 	if err = a.db.LockTx(ctx, tx, guardLock); err != nil {
 		return err
 	}
-	before, err := managers(ctx, tx)
+	before, err := managers(ctx, tx, a.noLocalSignIn)
 	if err != nil {
 		return err
 	}
 	if err = change(tx); err != nil {
 		return err
 	}
-	after, err := managers(ctx, tx)
+	after, err := managers(ctx, tx, a.noLocalSignIn)
 	if err != nil {
 		return err
 	}
@@ -355,12 +368,12 @@ func (a *Admin) guarded(ctx context.Context, change func(*sql.Tx) error) (err er
 	return nil
 }
 
-// managers counts enabled users holding the users-manage permission: a local user through assigned roles, a
-// directory user through the roles their groups gave at their last sign-in (acl.UserRoles).
-func managers(ctx context.Context, tx *sql.Tx) (int, error) {
+// managers counts enabled users holding users-manage: local users by assigned roles (none when directoryOnly),
+// directory users by the roles their last sign-in recorded (acl.UserRoles).
+func managers(ctx context.Context, tx *sql.Tx, directoryOnly bool) (int, error) {
 	var n int
 	err := tx.QueryRowContext(ctx, `SELECT count(DISTINCT r.user_id) FROM (
-			SELECT a.user_id, a.role FROM assignments a WHERE NOT EXISTS (
+			SELECT a.user_id, a.role FROM assignments a WHERE NOT $2 AND NOT EXISTS (
 				SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.issuer <> 'local')
 			UNION ALL
 			SELECT d.user_id, d.role FROM directory_roles d WHERE EXISTS (
@@ -369,7 +382,7 @@ func managers(ctx context.Context, tx *sql.Tx) (int, error) {
 		JOIN role_permissions rp ON rp.role = r.role
 		JOIN users u ON u.id = r.user_id
 		WHERE rp.permission = $1 AND u.disabled = FALSE`,
-		identityv1.PermNodekitUsersManage).Scan(&n)
+		identityv1.PermNodekitUsersManage, directoryOnly).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("useradmin: count managers: %w", err)
 	}

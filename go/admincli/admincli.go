@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/acl"
 	"github.com/davcs86/homelab-node-kit/go/identity"
 	"github.com/davcs86/homelab-node-kit/go/identity/local"
+	"github.com/davcs86/homelab-node-kit/go/identity/sessionsvc"
 	"github.com/davcs86/homelab-node-kit/go/store"
 	"github.com/davcs86/homelab-node-kit/go/useradmin"
 )
@@ -44,6 +46,18 @@ type Env struct {
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
+	// Sources are the identity sources compiled in and AuthMode is AUTH_MODE; unset, password sign-in is assumed on.
+	Sources  []string
+	AuthMode string
+}
+
+// errNoLocalSignIn refuses a local password where nobody signs in with one.
+var errNoLocalSignIn = errors.New("admin: password sign-in is off here (no local identity source, or AUTH_MODE is " +
+	"oidc): people sign in through the provider; use create-external or link")
+
+// localSignIn reports whether anyone can sign in with a password.
+func (e Env) localSignIn() bool {
+	return (e.Sources == nil || slices.Contains(e.Sources, "local")) && e.AuthMode != sessionsvc.AuthModeOIDC
 }
 
 var errUsage = errors.New("admin: invalid arguments; see usage")
@@ -63,7 +77,11 @@ func ops(env Env) *useradmin.Admin {
 	if w == nil {
 		w = io.Discard
 	}
-	return useradmin.New(env.DB, env.Roles, slog.New(slog.NewJSONHandler(w, nil)))
+	var opts []useradmin.Option
+	if !env.localSignIn() {
+		opts = append(opts, useradmin.WithoutLocalSignIn())
+	}
+	return useradmin.New(env.DB, env.Roles, slog.New(slog.NewJSONHandler(w, nil)), opts...)
 }
 
 // Run runs the verb in args, which excludes the word "admin".
@@ -80,6 +98,9 @@ func run(ctx context.Context, env Env, args []string) error {
 		return errUsage
 	}
 	verb, rest := args[0], args[1:]
+	if (verb == "create" || verb == "reset-password") && !env.localSignIn() {
+		return errNoLocalSignIn
+	}
 	switch verb {
 	case "create":
 		return create(ctx, env, rest)

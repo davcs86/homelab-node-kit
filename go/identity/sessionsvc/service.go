@@ -83,7 +83,11 @@ func New(db *store.DB, source *local.Source, sessions *session.Manager, roles ac
 	if db == nil || source == nil || sessions == nil || log == nil {
 		return nil, errors.New("sessionsvc: the service needs a database, the local source, the session manager and a logger")
 	}
-	s := &Service{db: db, source: source, sessions: sessions, roles: roles, admin: useradmin.New(db, roles, log), log: log,
+	var adminOpts []useradmin.Option
+	if authMode == AuthModeOIDC {
+		adminOpts = append(adminOpts, useradmin.WithoutLocalSignIn())
+	}
+	s := &Service{db: db, source: source, sessions: sessions, roles: roles, admin: useradmin.New(db, roles, log, adminOpts...), log: log,
 		limit: newLimiter(maxTrackedKeys), now: time.Now}
 	switch authMode {
 	case AuthModeLocal:

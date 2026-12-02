@@ -18,15 +18,19 @@ import (
 	"github.com/davcs86/homelab-node-kit/go/principal"
 	"github.com/davcs86/homelab-node-kit/go/session"
 	"github.com/davcs86/homelab-node-kit/go/store"
+	"github.com/davcs86/homelab-node-kit/go/useradmin"
 )
 
 var pw = strings.Repeat("stdin-secret-", 2)
 
 type cli struct {
-	db     *store.DB
-	rs     acl.RoleSet
-	stdout bytes.Buffer
-	stderr bytes.Buffer
+	// sources and mode, when set, are the tenant's identity sources and AUTH_MODE.
+	sources []string
+	mode    string
+	db      *store.DB
+	rs      acl.RoleSet
+	stdout  bytes.Buffer
+	stderr  bytes.Buffer
 }
 
 func newCLI(t *testing.T) *cli {
@@ -39,6 +43,7 @@ func (c *cli) run(stdin string, args ...string) error {
 	c.stderr.Reset()
 	return admincli.Run(context.Background(), admincli.Env{
 		DB: c.db, Roles: c.rs, Stdin: strings.NewReader(stdin), Stdout: &c.stdout, Stderr: &c.stderr,
+		Sources: c.sources, AuthMode: c.mode,
 	}, args)
 }
 
@@ -266,5 +271,51 @@ func TestExternalUserAndLink(t *testing.T) {
 	}
 	if out := c.must(t, "", "list"); !regexp.MustCompile(`(?m)^cy +enabled +directory +reader$`).MatchString(out) {
 		t.Fatalf("after a sign-in gave reader:\n%s", out)
+	}
+}
+
+// TestWithoutLocalSignInTheCLICreatesNoPassword: in a tenant where nobody signs in with a password, create and
+// reset-password are refused saying why; create-external, link, disable, enable and list still work, and the last
+// directory administrator cannot be disabled while only a local one remains.
+func TestWithoutLocalSignInTheCLICreatesNoPassword(t *testing.T) {
+	const iss = "https://sso.example.test"
+	for name, env := range map[string]struct {
+		sources []string
+		mode    string
+	}{
+		"sso only":             {[]string{"sso"}, "oidc"},
+		"both, AUTH_MODE oidc": {[]string{"local", "sso"}, "oidc"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, rs := kittest.OpenWith(t, kittest.AdminRolesYAML)
+			c := &cli{db: db, rs: rs, sources: env.sources, mode: env.mode}
+			// A local administrator from before, who can no longer sign in.
+			if _, err := local.Create(context.Background(), db, "ana", pw, "admin"); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"create", "bo", "--role", "admin"}, {"reset-password", "ana"}} {
+				err := c.run(pw+"\n", args...)
+				if err == nil || !strings.Contains(err.Error(), "password sign-in is off") {
+					t.Errorf("%v: %v, want a refusal naming why", args, err)
+				}
+			}
+			c.must(t, "", "create-external", "dm", "--issuer", iss, "--subject", "s-dm")
+			c.must(t, "", "create-external", "dn", "--issuer", iss, "--subject", "s-dn")
+			for _, who := range []string{"dm", "dn"} {
+				if _, err := db.Writer().Exec(`INSERT INTO directory_roles (user_id, role) SELECT id, 'admin' FROM users WHERE username = $1`, who); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.must(t, "", "link", "ana", "--issuer", iss, "--subject", "s-ana")
+			c.must(t, "", "disable", "dn")
+			if err := c.run("", "disable", "dm"); err == nil || !errors.Is(err, useradmin.ErrLastManager) {
+				t.Fatalf("disabling the last directory administrator: %v", err)
+			}
+			c.must(t, "", "enable", "dn")
+			c.must(t, "", "disable", "dm")
+			if out := c.must(t, "", "list"); !strings.Contains(out, "dm") || !strings.Contains(out, "disabled") {
+				t.Fatalf("list:\n%s", out)
+			}
+		})
 	}
 }

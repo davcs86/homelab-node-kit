@@ -52,7 +52,11 @@ func New(db *store.DB, roles acl.RoleSet, authMode string, log *slog.Logger) (*S
 		return nil, fmt.Errorf("adminsvc: AUTH_MODE must be one of %s, %s or %s",
 			sessionsvc.AuthModeLocal, sessionsvc.AuthModeBoth, sessionsvc.AuthModeOIDC)
 	}
-	return &Service{ops: useradmin.New(db, roles, log), roles: roles, tokens: session.NewTokens(db), authMode: authMode, log: log}, nil
+	var opts []useradmin.Option
+	if authMode == sessionsvc.AuthModeOIDC {
+		opts = append(opts, useradmin.WithoutLocalSignIn())
+	}
+	return &Service{ops: useradmin.New(db, roles, log, opts...), roles: roles, tokens: session.NewTokens(db), authMode: authMode, log: log}, nil
 }
 
 func (s *Service) ListUsers(ctx context.Context, req *connect.Request[identityv1.ListUsersRequest]) (*connect.Response[identityv1.ListUsersResponse], error) {

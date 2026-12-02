@@ -405,3 +405,31 @@ func TestLinkSignedIn(t *testing.T) {
 		t.Fatalf("a second identity from the same issuer: %v", err)
 	}
 }
+
+// TestWithoutLocalSignInOnlyDirectoryManagersCount: when nobody can sign in with a password, a local user's assigned
+// managing role counts for nothing, so the last directory administrator cannot be disabled while only such a local
+// user remains; a second directory administrator lets it.
+func TestWithoutLocalSignInOnlyDirectoryManagersCount(t *testing.T) {
+	db, rs := kittest.OpenWith(t, kittest.AdminRolesYAML)
+	ctx := context.Background()
+	admin := useradmin.New(db, rs, nil, useradmin.WithoutLocalSignIn())
+	host := useradmin.HostOperator
+	create(t, db, "ana", "admin")
+	dm := signIn(t, admin, "dm", "t-admin")
+	if err := admin.SetDisabled(ctx, host, dm, true); !errors.Is(err, useradmin.ErrLastManager) {
+		t.Fatalf("disabling the last directory administrator beside a local one: %v", err)
+	}
+	signIn(t, admin, "dn", "t-admin")
+	if err := admin.SetDisabled(ctx, host, dm, true); err != nil {
+		t.Fatalf("disabling one of two directory administrators: %v", err)
+	}
+	// With password sign-in available, the local administrator counts.
+	both := useradmin.New(db, rs, nil)
+	dn, err := identity.FindUser(ctx, db, identity.Result{Issuer: "https://sso.example.test", Subject: "dn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := both.SetDisabled(ctx, host, dn, true); err != nil {
+		t.Fatalf("with password sign-in, the local administrator remains: %v", err)
+	}
+}
