@@ -532,8 +532,11 @@ func TestLimiterForgetsTheOldestKeyPastItsBound(t *testing.T) {
 	if len(l.keys) != 3 || l.keys["a"] != nil {
 		t.Fatalf("tracked %d keys, want 3 without the oldest", len(l.keys))
 	}
-	if !l.acquire(now, "a") || l.acquire(now, "d") {
-		t.Fatal("the forgotten key is limited or a tracked key is not")
+	if a, _ := l.acquire(now, "a"); !a {
+		t.Fatal("the forgotten key is limited")
+	}
+	if d, _ := l.acquire(now, "d"); d {
+		t.Fatal("a tracked key is not limited")
 	}
 }
 
@@ -546,7 +549,7 @@ func TestLimiterIsSafeForConcurrentUse(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			key := string(rune('a' + i%4))
-			if l.acquire(now, key, "shared") {
+			if ok, _ := l.acquire(now, key, "shared"); ok {
 				l.release(now, key, "shared")
 			}
 		}()

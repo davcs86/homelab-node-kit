@@ -175,10 +175,10 @@ func TestLDAPNoRoleGroupRefused(t *testing.T) {
 	if e.count(t, "directory_roles") != 0 || e.count(t, "users") != 1 {
 		t.Fatalf("roles %d, users %d: want the roles cleared and the user kept", e.count(t, "directory_roles"), e.count(t, "users"))
 	}
-	// Outside the tenant's group, its role groups count for nothing.
+	// Outside the tenant's group, its role groups count for nothing: answered as a wrong password.
 	e.setGroups("ana", pw, "ref-editor")
 	_, err = e.signIn("ana", pw, "192.0.2.1")
-	wantCode(t, err, connect.CodePermissionDenied)
+	wantCode(t, err, connect.CodeUnauthenticated)
 	// A newcomer without a role group gets no account.
 	bob := e.person("bob", "ref")
 	before := e.wrote(t)
@@ -187,7 +187,7 @@ func TestLDAPNoRoleGroupRefused(t *testing.T) {
 	if e.wrote(t) != before {
 		t.Fatal("a refused newcomer wrote rows")
 	}
-	if a := e.audits(t, "ProvisionUser"); len(a) != 4 || a[1]["outcome"] != "no_role" || a[3]["outcome"] != "no_role" {
+	if a := e.audits(t, "ProvisionUser"); len(a) != 3 || a[1]["outcome"] != "no_role" || a[2]["outcome"] != "no_role" {
 		t.Fatalf("audits %v", a)
 	}
 }
@@ -337,10 +337,10 @@ func TestLDAPRolesChangeAtTheNextSignIn(t *testing.T) {
 	if who, err := e.whoAmI(first); err != nil || !slices.Equal(who.GetRoles(), []string{"admin"}) {
 		t.Fatalf("the earlier session after the next sign-in: %+v, %v", who, err)
 	}
-	// Removed from the tenant: the next sign-in clears the roles of every session.
+	// Removed from the tenant: the next sign-in attempt clears the roles of every session.
 	e.setGroups("ana", pw)
 	_, err := e.signIn("ana", pw, "192.0.2.1")
-	wantCode(t, err, connect.CodePermissionDenied)
+	wantCode(t, err, connect.CodeUnauthenticated)
 	if who, err := e.whoAmI(first); err != nil || len(who.GetRoles()) != 0 {
 		t.Fatalf("%+v, %v; want a session holding no role", who, err)
 	}
@@ -409,4 +409,128 @@ func TestLDAPOnlyHasNoLocalPasswords(t *testing.T) {
 	o := newLDAPEnv(t, AuthModeOIDC, "", false)
 	_, err = o.signIn("ana", pw, "192.0.2.1")
 	wantCode(t, err, connect.CodeFailedPrecondition)
+}
+
+// TestLDAPOutsideTheTenantAnswersAsAWrongPassword: a person removed from the tenant's group gets the wrong-password
+// answer, byte for byte, right password or not, is never bound as, and the account linked to them loses its roles.
+func TestLDAPOutsideTheTenantAnswersAsAWrongPassword(t *testing.T) {
+	e := newLDAPEnv(t, AuthModeLocal, "", false)
+	pw := e.person("ana", "ref", "ref-editor")
+	token := e.mustSignIn(t, "ana", pw, "192.0.2.1")
+	e.setGroups("ana", pw, "ref-editor")
+	var answers []string
+	for _, try := range []string{pw, pw + "-wrong"} {
+		before := e.dir.Binds()
+		_, err := e.signIn("ana", try, "192.0.2.2")
+		wantCode(t, err, connect.CodeUnauthenticated)
+		answers = append(answers, err.Error())
+		for _, b := range e.dir.Binds()[len(before):] {
+			if b.DN == ldapDN("ana") {
+				t.Fatal("a person outside the tenant was bound as")
+			}
+		}
+	}
+	_, unknown := e.signIn("nobody", pw, "192.0.2.3")
+	if answers[0] != answers[1] || answers[0] != unknown.Error() {
+		t.Fatalf("answers %q, %q; unknown user %q", answers[0], answers[1], unknown)
+	}
+	if e.count(t, "directory_roles") != 0 {
+		t.Fatal("the linked account kept its roles")
+	}
+	if who, err := e.whoAmI(token); err != nil || len(who.GetRoles()) != 0 {
+		t.Fatalf("the earlier session: %+v, %v", who, err)
+	}
+	if a := e.audits(t, "SignIn"); len(a) != 3 || a[0]["outcome"] != "not_in_tenant" || a[1]["outcome"] != "not_in_tenant" {
+		t.Fatalf("audits %v", a)
+	}
+	// Someone outside the tenant with no account here gets nothing written.
+	before := e.wrote(t)
+	bob := e.person("bob", "ref-admin")
+	_, err := e.signIn("bob", bob, "192.0.2.4")
+	wantCode(t, err, connect.CodeUnauthenticated)
+	if e.wrote(t) != before {
+		t.Fatal("a stranger outside the tenant wrote rows")
+	}
+}
+
+// TestLDAPOutageAfterAPasswordWasCheckedStillCounts: an attempt leaves the failure count only when no password was
+// checked for it, neither a local one nor the person's at the directory.
+func TestLDAPOutageAfterAPasswordWasCheckedStillCounts(t *testing.T) {
+	t.Run("a local password was checked first", func(t *testing.T) {
+		e := newLDAPEnv(t, AuthModeLocal, "", true)
+		if _, err := local.Create(context.Background(), e.db, "ana", anaPassword, "editor"); err != nil {
+			t.Fatal(err)
+		}
+		e.dir.Stop()
+		for range maxFailures {
+			_, err := e.signIn("ana", "a wrong password, long enough", "192.0.2.1")
+			wantCode(t, err, connect.CodeUnavailable)
+		}
+		_, err := e.signIn("ana", anaPassword, "192.0.2.1")
+		wantCode(t, err, connect.CodeResourceExhausted)
+	})
+	t.Run("the person's password reached the directory", func(t *testing.T) {
+		e := newLDAPEnv(t, AuthModeLocal, "", false)
+		pw := e.person("ana", "ref", "ref-editor")
+		e.dir.Fail(ldaptest.Failure{BindDN: ldapDN("ana"), Code: goldap.LDAPResultUnwillingToPerform})
+		for range maxFailures {
+			_, err := e.signIn("ana", pw, "192.0.2.1")
+			wantCode(t, err, connect.CodeUnavailable)
+		}
+		_, err := e.signIn("ana", pw, "192.0.2.1")
+		wantCode(t, err, connect.CodeResourceExhausted)
+	})
+}
+
+// TestLDAPUnavailableLogsNoDirectoryText: the warning names the kit's reason and the kind of failure, never the
+// directory's own message, which can hold a person's DN.
+func TestLDAPUnavailableLogsNoDirectoryText(t *testing.T) {
+	e := newLDAPEnv(t, AuthModeLocal, "", false)
+	pw := e.person("ana", "ref", "ref-editor")
+	e.dir.Fail(ldaptest.Failure{Search: true, Code: goldap.LDAPResultOther, Message: "while reading " + ldapDN("ana")})
+	_, err := e.signIn("ana", pw, "192.0.2.1")
+	wantCode(t, err, connect.CodeUnavailable)
+	logs := e.logs.String()
+	if strings.Contains(logs, "while reading") || strings.Contains(logs, ldapDN("ana")) {
+		t.Fatalf("the directory's text reached the log: %s", logs)
+	}
+	if !strings.Contains(logs, `"reason":"search"`) || !strings.Contains(logs, `"class":"ldap_result_80"`) {
+		t.Fatalf("no reason and class: %s", logs)
+	}
+}
+
+// TestThrottledSignInsAreAuditedOncePerWindow: a spray past the limit writes one too_many line per key and window.
+func TestThrottledSignInsAreAuditedOncePerWindow(t *testing.T) {
+	e := newLDAPEnv(t, AuthModeLocal, "", false)
+	for range maxFailures + 5 {
+		_, _ = e.signIn("ana", "wrong", "192.0.2.1")
+	}
+	count := func() (n int) {
+		for _, a := range e.audits(t, "SignIn") {
+			if a["outcome"] == "too_many" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("%d too_many lines, want 1", n)
+	}
+	e.clock.advance(failureWindow)
+	for range maxFailures + 2 {
+		_, _ = e.signIn("ana", "wrong", "192.0.2.1")
+	}
+	if n := count(); n != 2 {
+		t.Fatalf("%d too_many lines after a new window, want 2", n)
+	}
+}
+
+// TestLDAPNoRoleAnswersAsSingleSignOn: both external sources refuse a person without a role group alike.
+func TestLDAPNoRoleAnswersAsSingleSignOn(t *testing.T) {
+	e := newLDAPEnv(t, AuthModeLocal, "", false)
+	pw := e.person("ana", "ref")
+	_, err := e.signIn("ana", pw, "192.0.2.1")
+	if want := errNoRole(); connect.CodeOf(err) != connect.CodeOf(want) || err.Error() != want.Error() {
+		t.Fatalf("err %v, want %v", err, want)
+	}
 }

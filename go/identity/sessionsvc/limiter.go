@@ -27,6 +27,8 @@ type limiter struct {
 type attempts struct {
 	key string
 	at  []time.Time
+	// reported is when a refusal for this key was last reported; one report per failureWindow.
+	reported time.Time
 }
 
 func newLimiter(maxKeys int) *limiter {
@@ -34,13 +36,18 @@ func newLimiter(maxKeys int) *limiter {
 }
 
 // acquire records an attempt at now against every key, unless one of them already holds
-// maxFailures within failureWindow; then it records nothing and returns false.
-func (l *limiter) acquire(now time.Time, keys ...string) bool {
+// maxFailures within failureWindow; then it records nothing and returns false, with report set for the first such
+// refusal of that key in a window.
+func (l *limiter) acquire(now time.Time, keys ...string) (ok, report bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, k := range keys {
-		if e, ok := l.keys[k]; ok && l.prune(e, now) >= maxFailures {
-			return false
+		if e, found := l.keys[k]; found && l.prune(e, now) >= maxFailures {
+			a := e.Value.(*attempts)
+			if report = a.reported.IsZero() || !now.Before(a.reported.Add(failureWindow)); report {
+				a.reported = now
+			}
+			return false, report
 		}
 	}
 	for _, k := range keys {
@@ -56,7 +63,7 @@ func (l *limiter) acquire(now time.Time, keys ...string) bool {
 	for len(l.keys) > l.max {
 		l.remove(l.order.Front())
 	}
-	return true
+	return true, false
 }
 
 // release withdraws the attempt acquire recorded at at, because it succeeded.

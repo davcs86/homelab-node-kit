@@ -174,8 +174,11 @@ func (s *Service) SignIn(ctx context.Context, req *connect.Request[identityv1.Si
 	m := req.Msg
 	keys := []string{"address:" + m.GetClientAddress(), usernameKey(m.GetUsername())}
 	at := s.now()
-	if !s.limit.acquire(at, keys...) {
-		s.auditSignIn(ctx, m.GetUsername(), "too_many")
+	if ok, report := s.limit.acquire(at, keys...); !ok {
+		// One line per key and window: a spray past the limit is not amplified into the log.
+		if report {
+			s.auditSignIn(ctx, m.GetUsername(), "too_many")
+		}
 		return nil, errTooMany()
 	}
 	err := identity.ErrInvalidCredentials
@@ -196,7 +199,7 @@ func (s *Service) SignIn(ctx context.Context, req *connect.Request[identityv1.Si
 		s.auditSignIn(ctx, m.GetUsername(), "invalid_credentials")
 		return nil, errSignIn()
 	}
-	return s.signInDirectory(ctx, m, at, keys)
+	return s.signInDirectory(ctx, m, at, keys, s.source != nil)
 }
 
 func (s *Service) signInLocal(ctx context.Context, res identity.Result, at time.Time, keys []string) (*connect.Response[identityv1.SignInResponse], error) {
@@ -217,22 +220,35 @@ func (s *Service) signInLocal(ctx context.Context, res identity.Result, at time.
 }
 
 // signInDirectory proves the password at the directory, then admits the person as a sign-in through the provider
-// would be: the groups' roles are recorded, and a person with none is refused.
-func (s *Service) signInDirectory(ctx context.Context, m *identityv1.SignInRequest, at time.Time, keys []string) (*connect.Response[identityv1.SignInResponse], error) {
+// would be: the groups' roles are recorded, and a person with none is refused. localChecked: a local password was
+// checked for this attempt first.
+func (s *Service) signInDirectory(ctx context.Context, m *identityv1.SignInRequest, at time.Time, keys []string, localChecked bool) (*connect.Response[identityv1.SignInResponse], error) {
 	res, err := s.ldap.Source.Authenticate(ctx, m.GetUsername(), m.GetPassword())
+	var outside *ldap.NotInTenantError
+	var down *ldap.UnavailableError
 	switch {
+	case errors.As(err, &outside):
+		// The directory says the person is not in the tenant: an account linked to them loses its roles.
+		_, aerr := identity.Admit(ctx, s.db, identity.Admission{Result: outside.Result, Accounts: identity.ExistingAccounts, Record: true})
+		if aerr != nil && !errors.Is(aerr, identity.ErrNoRole) && !errors.Is(aerr, identity.ErrNotLinked) && !errors.Is(aerr, identity.ErrDisabled) {
+			s.log.ErrorContext(ctx, "sessionsvc: clear the roles of a person outside the tenant failed", slog.String("error", aerr.Error()))
+		}
+		s.auditSignIn(ctx, m.GetUsername(), "not_in_tenant")
+		return nil, errSignIn()
 	case errors.Is(err, identity.ErrInvalidCredentials):
 		s.auditSignIn(ctx, m.GetUsername(), "invalid_credentials")
 		return nil, errSignIn()
-	case errors.Is(err, identity.ErrUnavailable):
-		// An outage is nobody's failed attempt.
-		s.limit.release(at, keys...)
-		reason := "unknown"
-		if u := (*ldap.UnavailableError)(nil); errors.As(err, &u) {
-			reason = u.Reason
+	case errors.As(err, &down):
+		// Only an attempt for which no password was checked leaves the failure count.
+		if !localChecked && !down.PasswordChecked {
+			s.limit.release(at, keys...)
 		}
-		s.log.WarnContext(ctx, "sessionsvc: directory unavailable", slog.String("reason", reason), slog.String("error", err.Error()))
-		s.auditSignIn(ctx, m.GetUsername(), "unavailable")
+		s.log.WarnContext(ctx, "sessionsvc: directory unavailable", slog.String("reason", down.Reason), slog.String("class", down.Class()))
+		outcome := "unavailable"
+		if down.Reason == "canceled" {
+			outcome = "canceled"
+		}
+		s.auditSignIn(ctx, m.GetUsername(), outcome)
 		return nil, errUnavailable()
 	case err != nil:
 		return nil, s.internal(ctx, "authenticate at the directory", err)
@@ -243,7 +259,7 @@ func (s *Service) signInDirectory(ctx context.Context, m *identityv1.SignInReque
 		return nil, connect.NewError(connect.CodeAlreadyExists,
 			errors.New("a user with this username exists; an administrator must link the directory account to it"))
 	case errors.Is(err, identity.ErrNoRole):
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("no role in this tenant: none of your groups grants one"))
+		return nil, errNoRole()
 	case errors.Is(err, identity.ErrDisabled), errors.Is(err, identity.ErrNotLinked),
 		errors.Is(err, identity.ErrNoUsername), errors.Is(err, identity.ErrUsernameFormat):
 		return nil, errNoAccess()
@@ -256,6 +272,11 @@ func (s *Service) signInDirectory(ctx context.Context, m *identityv1.SignInReque
 	}
 	s.limit.release(at, keys...)
 	return connect.NewResponse(&identityv1.SignInResponse{SessionToken: token, ExpiresAt: timestamppb.New(expires), User: user}), nil
+}
+
+// errNoRole is every external source's answer to a person proven but holding none of the tenant's role groups.
+func errNoRole() error {
+	return connect.NewError(connect.CodePermissionDenied, errors.New("no role in this tenant: none of your groups grants one"))
 }
 
 // errNoAccess is the one answer to a person who may not sign in here: no role group, not linked, disabled, or a
@@ -283,7 +304,7 @@ func (s *Service) CreateOIDCSession(ctx context.Context, req *connect.Request[id
 		return nil, connect.NewError(connect.CodeAlreadyExists,
 			errors.New("a user with this username exists; sign in with its password and link the account"))
 	case errors.Is(err, identity.ErrNoRole):
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("no role in this tenant: none of your groups grants one"))
+		return nil, errNoRole()
 	case errors.Is(err, identity.ErrDisabled), errors.Is(err, identity.ErrNotLinked),
 		errors.Is(err, identity.ErrNoUsername), errors.Is(err, identity.ErrUsernameFormat):
 		return nil, errNoAccess()
@@ -389,7 +410,7 @@ func (s *Service) ChangePassword(ctx context.Context, req *connect.Request[ident
 	}
 	key := usernameKey(p.Username)
 	at := s.now()
-	if !s.limit.acquire(at, key) {
+	if ok, _ := s.limit.acquire(at, key); !ok {
 		return nil, errTooMany()
 	}
 	res, err := s.source.Authenticate(ctx, p.Username, req.Msg.GetCurrentPassword())
