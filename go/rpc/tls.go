@@ -10,14 +10,16 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/davcs86/homelab-node-kit/go/principal"
 )
 
-// TLSConfig is mutual TLS between directly connected services: this side's key pair, the one CA
-// both sides trust, and the DNS SAN names whose holders the server admits.
+// TLSConfig is mutual TLS between directly connected services. CAFile is read once:
+// rotating the CA needs a restart.
 type TLSConfig struct {
 	CertFile, KeyFile, CAFile string
 	AllowedPeers              []string
@@ -31,6 +33,9 @@ type PeerAuthenticator struct {
 
 type peerConnKey struct{}
 
+// peerNamePattern is a lowercase DNS name: no wildcard, no trailing dot, labels of 1 to 63 characters.
+var peerNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
+
 var errPeerNotAllowed = errors.New("rpc: no single DNS SAN of the peer certificate is in AllowedPeers")
 
 // ConfigureServer makes srv require TLS 1.3 and a client certificate verified against CAFile
@@ -39,8 +44,13 @@ func (c TLSConfig) ConfigureServer(srv *http.Server, log *slog.Logger) (*PeerAut
 	if log == nil {
 		return nil, errors.New("rpc: a logger is required")
 	}
-	if slices.Contains(c.AllowedPeers, "") || slices.Contains(c.AllowedPeers, principal.InternalService) {
-		return nil, errors.New("rpc: TLS AllowedPeers holds an empty name or the internal service's name")
+	if srv.TLSConfig != nil {
+		return nil, errors.New("rpc: the server already has a TLSConfig; ConfigureServer would replace it")
+	}
+	for _, p := range c.AllowedPeers {
+		if len(p) > 253 || !peerNamePattern.MatchString(p) || p == principal.InternalService {
+			return nil, errors.New("rpc: TLS AllowedPeers holds a name that is not a lowercase DNS name, or the internal service's name")
+		}
 	}
 	pool, err := c.caPool()
 	if err != nil {
@@ -150,31 +160,62 @@ func (c TLSConfig) caPool() (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// keyPair re-reads its files at every handshake and keeps the last pair that loaded.
+// keyPair re-reads its files when either one's modification time or size changes, and keeps the
+// last pair that loaded and is within its validity period.
 type keyPair struct {
 	certFile, keyFile string
 	log               *slog.Logger
 
 	mu              sync.Mutex
+	stat            [2]fileStat // of certFile and keyFile when last read
 	certPEM, keyPEM []byte
 	cert            *tls.Certificate
 	failing         string // error class last logged; empty once a pair loads
 }
 
+type fileStat struct {
+	mod  time.Time
+	size int64
+}
+
+func statFile(name string) (fileStat, error) {
+	fi, err := os.Stat(name)
+	if err != nil {
+		return fileStat{}, err
+	}
+	return fileStat{fi.ModTime(), fi.Size()}, nil
+}
+
 func loadKeyPair(certFile, keyFile string, log *slog.Logger) (*keyPair, error) {
 	kp := &keyPair{certFile: certFile, keyFile: keyFile, log: log}
-	if kp.get() == nil {
-		return nil, errors.New("rpc: TLS CertFile and KeyFile do not load as a key pair")
+	if kp.get() != nil {
+		return kp, nil
 	}
-	return kp, nil
+	if kp.failing == "outside_validity" {
+		return nil, errors.New("rpc: TLS CertFile holds a certificate that is expired or not yet valid")
+	}
+	return nil, errors.New("rpc: TLS CertFile and KeyFile do not load as a key pair")
 }
 
 func (k *keyPair) get() *tls.Certificate {
+	certStat, err1 := statFile(k.certFile)
+	keyStat, err2 := statFile(k.keyFile)
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if err1 != nil || err2 != nil {
+		k.stat = [2]fileStat{}
+		k.fail("read_failed")
+		return k.cert
+	}
+	stat := [2]fileStat{certStat, keyStat}
+	if stat == k.stat {
+		return k.cert
+	}
+	k.stat = stat
 	certPEM, err1 := os.ReadFile(k.certFile)
 	keyPEM, err2 := os.ReadFile(k.keyFile)
 	if err1 != nil || err2 != nil {
+		k.stat = [2]fileStat{}
 		k.fail("read_failed")
 		return k.cert
 	}
@@ -190,6 +231,10 @@ func (k *keyPair) get() *tls.Certificate {
 		k.fail("invalid_pair")
 		return k.cert
 	}
+	if now := time.Now(); now.Before(pair.Leaf.NotBefore) || now.After(pair.Leaf.NotAfter) {
+		k.fail("outside_validity")
+		return k.cert
+	}
 	if k.cert != nil {
 		k.log.Info("tls: key pair reloaded", slog.String("setting", "CertFile, KeyFile"))
 	}
@@ -197,11 +242,14 @@ func (k *keyPair) get() *tls.Certificate {
 	return k.cert
 }
 
-// fail logs class once per run of failures; the error text is not logged, it may quote file bytes.
+// fail logs class, a read failure once per run; a bad pair is parsed, so logged, once per content.
+// The error text is not logged: it may quote file bytes. Before a pair loads it only records class.
 func (k *keyPair) fail(class string) {
-	if k.cert == nil || k.failing == class {
+	if class == "read_failed" && k.failing == class {
 		return
 	}
 	k.failing = class
-	k.log.Error("tls: key pair not reloaded, keeping the last one", slog.String("setting", "CertFile, KeyFile"), slog.String("error_class", class))
+	if k.cert != nil {
+		k.log.Error("tls: key pair not reloaded, keeping the last one", slog.String("setting", "CertFile, KeyFile"), slog.String("error_class", class))
+	}
 }

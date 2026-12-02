@@ -1,6 +1,7 @@
 package rpc_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -73,9 +74,10 @@ func newCA(t *testing.T) *testCA {
 }
 
 type leafOpts struct {
-	cn       string
-	dnsNames []string
-	notAfter time.Time
+	cn                  string
+	dnsNames            []string
+	notBefore, notAfter time.Time
+	eku                 []x509.ExtKeyUsage
 }
 
 // issue returns PEM cert and key for a leaf usable as client and server.
@@ -88,14 +90,20 @@ func (ca *testCA) issue(t *testing.T, o leafOpts) (certPEM, keyPEM []byte, seria
 	if o.notAfter.IsZero() {
 		o.notAfter = time.Now().Add(time.Hour)
 	}
+	if o.notBefore.IsZero() {
+		o.notBefore = time.Now().Add(-2 * time.Hour)
+	}
+	if o.eku == nil {
+		o.eku = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: nextSerial(),
 		Subject:      pkix.Name{CommonName: o.cn},
 		DNSNames:     o.dnsNames,
-		NotBefore:    time.Now().Add(-2 * time.Hour),
+		NotBefore:    o.notBefore,
 		NotAfter:     o.notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		ExtKeyUsage:  o.eku,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
@@ -234,13 +242,29 @@ func TestPeerNotInAllowListRefused(t *testing.T) {
 func TestBadClientCertificateRefused(t *testing.T) {
 	ca, other := newCA(t), newCA(t)
 	e := startTLS(t, ca.files(t, leafOpts{dnsNames: []string{serverName}}, peerName), testToken)
-	expired := ca.files(t, leafOpts{dnsNames: []string{peerName}, notAfter: time.Now().Add(-time.Minute)})
-	foreign := other.files(t, leafOpts{dnsNames: []string{peerName}})
-	foreign.CAFile = expired.CAFile // the client still trusts the server's CA
-	for name, cfg := range map[string]rpc.TLSConfig{"expired": expired, "another CA": foreign} {
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(ca.pem)
+	cases := map[string]struct {
+		ca *testCA
+		o  leafOpts
+	}{
+		"expired":             {ca, leafOpts{dnsNames: []string{peerName}, notAfter: time.Now().Add(-time.Minute)}},
+		"another CA":          {other, leafOpts{dnsNames: []string{peerName}}},
+		"serverAuth EKU only": {ca, leafOpts{dnsNames: []string{peerName}, eku: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}},
+	}
+	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			client := refv1connect.NewReportServiceClient(mtlsClient(t, cfg, serverName), e.url)
-			wantRefusedAtConnection(t, e, status(client))
+			// A hand-built client: ConfigureClient itself refuses an expired pair.
+			certPEM, keyPEM, _ := c.ca.issue(t, c.o)
+			pair, err := tls.X509KeyPair(certPEM, keyPEM)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+				RootCAs: pool, ServerName: serverName, Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13,
+			}}}
+			defer hc.CloseIdleConnections()
+			wantRefusedAtConnection(t, e, status(refv1connect.NewReportServiceClient(hc, e.url)))
 		})
 	}
 }
@@ -327,6 +351,8 @@ func TestPeerStillPassesValidateAndAuthorize(t *testing.T) {
 
 	wantCode(t, update(), connect.CodePermissionDenied)
 	wantCode(t, update("Authorization", "Bearer "+testToken), connect.CodePermissionDenied)
+	wantCode(t, update("Authorization", "Bearer "+strings.Repeat("f", len(testToken))), connect.CodeUnauthenticated)
+	wantCode(t, purge("Authorization", "Bearer "+strings.Repeat("f", len(testToken))), connect.CodeUnauthenticated)
 	_, err := client.UpdateReport(ctx, connect.NewRequest(&refv1.UpdateReportRequest{ReportId: "r1"}))
 	wantCode(t, err, connect.CodeInvalidArgument)
 	if n := e.svc.Calls(refv1connect.ReportServiceUpdateReportProcedure); n != 0 {
@@ -368,6 +394,22 @@ func TestConfigureRefusesBadSettings(t *testing.T) {
 	}{
 		{"internal peer", "AllowedPeers", func(c *rpc.TLSConfig) { c.AllowedPeers = []string{peerName, principal.InternalService} }},
 		{"empty peer", "AllowedPeers", func(c *rpc.TLSConfig) { c.AllowedPeers = []string{""} }},
+		{"uppercase peer", "AllowedPeers", func(c *rpc.TLSConfig) { c.AllowedPeers = []string{"Billing.home"} }},
+		{"trailing dot", "AllowedPeers", func(c *rpc.TLSConfig) { c.AllowedPeers = []string{"billing.home."} }},
+		{"wildcard", "AllowedPeers", func(c *rpc.TLSConfig) { c.AllowedPeers = []string{"*.home"} }},
+		{"space", "AllowedPeers", func(c *rpc.TLSConfig) { c.AllowedPeers = []string{"billing home"} }},
+		{"underscore", "AllowedPeers", func(c *rpc.TLSConfig) { c.AllowedPeers = []string{"bill_ing.home"} }},
+		{"leading hyphen", "AllowedPeers", func(c *rpc.TLSConfig) { c.AllowedPeers = []string{"-billing.home"} }},
+		{"empty label", "AllowedPeers", func(c *rpc.TLSConfig) { c.AllowedPeers = []string{"billing..home"} }},
+		{"long label", "AllowedPeers", func(c *rpc.TLSConfig) { c.AllowedPeers = []string{strings.Repeat("a", 64) + ".home"} }},
+		{"expired cert", "CertFile", func(c *rpc.TLSConfig) {
+			x := ca.files(t, leafOpts{dnsNames: []string{serverName}, notAfter: time.Now().Add(-time.Minute)})
+			c.CertFile, c.KeyFile = x.CertFile, x.KeyFile
+		}},
+		{"cert not yet valid", "CertFile", func(c *rpc.TLSConfig) {
+			x := ca.files(t, leafOpts{dnsNames: []string{serverName}, notBefore: time.Now().Add(time.Hour), notAfter: time.Now().Add(2 * time.Hour)})
+			c.CertFile, c.KeyFile = x.CertFile, x.KeyFile
+		}},
 		{"missing cert", "CertFile", func(c *rpc.TLSConfig) { c.CertFile = missing }},
 		{"mismatched key", "KeyFile", func(c *rpc.TLSConfig) { c.KeyFile = ca.files(t, leafOpts{dnsNames: []string{serverName}}).KeyFile }},
 		{"missing CA", "CAFile", func(c *rpc.TLSConfig) { c.CAFile = missing }},
@@ -380,7 +422,7 @@ func TestConfigureRefusesBadSettings(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: server err %v, want one naming %s", c.name, err, c.want)
 		}
-		if err != nil && (strings.Contains(err.Error(), missing) || strings.Contains(err.Error(), t.TempDir())) {
+		if err != nil && (strings.Contains(err.Error(), missing) || strings.Contains(err.Error(), "home")) {
 			t.Errorf("%s: err %q echoes a value", c.name, err)
 		}
 		if c.want == "AllowedPeers" {
@@ -395,6 +437,14 @@ func TestConfigureRefusesBadSettings(t *testing.T) {
 	}
 	if _, err := good.ConfigureServer(&http.Server{}, nil); err == nil {
 		t.Error("server with no logger accepted")
+	}
+	if _, err := good.ConfigureServer(&http.Server{TLSConfig: &tls.Config{}}, logger); err == nil || !strings.Contains(err.Error(), "TLSConfig") {
+		t.Errorf("server with a TLSConfig already set: err %v, want one naming TLSConfig", err)
+	}
+	ok := good
+	ok.AllowedPeers = []string{"billing.home", "a-1.b2.example", "single"}
+	if _, err := ok.ConfigureServer(&http.Server{}, logger); err != nil {
+		t.Errorf("valid peer names refused: %v", err)
 	}
 }
 
@@ -435,6 +485,24 @@ func TestCertificatesReloadWhenFilesChange(t *testing.T) {
 		t.Fatalf("after rotation got server %s client %s, want %s %s", s, c, srv1, cli1)
 	}
 
+	// A well-formed pair outside its validity keeps the last good one.
+	for _, o := range []leafOpts{
+		{dnsNames: []string{serverName}, notAfter: time.Now().Add(-time.Minute)},
+		{dnsNames: []string{serverName}, notBefore: time.Now().Add(time.Hour), notAfter: time.Now().Add(2 * time.Hour)},
+	} {
+		cert, key, _ := ca.issue(t, o)
+		writeFile(t, srvCfg.CertFile, cert)
+		writeFile(t, srvCfg.KeyFile, key)
+		for range 2 {
+			if s, _ := get(); s != srv1 {
+				t.Fatalf("pair outside validity: server %s, want last good %s", s, srv1)
+			}
+		}
+	}
+	if n := strings.Count(e.tlsLog.String(), `"error_class":"outside_validity"`); n != 2 {
+		t.Fatalf("%d outside_validity lines for two bad pairs, want 2:\n%s", n, e.tlsLog)
+	}
+
 	// A half-written pair keeps the last good one and says why, without the file's contents.
 	newCert, _, _ := ca.issue(t, leafOpts{dnsNames: []string{peerName}})
 	writeFile(t, cliCfg.CertFile, newCert)
@@ -465,5 +533,42 @@ func TestCertificatesReloadWhenFilesChange(t *testing.T) {
 	}
 	if !strings.Contains(e.tlsLog.String(), "CertFile") {
 		t.Fatalf("log does not name the setting:\n%s", e.tlsLog)
+	}
+}
+
+// The files are read again only when a file's modification time or size changes.
+func TestKeyPairReadOnlyWhenFileStatChanges(t *testing.T) {
+	ca := newCA(t)
+	srvCfg := ca.files(t, leafOpts{dnsNames: []string{serverName}}, peerName)
+	e := startTLS(t, srvCfg, testToken)
+	hc := mtlsClient(t, ca.files(t, leafOpts{dnsNames: []string{peerName}}), serverName)
+	get := func() string {
+		t.Helper()
+		hc.CloseIdleConnections()
+		res, err := hc.Get(e.url + "/serial")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.TLS.PeerCertificates[0].SerialNumber.String()
+	}
+	first := get()
+	info, err := os.Stat(srvCfg.KeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, srvCfg.KeyFile, bytes.Repeat([]byte("x"), int(info.Size())))
+	if err := os.Chtimes(srvCfg.KeyFile, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if s := get(); s != first || strings.Contains(e.tlsLog.String(), "error_class") {
+		t.Fatalf("unchanged stat: server %s (want %s), log:\n%s", s, first, e.tlsLog)
+	}
+	later := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(srvCfg.KeyFile, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if s := get(); s != first || !strings.Contains(e.tlsLog.String(), `"error_class":"invalid_pair"`) {
+		t.Fatalf("changed stat: server %s (want %s), log:\n%s", s, first, e.tlsLog)
 	}
 }
