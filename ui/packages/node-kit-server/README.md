@@ -51,7 +51,32 @@ export const handle = sequence(originGuard(env.origin), sessionHandle(api));
 | `healthRoutes(api)`                                            | `healthz` (the UI is up) and `healthzApi` (the API's `/healthz` answers 200) request handlers                                                                                                                                                                                                      |
 | `toHttpError(err)`                                             | The SvelteKit error for a failed call: 400, 401, 403, 404, 409 (exists, precondition), 429, 503 (unavailable, timeout, network) or 500, with a fixed message                                                                                                                                       |
 | `lastManagerRefused(err)`                                      | Whether a failed call is the API refusing a change that would leave no enabled user able to manage users                                                                                                                                                                                           |
+| `createOidcFlow(config)`                                       | Single sign-on as an OpenID Connect relying party (see below): `start(event, purpose, returnTo?)` and `callback(event, api)`                                                                                                                                                                       |
+| `safeReturnTo(value, origin, fallback?)`                       | `value` if it is a path on `origin` (not under `/auth/`), else `fallback`: never a full, protocol-relative or backslash URL                                                                                                                                                                        |
+| `checkIssuer(issuer)`                                          | Throws unless the issuer is https (http only on a loopback host) with no trailing slash, query or fragment                                                                                                                                                                                         |
 | `PermNodekitUsersRead`, `PermNodekitUsersManage`               | The kit's user-administration permissions                                                                                                                                                                                                                                                          |
+
+## Single sign-on
+
+`createOidcFlow({ issuer, clientId, clientSecret, origin, appName, sealKey, scopes? })` is the UI server's relying
+party: authorization code flow with PKCE (S256), `state` and `nonce`, redirect URI exactly `<origin>/auth/callback`.
+
+- `start(event, 'login' | 'link', returnTo?)` sets `__Secure-<appName>_oidc` (AES-256-GCM sealed under a key derived
+  from `sealKey`, `Path=/auth`, `HttpOnly`, `Secure`, `SameSite=Lax`, 600 s) and returns the provider's authorization
+  URL, or null when the provider cannot be reached. `link` needs a session, binds the transaction to it, and asks
+  for a fresh sign-in (`prompt=login`, `max_age=1`). `returnTo` passes through `safeReturnTo`.
+- `callback(event, api)` clears and spends the transaction (single use, in this process), checks `state`, exchanges
+  the code (`client_secret_basic`, the PKCE verifier) and verifies the ID token: RS256 only, a key from the
+  provider's JWKS on the issuer's own origin (refetched once older than 300 s, failing closed; an unknown `kid`
+  refetches at most once a minute), `iss`, `aud`, `azp` (required when `aud` lists several), `exp`, `iat`, `nbf`,
+  `nonce`, and for a link `auth_time` when sent. Groups come from the ID token's `groups`, else from userinfo,
+  whose `sub` must be the ID token's. It then calls the API's service-only `CreateOIDCSession` (with the bound
+  session's token for a link), sets the new session cookie, and returns `{ ok, purpose, to }` or a `reason`:
+  `link_required`, `no_access`, `already_linked`, `last_manager`, `session_ended`, `unavailable` or `failed`.
+  Every refusal logs one line with an enumerated code only.
+
+Discovery, every endpoint and the keys must be on the issuer's origin; plain http is accepted only for a loopback
+issuer, which only tests use.
 
 ## `event.locals.user`
 
@@ -68,4 +93,4 @@ pnpm install --frozen-lockfile
 pnpm check && pnpm lint && pnpm test
 ```
 
-The tests run against an in-process stub of the API's `SessionService` and a few `AdminService` and `AccessTokenService` methods.
+The tests run against an in-process stub of the API's `SessionService` and a few `AdminService` and `AccessTokenService` methods, and an in-process OpenID provider whose keys are generated per run.

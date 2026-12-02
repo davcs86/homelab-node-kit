@@ -4,6 +4,8 @@
 		error?: string;
 		busy?: boolean;
 		ssoAvailable?: boolean;
+		/** Off when people sign in through the provider only: the password form is not shown. */
+		passwordAvailable?: boolean;
 		onSubmit: (credentials: { username: string; password: string }) => void;
 		onSso?: () => void;
 	};
@@ -22,6 +24,7 @@
 		error,
 		busy = false,
 		ssoAvailable = false,
+		passwordAvailable = true,
 		onSubmit,
 		onSso
 	}: LoginScreenProps = $props();
@@ -48,39 +51,48 @@
 					<Alert.Description>{error}</Alert.Description>
 				</Alert.Root>
 			{/if}
-			<form class="flex flex-col gap-4" onsubmit={submit} aria-busy={busy}>
-				<Field label="Username">
-					{#snippet children(control)}
-						<Input
-							{...control}
-							name="username"
-							autocomplete="username"
-							autocapitalize="none"
-							spellcheck={false}
-							required
-							bind:value={username}
-						/>
-					{/snippet}
-				</Field>
-				<Field label="Password">
-					{#snippet children(control)}
-						<Input
-							{...control}
-							name="password"
-							type="password"
-							autocomplete="current-password"
-							required
-							bind:value={password}
-						/>
-					{/snippet}
-				</Field>
-				<Button type="submit" disabled={busy}>
-					{#if busy}<Spinner label="Signing in" />{/if}
-					Sign in
-				</Button>
-			</form>
+			{#if passwordAvailable}
+				<form class="flex flex-col gap-4" onsubmit={submit} aria-busy={busy}>
+					<Field label="Username">
+						{#snippet children(control)}
+							<Input
+								{...control}
+								name="username"
+								autocomplete="username"
+								autocapitalize="none"
+								spellcheck={false}
+								required
+								bind:value={username}
+							/>
+						{/snippet}
+					</Field>
+					<Field label="Password">
+						{#snippet children(control)}
+							<Input
+								{...control}
+								name="password"
+								type="password"
+								autocomplete="current-password"
+								required
+								bind:value={password}
+							/>
+						{/snippet}
+					</Field>
+					<Button type="submit" disabled={busy}>
+						{#if busy}<Spinner label="Signing in" />{/if}
+						Sign in
+					</Button>
+				</form>
+			{/if}
 			{#if ssoAvailable && onSso}
-				<Button variant="outline" disabled={busy} onclick={() => onSso()}>Sign in with SSO</Button>
+				<Button
+					variant={passwordAvailable ? 'outline' : 'default'}
+					disabled={busy}
+					onclick={() => onSso()}
+				>
+					{#if busy && !passwordAvailable}<Spinner label="Signing in" />{/if}
+					Sign in with SSO
+				</Button>
 			{/if}
 		</Card.Content>
 	</Card.Root>

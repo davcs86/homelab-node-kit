@@ -89,3 +89,39 @@ describe('AccountScreen', () => {
 		await expect.element(screen.getByLabelText('New password')).toHaveValue('');
 	});
 });
+
+describe('AccountScreen single sign-on', () => {
+	it('offers linking through onLinkSso and reports its outcome through props', async () => {
+		const onLinkSso = vi.fn();
+		const screen = await renderInMain(AccountScreen, {
+			user,
+			onChangePassword: () => {},
+			ssoLinkAvailable: true,
+			onLinkSso
+		});
+		await screen.getByRole('button', { name: 'Link single sign-on' }).click();
+		expect(onLinkSso).toHaveBeenCalledOnce();
+		await expectNoAxeViolations();
+		await screen.rerender({ ssoLinked: true });
+		await expect
+			.element(screen.getByText('Your account is linked to single sign-on.'))
+			.toBeVisible();
+		await screen.rerender({ ssoLinked: false, ssoLinkError: 'This account is already linked.' });
+		await expect
+			.element(screen.getByRole('alert'))
+			.toHaveTextContent('This account is already linked.');
+	});
+
+	it('hides linking unless offered, and the password card when there is no password', async () => {
+		const screen = await renderInMain(AccountScreen, {
+			user,
+			onChangePassword: () => {},
+			passwordChange: false
+		});
+		await expect
+			.element(screen.getByRole('button', { name: 'Link single sign-on' }))
+			.not.toBeInTheDocument();
+		await expect.element(screen.getByLabelText('Current password')).not.toBeInTheDocument();
+		await expectNoAxeViolations();
+	});
+});

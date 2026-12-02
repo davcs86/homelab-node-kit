@@ -71,3 +71,23 @@ describe('LoginScreen states', () => {
 		await expectNoAxeViolations();
 	});
 });
+
+describe('LoginScreen without passwords', () => {
+	it('shows only the SSO button', async () => {
+		const onSso = vi.fn();
+		const screen = await render(LoginScreen, {
+			appName: 'Reports',
+			ssoAvailable: true,
+			passwordAvailable: false,
+			onSubmit: () => {},
+			onSso
+		});
+		await expect.element(screen.getByLabelText('Password')).not.toBeInTheDocument();
+		await expect
+			.element(screen.getByRole('button', { name: 'Sign in', exact: true }))
+			.not.toBeInTheDocument();
+		await screen.getByRole('button', { name: 'Sign in with SSO' }).click();
+		expect(onSso).toHaveBeenCalledOnce();
+		await expectNoAxeViolations();
+	});
+});
