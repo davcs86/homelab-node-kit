@@ -126,7 +126,7 @@ func New(db *store.DB, source *local.Source, sessions *session.Manager, roles ac
 	}
 	s := &Service{db: db, source: source, sessions: sessions, roles: roles, admin: useradmin.New(db, roles, log, adminOpts...), log: log,
 		limit: newLimiter(maxTrackedKeys), now: time.Now, floor: directoryRefusalFloor}
-	s.withdraw = func(ctx context.Context, res identity.Result) error { return identity.Withdraw(ctx, s.db, res) }
+	s.withdraw = s.admin.Withdraw
 	switch authMode {
 	case AuthModeLocal:
 		s.localSignIn = true
@@ -239,7 +239,7 @@ func (s *Service) signInDirectory(ctx context.Context, m *identityv1.SignInReque
 	switch {
 	case errors.As(err, &outside):
 		// The directory says the person is not in the tenant: an account linked to them loses its roles.
-		if werr := s.withdraw(ctx, outside.Result); werr != nil {
+		if werr := s.withdraw(ctx, outside.Result); werr != nil && ctx.Err() == nil {
 			s.log.ErrorContext(ctx, "sessionsvc: clear the roles of a person outside the tenant failed", slog.String("error", werr.Error()))
 		}
 		return nil, s.refuse(ctx, began, m.GetUsername(), "not_in_tenant")

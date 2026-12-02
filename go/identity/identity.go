@@ -299,19 +299,18 @@ func Admit(ctx context.Context, db *store.DB, a Admission) (Admitted, error) {
 	return out, nil
 }
 
-// Withdraw clears the directory roles of the user holding res's identity. With no such user, or one holding none, it
-// only reads: no write transaction is opened for a stranger.
-func Withdraw(ctx context.Context, db *store.DB, res Result) error {
-	var id string
-	err := db.Reader().QueryRowContext(ctx, `SELECT i.user_id FROM identities i WHERE i.issuer = $1 AND i.subject = $2
-		AND EXISTS (SELECT 1 FROM directory_roles d WHERE d.user_id = i.user_id)`, res.Issuer, res.Subject).Scan(&id)
+// Withdraw clears the directory roles of the user holding res's identity and returns that user's id. With no such
+// user, or one holding none, it returns "" and only reads: no write transaction is opened for a stranger.
+func Withdraw(ctx context.Context, db *store.DB, res Result) (userID string, err error) {
+	err = db.Reader().QueryRowContext(ctx, `SELECT i.user_id FROM identities i WHERE i.issuer = $1 AND i.subject = $2
+		AND EXISTS (SELECT 1 FROM directory_roles d WHERE d.user_id = i.user_id)`, res.Issuer, res.Subject).Scan(&userID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return nil
+		return "", nil
 	case err != nil:
-		return fmt.Errorf("identity: read identities: %w", err)
+		return "", fmt.Errorf("identity: read identities: %w", err)
 	}
-	return writeTx(ctx, db, func(tx *sql.Tx) error { return acl.SetDirectoryRoles(ctx, tx, id, nil) })
+	return userID, writeTx(ctx, db, func(tx *sql.Tx) error { return acl.SetDirectoryRoles(ctx, tx, userID, nil) })
 }
 
 // CreateExternal adds a user whose only identity is (issuer, subject); it holds no password or role.

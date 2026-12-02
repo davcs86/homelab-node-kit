@@ -628,3 +628,40 @@ func TestOutsiderAndUnknownLeaveTogether(t *testing.T) {
 		t.Fatalf("outsider %v, unknown %v: they leave apart", took["bob"], took["nobody"])
 	}
 }
+
+// TestLDAPOutsiderRoleWithdrawalIsAudited: clearing a linked user's roles writes one audit line naming that user; an
+// attempt that changes nothing writes none.
+func TestLDAPOutsiderRoleWithdrawalIsAudited(t *testing.T) {
+	e := newLDAPEnv(t, AuthModeLocal, "", false)
+	pw := e.person("ana", "ref", "ref-editor")
+	res, err := e.signIn("ana", pw, "192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.setGroups("ana", pw, "ref-editor")
+	for range 2 {
+		_, err := e.signIn("ana", pw, "192.0.2.2")
+		wantCode(t, err, connect.CodeUnauthenticated)
+	}
+	a := e.audits(t, "WithdrawRoles")
+	if len(a) != 1 || a[0]["target_id"] != res.GetUser().GetId() || a[0]["outcome"] != "ok" || a[0]["actor_kind"] != "issuer" {
+		t.Fatalf("audits %v, want one naming %s", a, res.GetUser().GetId())
+	}
+}
+
+// TestLDAPWithdrawalCanceledLogsNoError: a client gone while the roles are being withdrawn is not an error.
+func TestLDAPWithdrawalCanceledLogsNoError(t *testing.T) {
+	e := newLDAPEnv(t, AuthModeLocal, "", false)
+	pw := e.person("bob", "ref-editor")
+	e.svc.withdraw = func(ctx context.Context, _ identity.Result) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err := e.svc.SignIn(ctx, internalReq(&identityv1.SignInRequest{Username: "bob", Password: pw, ClientAddress: "192.0.2.1"}))
+	wantCode(t, err, connect.CodeUnavailable)
+	if strings.Contains(e.logs.String(), `"level":"ERROR"`) {
+		t.Fatalf("a canceled withdrawal logged an error: %s", e.logs.String())
+	}
+}

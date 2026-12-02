@@ -182,6 +182,7 @@ func unavailable(reason string, err error) error { return &UnavailableError{Reas
 // the service account, and a username no account could carry are each ErrInvalidCredentials; a person outside the
 // tenant's access group is a *NotInTenantError, never bound as; a directory that cannot answer, or a caller gone, is an
 // *UnavailableError. Groups are the names of the person's groups under ou=groups.
+// The caller owns the timing floor: no answer from this package is held back to hide how long it took.
 func (s *Source) Authenticate(ctx context.Context, username, password string) (identity.Result, error) {
 	name := identity.FoldUsername(username)
 	// An empty password would be an unauthenticated bind, which succeeds.

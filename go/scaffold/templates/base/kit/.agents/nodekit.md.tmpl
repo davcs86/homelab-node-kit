@@ -144,7 +144,9 @@
   and nobody has a local password: `admin create` and `admin reset-password` are refused, and a local user's assigned
   roles count for nothing in the lock-out guard[[end]].
 - The service account (`LDAP_BIND_DN`) can read every person and every group in the directory, not only this tenant's;
-  it can change nothing, and its own entry is never taken for a person. Its password is as sensitive as that.
+  it can change nothing, and its own entry is never taken for a person: while its `entryUUID` is unread, or on a
+  directory without one, a person whose `uid` equals the first value of `LDAP_BIND_DN` is refused (on the platform's
+  directory only the service entry matches). Its password is as sensitive as that.
 - Roles come from the directory's groups `[[.Name]]-<role>` (each person's `memberOf`), read by the service account at
   every sign-in, before the person is bound as. Someone outside the group `[[.Name]]` gets the wrong-password answer,
   right password or not, and an account linked to them loses its roles (an entry without `memberOf` counts as outside,

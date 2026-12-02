@@ -211,6 +211,16 @@ func (a *Admin) Admit(ctx context.Context, res identity.Result, groupPrefix stri
 		Accounts: accounts, Record: record})
 }
 
+// Withdraw clears the directory roles of the user holding res's identity, which its source says is no longer in the
+// tenant; a change is audited, and with nothing to clear nothing is written or audited.
+func (a *Admin) Withdraw(ctx context.Context, res identity.Result) error {
+	id, err := identity.Withdraw(ctx, a.db, res)
+	if id != "" {
+		a.Audit(ctx, Actor{Kind: ActorIssuer}, "WithdrawRoles", id, err)
+	}
+	return err
+}
+
 // LinkSignedIn gives the signed-in user userID the identity res, which they have just proved at the provider, and
 // records the roles res.Groups map to. A person holding none of the tenant's role groups is identity.ErrNoRole; a
 // link that would leave no manager is ErrLastManager. Either changes nothing.

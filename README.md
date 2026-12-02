@@ -100,7 +100,8 @@ roles (audit outcome `not_in_tenant`); with nothing linked, that path only reads
 outside the group: right for the platform's directory, whose service account sees `memberOf`, but on a directory that
 hides it every sign-in is refused and linked accounts lose their roles. The service account's own entry is never taken
 for a person, however `LDAP_BIND_DN` spells it (its `entryUUID`, read through the service bind at first use, or else
-its `uid` against the bind DN's first value). A wrong password,
+its `uid` against the bind DN's first value): while that id is unread, or on a directory without one, a person whose
+`uid` equals the first value of `LDAP_BIND_DN` is refused; on the platform's directory only the service entry matches. A wrong password,
 an unknown username, a username several entries hold and a person outside the tenant get one answer, never sooner than
 500 ms after the attempt began, the store's work for an outsider included. The floor hides how long the decision took (an unknown name is answered
 without a second bind); it does not hide a directory slower than 500 ms, nor the answer itself, which other limits
