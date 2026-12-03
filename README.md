@@ -24,8 +24,8 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `testdata/configs/` | The covering set of `nodekit.yaml` files that CI generates tenants from |
 | `testdata/session-tokens.json` | Valid and invalid session tokens; `go/session` and `node-kit-server` are both tested against it |
 | `scripts/generated-ui-smoke.sh` | Kit CI only: builds and tests a throwaway generated copy's UI against this checkout's packed UI packages (it rewrites that copy's `ui/package.json`); `--legacy-roles` first strips user administration and scopes from its `roles.yaml` and requires those tests to skip; refuses a git work tree, as `scripts/generated-ui-smoke-test.sh` checks |
-| `skills/add-screen/` | How an agent adds a screen to a generated UI |
-| `skills/add-mcp-tool/` | How an agent exposes an RPC as an MCP tool and tests it through MCP |
+| `skills/` | The agent skills a tenant vendors (spec 6.11): `setup-tenant`, `add-rpc`, `add-role-or-permission`, `add-migration`, `add-mcp-tool`, `add-screen`, `add-part`, `configure-identity`, `edge-manifest`, `release`; each says when to use it, the commands to run and the check that proves the work, and `go/scaffold/skills_test.go` resolves every command one cites against `nodekit` and the covering set's generated repositories |
+| `.github/workflows/release.yml` | Run by hand with a version on `main` after green CI: pushes the codegen image, publishes both npm packages by trusted publishing and tags `vX.Y.Z` and `go/vX.Y.Z`; it refuses until the full cross product of `nodekit.yaml` choices runs in it |
 
 A method without an `access` option fails code generation.
 

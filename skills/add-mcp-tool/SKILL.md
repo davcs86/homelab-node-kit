@@ -79,3 +79,14 @@ happen once, in the chain. There is no tool handler to write, and never write on
 5. **Try it with a client.** A person creates a personal access token on the account screen or an operator runs
    `<name>-api admin token create <username> --name <name> --scope items.read --ttl 720h`. The client sends it as
    `Authorization: Bearer <token>` to `https://<route>/mcp`.
+
+## Check
+
+```sh
+go tool nodekit gen
+go test -race ./...
+go tool nodekit check
+```
+
+All pass, including your test through MCP and its refusal, and `gen/<pkg>/v1/mcp_tools.gen.json` lists the tool with
+its description.
