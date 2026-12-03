@@ -124,7 +124,7 @@ func assertRoleGroups(t *testing.T, files map[string][]byte, keys bool) {
 }
 
 // TestSSOManifestFollowsTheVendoredSchema arms itself from the vendored schema: whichever keys it defines, the
-// generated SSO tenant must match. Today it defines roles and groups (homelab-edge bf8e5f1).
+// generated SSO tenant must match. Since homelab-edge bf8e5f1 it defines roles and groups.
 func TestSSOManifestFollowsTheVendoredSchema(t *testing.T) {
 	for name, config := range ssoConfigs {
 		t.Run(name, func(t *testing.T) { assertRoleGroups(t, rendered(t, config), schemaHasRoleGroups()) })
@@ -132,10 +132,10 @@ func TestSSOManifestFollowsTheVendoredSchema(t *testing.T) {
 }
 
 // TestVendoredSchemaDefinesRoleGroups pins, apart from schemaHasRoleGroups, what the copy recorded in
-// edgeschema/SOURCE (homelab-edge bf8e5f1) holds, so a change of shape cannot make detector and test agree on "none".
+// edgeschema/SOURCE (edgeRulesCommit) holds, so a change of shape cannot make detector and test agree on "none".
 func TestVendoredSchemaDefinesRoleGroups(t *testing.T) {
 	source, err := os.ReadFile(filepath.Join("edgeschema", "SOURCE"))
-	if err != nil || !strings.Contains(string(source), "at commit bf8e5f1.") {
+	if err != nil || !strings.Contains(string(source), "at commit "+edgeRulesCommit+".") {
 		t.Fatalf("edgeschema/SOURCE records another commit (%v): check the new copy and update this pin", err)
 	}
 	var s struct {

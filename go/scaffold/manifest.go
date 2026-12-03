@@ -121,6 +121,9 @@ func ValidateManifest(manifest []byte) error {
 	if err := sch.Validate(doc); err != nil {
 		return fmt.Errorf("%s: %w", ManifestFile, err)
 	}
+	if problems := edgeManifestProblems(v); len(problems) > 0 {
+		return fmt.Errorf("%s: the edge platform would refuse it:\n  %s", ManifestFile, strings.Join(problems, "\n  "))
+	}
 	return nil
 }
 

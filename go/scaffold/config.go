@@ -100,6 +100,8 @@ func (c Config) validate() error {
 	}
 	if !tenantName.MatchString(c.Name) || len(c.Name) > maxTenantLength {
 		errs = append(errs, fmt.Errorf("name %q must match %s and be at most %d characters", c.Name, tenantName, maxTenantLength))
+	} else if problem := edgeNameProblem(c.Name); problem != "" {
+		errs = append(errs, errors.New(problem))
 	}
 	switch {
 	case c.Repository == "":
