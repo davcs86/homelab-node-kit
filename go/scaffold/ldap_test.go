@@ -43,13 +43,14 @@ func definesLDAP(v any) bool {
 	return false
 }
 
-func schemaWithLDAP(t *testing.T) []byte {
+// schemaWithoutLDAP is the vendored schema without the top-level ldap: a platform from before it existed.
+func schemaWithoutLDAP(t *testing.T) []byte {
 	t.Helper()
 	var s map[string]any
 	if err := json.Unmarshal(vendoredSchemaJSON, &s); err != nil {
 		t.Fatal(err)
 	}
-	s["properties"].(map[string]any)["ldap"] = map[string]any{"type": "boolean"}
+	delete(s["properties"].(map[string]any), "ldap")
 	b, err := json.Marshal(s)
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +83,7 @@ func assertLDAPManifest(t *testing.T, files map[string][]byte, schemaDefines boo
 }
 
 // TestLDAPManifestFollowsTheVendoredSchema arms itself from the vendored schema: as soon as it defines ldap anywhere,
-// an LDAP tenant's manifest must ask for it. Today (homelab-edge bf8e5f1) it does not.
+// an LDAP tenant's manifest must ask for it. Since homelab-edge 09ce0ce it does, at the top level.
 func TestLDAPManifestFollowsTheVendoredSchema(t *testing.T) {
 	var s any
 	if err := json.Unmarshal(vendoredSchemaJSON, &s); err != nil {
@@ -93,21 +94,51 @@ func TestLDAPManifestFollowsTheVendoredSchema(t *testing.T) {
 	}
 }
 
-// TestLDAPManifestUnderASchemaWithLDAP: a platform schema with a top-level ldap gets ldap: true, and the manifest
-// still validates.
-func TestLDAPManifestUnderASchemaWithLDAP(t *testing.T) {
-	withSchema(t, schemaWithLDAP(t))
+// platformProvides is the generated notes' sentence once the schema defines ldap.
+const platformProvides = "the platform gives the API its account in the directory and sets `LDAP_URL`, `LDAP_BASE_DN`, " +
+	"`LDAP_BIND_DN`, `LDAP_BIND_PASSWORD` and `LDAP_CA_FILE` itself"
+
+// TestLDAPManifestAsksForTheDirectoryAndNothingElse: under the vendored schema an LDAP tenant's manifest sets the
+// top-level ldap: true and declares nothing else for the directory: the platform sets the five settings and mounts the
+// CA, and refuses a manifest that does. Check requires the key.
+func TestLDAPManifestAsksForTheDirectoryAndNothingElse(t *testing.T) {
 	for name, config := range ldapConfigs {
 		t.Run(name, func(t *testing.T) {
 			files := rendered(t, config)
 			assertLDAPManifest(t, files, true)
-			if !strings.Contains(string(files[ManifestFile]), "\nldap: true\n") {
-				t.Errorf("no top-level ldap: true:\n%s", files[ManifestFile])
+			manifest := string(files[ManifestFile])
+			if !strings.Contains(manifest, "\nldap: true\n") {
+				t.Errorf("no top-level ldap: true:\n%s", manifest)
+			}
+			for _, owned := range []string{"LDAP_", "ldap_", "ldap-ca", "bind_password"} {
+				if strings.Contains(manifest, owned) {
+					t.Errorf("the manifest holds %q, which is the platform's", owned)
+				}
+			}
+			notes := strings.Join(strings.Fields(string(files[".agents/nodekit.md"])), " ")
+			if !strings.Contains(notes, platformProvides) || strings.Contains(notes, "by hand") && strings.Contains(notes, "LDAP_CA_FILE` as it") {
+				t.Errorf("the notes do not say the platform provides the five settings, or still ask to add them by hand")
+			}
+			cfg, err := ParseConfig([]byte(config))
+			if err != nil {
+				t.Fatal(err)
+			}
+			snippet, err := partManifest(cfg, "api")
+			if err != nil || !strings.Contains(string(snippet), "ldap: true") {
+				t.Errorf("check does not require ldap: true (%v):\n%s", err, snippet)
 			}
 		})
 	}
 	if files := rendered(t, uiMCPConfig); definesLDAP(mustYAML(t, files[ManifestFile])) {
 		t.Error("a local tenant asks for ldap")
+	}
+}
+
+// TestLDAPManifestUnderASchemaWithoutLDAP keeps a kit pointed at an older platform covered: no key, the notes' sentence.
+func TestLDAPManifestUnderASchemaWithoutLDAP(t *testing.T) {
+	withSchema(t, schemaWithoutLDAP(t))
+	for name, config := range ldapConfigs {
+		t.Run(name, func(t *testing.T) { assertLDAPManifest(t, rendered(t, config), false) })
 	}
 }
 
@@ -204,7 +235,16 @@ func TestUpgradeAddsLDAP(t *testing.T) {
 	if after[ManifestFile] != manifest {
 		t.Error("upgrade rewrote edge-tenant.yml")
 	}
+	// The manifest is the tenant's: check names the key the platform needs, and passes once it is there.
+	problems, err := Check(dir)
+	if err != nil || len(problems) != 1 || !strings.Contains(problems[0], "ldap = true") {
+		t.Fatalf("after upgrade: problems %v, err %v; want the missing ldap: true", problems, err)
+	}
+	appendTo(t, filepath.Join(dir, ManifestFile), "ldap: true\n")
 	if problems, err := Check(dir); err != nil || len(problems) > 0 {
-		t.Fatalf("after upgrade: problems %v, err %v", problems, err)
+		t.Fatalf("with ldap: true: problems %v, err %v", problems, err)
+	}
+	if err := CheckManifest(dir); err != nil {
+		t.Fatal(err)
 	}
 }

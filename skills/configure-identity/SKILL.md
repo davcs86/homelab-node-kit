@@ -59,9 +59,11 @@ With `[local, ldap]` the local password is tried first. A directory person whose
 nothing until an operator links them: `<tenant>-api admin link <username> --issuer ldap --subject <entryUUID>` (the
 directory's issuer is `ldap`, the subject the person's `entryUUID`).
 
-The vendored platform schema does not define `ldap` yet, so a generated `edge-tenant.yml` asks the platform for no
-directory account and the tenant's `.agents/nodekit.md` says so; add the key, the secret and the CA file as the platform
-defines them once it does. `nodekit check` keeps working.
+`edge-tenant.yml` sets the top-level `ldap: true` and nothing else for the directory: the platform gives the service
+keyed `api` its account and sets the five `LDAP_*` settings itself (the CA at `/etc/ssl/ldap-ca.pem`), and refuses a
+manifest that sets one or mounts that file. After adding `ldap` to an existing tenant, `go tool nodekit check` fails
+until `ldap: true` is merged into `edge-tenant.yml`. The platform's owner adds the tenant's directory link in the
+platform's registry.
 
 ## Roles come from groups
 

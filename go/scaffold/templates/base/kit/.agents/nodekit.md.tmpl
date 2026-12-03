@@ -161,7 +161,10 @@
   take at least 500 ms; each is audited with the attempted username (first 64 bytes, escaped), so a password typed
   into the username field is recorded.
 [[- if .LDAPKey]]
-- `edge-tenant.yml` sets `ldap: true`: the platform gives the API its account in the directory and the settings above.
+- `edge-tenant.yml` sets `ldap: true` and nothing else for the directory: the platform gives the API its account in the
+  directory and sets `LDAP_URL`, `LDAP_BASE_DN`, `LDAP_BIND_DN`, `LDAP_BIND_PASSWORD` and `LDAP_CA_FILE` itself (the
+  CA at `/etc/ssl/ldap-ca.pem`), and refuses a manifest that sets one of them or mounts that file. The service must
+  stay keyed `api`. The platform's owner also adds the tenant's directory link in the platform's registry.
 [[- else]]
 - The platform schema this kit vendors does not define `ldap` yet, so `edge-tenant.yml` asks the platform for no
   directory account: once it does, add its key, the secret `LDAP_BIND_PASSWORD` and the CA file at `LDAP_CA_FILE` as it

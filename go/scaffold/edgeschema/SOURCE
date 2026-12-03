@@ -1,2 +1,2 @@
 tenant-manifest.schema.json is a verbatim copy of schemas/tenant-manifest.schema.json
-from github.com/davcs86/homelab-edge at commit bf8e5f1. Replace it only with a newer copy from there.
+from github.com/davcs86/homelab-edge at commit 09ce0ce. Replace it only with a newer copy from there.
