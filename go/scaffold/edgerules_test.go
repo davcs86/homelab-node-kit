@@ -1,6 +1,8 @@
 package scaffold
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -18,6 +20,11 @@ func TestEdgeRulesWereConfirmedAtTheVendoredCommit(t *testing.T) {
 	if err != nil || !strings.Contains(string(source), "at commit "+edgeRulesCommit+".") {
 		t.Fatalf("edgeschema/SOURCE does not record commit %s (%v): re-read scripts/tenant_model.py and "+
 			"roles/stack/templates/compose.yml.j2 at the new commit, update edgerules.go, then edgeRulesCommit", edgeRulesCommit, err)
+	}
+	// The file itself, not only what SOURCE says of it.
+	if sum := sha256.Sum256(vendoredSchemaJSON); hex.EncodeToString(sum[:]) != edgeSchemaSHA256 {
+		t.Fatalf("the vendored schema's SHA-256 is %x, not the one confirmed at %s: re-read the edge's model, then update "+
+			"edgeSchemaSHA256 and edgeRulesCommit", sum, edgeRulesCommit)
 	}
 }
 
@@ -39,14 +46,16 @@ func TestTenantNamesTheEdgeReservesAreRefused(t *testing.T) {
 
 func TestPatternsTheEdgeRefuses(t *testing.T) {
 	refused := []string{`(a+)+`, `(aa?)+`, `(a|aa)*`, `^([a-z0-9-]+\.)+[a-z]+$`, `^[0-9]{1,3}(\.[0-9]{1,3}){3}$`, `a{,3}`,
-		`(?i)abc`, `(?i:abc)`, strings.Repeat("a", 257), `((a*)b){2}`, `(?:a|b)+`}
+		`(?i)abc`, `(?i:abc)`, strings.Repeat("a", 257), `((a*)b){2}`, `(?:a|b)+`,
+		// Python's \d counts any decimal digit in a quantifier; the kit refuses such a quantifier outright.
+		"(a+){\u0662}", "(a|b){\u0663,}", "(a?){\uff12,\uff13}", "(a+){1,\u0969}", "a{\u0662}"}
 	for _, p := range refused {
 		if patternProblem(p) == "" {
 			t.Errorf("%q passes", p)
 		}
 	}
 	accepted := []string{`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`, `^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$`, `^(ab){3}$`,
-		`[(|+*]+`, `\(a+\)+`, `(a|b)?`, `[]a`, strings.Repeat("a", 256)}
+		`[(|+*]+`, `\(a+\)+`, `(a|b)?`, `[]a`, strings.Repeat("a", 256), "^[\u0660-\u0669]{2}$", "(\u00e9t\u00e9){2}"}
 	for _, p := range accepted {
 		if problem := patternProblem(p); problem != "" {
 			t.Errorf("%q: %s", p, problem)

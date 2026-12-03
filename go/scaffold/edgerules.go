@@ -13,6 +13,9 @@ import (
 // and roles/stack/templates/compose.yml.j2; edgeschema/SOURCE must record the same one (a test holds them equal).
 const edgeRulesCommit = "09ce0ce"
 
+// edgeSchemaSHA256 is the SHA-256 of edgeschema/tenant-manifest.schema.json as vendored at edgeRulesCommit.
+const edgeSchemaSHA256 = "fa77762f86ea4144a8450da81ca9998d00c4f15667650bddb8b2ef78b2b3e620"
+
 // edgeReservedNames are the names _check_names refuses a tenant: the core's Compose project, its services and its
 // networks (compose.yml.j2; default is the one Compose adds), each with what holds it.
 var edgeReservedNames = map[string]string{
@@ -49,12 +52,18 @@ func edgeNameProblem(name string) string {
 	return ""
 }
 
-var inlineFlags = regexp.MustCompile(`\(\?[aiLmsux-]+[:)]`)
+var (
+	inlineFlags = regexp.MustCompile(`\(\?[aiLmsux-]+[:)]`)
+	// The edge counts any decimal digit in a quantifier (Python's \d); one outside ASCII is refused here outright.
+	foreignCount = regexp.MustCompile(`\{[\p{Nd},]*[^\x00-\x7F][\p{Nd},]*\}`)
+)
 
-// patternProblem says why the edge would refuse a pattern a manifest declares, or "": its length, `{,` or an inline
-// flag group, or a repeated group holding an alternation or a variably counted atom.
+// patternProblem says why the edge would refuse a pattern by its shape, or "". These are only the edge's early rules:
+// its guarantee is the one-second limit on each match, which only the edge applies.
 func patternProblem(pattern string) string {
 	switch {
+	case foreignCount.MatchString(pattern):
+		return "a quantifier counts with digits outside 0-9"
 	case len([]rune(pattern)) > edgeMaxPatternLength:
 		return fmt.Sprintf("is longer than %d characters", edgeMaxPatternLength)
 	case strings.Contains(pattern, "{,") || inlineFlags.MatchString(pattern):

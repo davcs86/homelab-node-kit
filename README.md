@@ -144,7 +144,8 @@ scripts also start through its `scripts/directory.sh`.
   atom. Only the platform can check what depends on its instance: another tenant's names and those derived from
   them (OIDC client ids, probe names, secret keys, volumes, the directory account, groups), hostnames, host ports,
   subnets, rate-limit zones, the registry entry and its links, image pins, secret values, and how long a pattern
-  takes to match.
+  takes to match. For patterns `nodekit` applies only the platform's early shape rules; the platform's guarantee is
+  its one-second limit on each match, which only it applies.
 - The `groups` scope for MCP: an MCP client must ask for `groups`; the API's protected-resource metadata and its
   challenge list it beside the tenant's scope, and a token without it is refused.
 
