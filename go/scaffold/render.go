@@ -21,7 +21,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// Header marks a kit-owned file; it is the first line, or the second after a shebang.
+// Header marks a kit-owned file; it is the first line, or the second after a shebang or a front matter's opening ---.
 const Header = "nodekit: generated, do not edit"
 
 // KitModule is the kit's Go module, which a tenant repository requires at its kit version.
@@ -338,7 +338,8 @@ func Render(cfg Config) ([]File, error) {
 	if err != nil {
 		return nil, err
 	}
-	all = append(all, File{Path: "CLAUDE.md", Owner: Kit, Link: "AGENTS.md"})
+	all = append(all, File{Path: "CLAUDE.md", Owner: Kit, Link: "AGENTS.md"},
+		File{Path: ".claude/skills", Owner: Kit, Link: "../.agents/skills"})
 	partsMu.RLock()
 	defer partsMu.RUnlock()
 	for _, name := range cfg.Parts {
@@ -376,7 +377,8 @@ func Render(cfg Config) ([]File, error) {
 	return all, nil
 }
 
-// withHeader puts Header first, in the comment syntax of the file's language, after any shebang.
+// withHeader puts Header first, in the comment syntax of the file's language, after any shebang; in Markdown that
+// opens with front matter (a skill), inside it, which must stay first.
 func withHeader(p string, body []byte) ([]byte, error) {
 	var line string
 	switch ext := path.Ext(p); {
@@ -391,6 +393,9 @@ func withHeader(p string, body []byte) ([]byte, error) {
 		line = "# " + Header
 	default:
 		return nil, fmt.Errorf("scaffold: no comment syntax known for kit-owned %s", p)
+	}
+	if path.Ext(p) == ".md" && bytes.HasPrefix(body, []byte("---\n")) {
+		return slices.Concat([]byte("---\n# "+Header+"\n"), body[len("---\n"):]), nil
 	}
 	if bytes.HasPrefix(body, []byte("#!")) {
 		shebang, rest, _ := bytes.Cut(body, []byte("\n"))

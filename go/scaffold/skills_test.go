@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -98,12 +99,13 @@ func TestEverySkillExistsWithItsSections(t *testing.T) {
 		}
 		s := sections(text)
 		for _, want := range []string{"Steps", "Check"} {
-			if _, ok := s[want]; !ok {
-				t.Errorf("%s: no \"## %s\" section", name, want)
+			if strings.TrimSpace(s[want]) == "" {
+				t.Errorf("%s: no \"## %s\" section, or an empty one", name, want)
 			}
 		}
-		if cmds, _ := skillCommands(s["Check"]); len(cmds) == 0 {
-			t.Errorf("%s: \"## Check\" has no command in a sh block", name)
+		block, _, _ := skillCommands(s["Check"])
+		if !slices.ContainsFunc(block, provesWork) {
+			t.Errorf("%s: \"## Check\" has no command in a sh block that checks something (not cd or git)", name)
 		}
 	}
 }
@@ -115,26 +117,66 @@ var (
 	tenantBin  = regexp.MustCompile(`^<[a-z-]+>-api$`)
 	scriptPath = regexp.MustCompile(`^(?:\./)?scripts/`)
 	flagName   = regexp.MustCompile(`(?m)^\s+-([a-z][a-z-]*)`)
-	adminFlag  = regexp.MustCompile(`--([a-z][a-z-]*)`)
 	toolLine   = regexp.MustCompile(`(?m)^tool\s+(\S+)$`)
 	literalURL = regexp.MustCompile(`[a-z]+://[A-Za-z0-9]`)
+	// programLike is an inline span's first word that reads as a program: it must resolve.
+	programLike  = regexp.MustCompile(`^[a-z][a-z0-9.-]*$`)
+	apiBinary    = regexp.MustCompile(`^[^/:\s]+-api$`)
+	optionalFlag = regexp.MustCompile(`\[--[a-z-]+(?: <[^>]+>)?\]`)
+	valueFlag    = regexp.MustCompile(`(?m)^\s+-([a-z][a-z-]*) \S`)
 )
 
-// skillCommands returns the lines of the sh blocks in text (each must resolve) and its inline code spans (each
-// resolves when it starts with a program a skill may cite).
-func skillCommands(text string) (block, inline []string) {
+// fenceLanguages are the code fences a skill may open; only sh holds commands.
+var fenceLanguages = []string{"sh", "go", "proto", "sql", "ts", "svelte", "yaml"}
+
+// proseSpans are inline spans whose first word reads as a program but which are not commands a skill asks to run.
+var proseSpans = []string{
+	"buf breaking", "corepack enable", // what the generated CI runs, named
+	"edge-tenant.yml passes the edge platform's schema", "kit-owned files match nodekit.yaml", "internal error", // output
+	"option (nodekit.auth.v1.access)", "option (nodekit.auth.v1.mcp_tool)", // proto
+}
+
+// provesWork reports whether a sh-block command checks something: a part that is not cd or git.
+func provesWork(cmd string) bool {
+	for _, part := range shellSplit.Split(cmd, -1) {
+		if f := strings.Fields(part); len(f) > 0 && f[0] != "cd" && f[0] != "git" {
+			return true
+		}
+	}
+	return false
+}
+
+// skillCommands returns the lines of the sh blocks in text (each must resolve), its inline code spans, and the code
+// blocks the test could not read: a fence outside fenceLanguages, a ~~~ fence, or an indented code block.
+func skillCommands(text string) (block, inline, problems []string) {
 	var prose strings.Builder
-	shell, inFence, pending := false, false, ""
-	for _, line := range strings.Split(text, "\n") {
+	shell, inFence, blank, pending := false, false, true, ""
+	for i, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			inFence = !inFence
+		switch {
+		case strings.HasPrefix(trimmed, "~~~"):
+			problems = append(problems, fmt.Sprintf("line %d: a ~~~ fence; use ```", i+1))
+		case strings.HasPrefix(trimmed, "```") && inFence:
+			if trimmed != "```" {
+				problems = append(problems, fmt.Sprintf("line %d: a fence must close on ``` alone", i+1))
+			}
+			inFence, shell = false, false
+			continue
+		case strings.HasPrefix(trimmed, "```"):
 			lang := strings.TrimPrefix(trimmed, "```")
-			shell = inFence && (lang == "sh" || lang == "bash" || lang == "shell")
+			if !slices.Contains(fenceLanguages, lang) {
+				problems = append(problems, fmt.Sprintf("line %d: fence language %q is not one of %v", i+1, lang, fenceLanguages))
+			}
+			inFence, shell = true, lang == "sh"
 			continue
 		}
 		switch {
 		case !inFence:
+			indent := len(line) - len(strings.TrimLeft(line, " \t"))
+			if trimmed != "" && blank && (indent >= 4 || strings.HasPrefix(line, "\t")) {
+				problems = append(problems, fmt.Sprintf("line %d: an indented code block; use a fence", i+1))
+			}
+			blank = trimmed == ""
 			prose.WriteString(line + "\n")
 		case shell:
 			if c, more := strings.CutSuffix(trimmed, "\\"); more {
@@ -151,26 +193,85 @@ func skillCommands(text string) (block, inline []string) {
 			}
 		}
 	}
+	if inFence {
+		problems = append(problems, "a fence never closes")
+	}
 	for _, m := range inlineCode.FindAllStringSubmatch(prose.String(), -1) {
 		inline = append(inline, strings.Join(strings.Fields(m[1]), " "))
 	}
-	return block, inline
+	return block, inline, problems
 }
 
 // commandResolver knows what a generated repository and the real nodekit and admin CLIs accept.
 type commandResolver struct {
-	nodekit     map[string][]string // subcommand: its flags
-	admin       map[string][]string // verb: its flags
-	apiCommands []string            // the generated API's subcommands
-	tools       []string            // go.mod's tool names
-	ci          string              // the generated CI workflows, for go run targets
-	paths       map[string]bool     // files and directories of the generated repositories
+	nodekit     map[string]cli  // subcommand: its arguments
+	admin       map[string]cli  // verb: its arguments
+	apiCommands []string        // the generated API's subcommands
+	tools       []string        // go.mod's tool names
+	ci          string          // the generated CI workflows, for go run targets
+	paths       map[string]bool // files and directories of the generated repositories
 	pnpmScripts map[string]bool
+	scripts     map[string]string // scripts/*: their text
+}
+
+// cli is what one subcommand accepts: its flags, those that take a value, and how many positional arguments.
+type cli struct {
+	flags, valued []string
+	positionals   int
+}
+
+// usageSyntax reads a usage line such as "  add <part>   add a part ..." into the subcommand's name and its cli.
+// Flags come from the syntax; a <value> after a --flag is that flag's, any other <arg> a positional argument.
+func usageSyntax(line string, words int) (string, cli) {
+	syntax := strings.Fields(regexp.MustCompile(`\s{3,}`).Split(strings.TrimSpace(line), 2)[0])
+	var c cli
+	for i, w := range syntax[min(words, len(syntax)):] {
+		w = strings.Trim(w, "[]")
+		prev := ""
+		if j := words + i - 1; j >= 0 {
+			prev = strings.Trim(syntax[j], "[]")
+		}
+		switch {
+		case strings.HasPrefix(w, "--"):
+			c.flags = append(c.flags, strings.TrimPrefix(w, "--"))
+		case strings.HasPrefix(w, "<") && strings.HasPrefix(prev, "--"):
+			c.valued = append(c.valued, strings.TrimPrefix(prev, "--"))
+		case strings.HasPrefix(w, "<"):
+			c.positionals++
+		}
+	}
+	return strings.Join(syntax[:min(words, len(syntax))], " "), c
+}
+
+// check refuses a flag c lacks and more positional arguments than it takes.
+func (c cli) check(name string, args []string) error {
+	n := 0
+	for i := 0; i < len(args); i++ {
+		a := strings.Trim(args[i], "[]")
+		switch {
+		case a == "..." || a == "":
+		case strings.HasPrefix(a, "-"):
+			flag, _, inline := strings.Cut(strings.TrimLeft(a, "-"), "=")
+			if !slices.Contains(c.flags, flag) {
+				return fmt.Errorf("%s has no flag %s", name, args[i])
+			}
+			if slices.Contains(c.valued, flag) && !inline {
+				i++
+			}
+		default:
+			n++
+		}
+	}
+	if n > c.positionals {
+		return fmt.Errorf("%s takes %d positional arguments, not %d: %v", name, c.positionals, n, args)
+	}
+	return nil
 }
 
 func newCommandResolver(t *testing.T) commandResolver {
 	t.Helper()
-	r := commandResolver{nodekit: map[string][]string{}, admin: map[string][]string{}, paths: map[string]bool{}, pnpmScripts: map[string]bool{}}
+	r := commandResolver{nodekit: map[string]cli{}, admin: map[string]cli{}, paths: map[string]bool{}, pnpmScripts: map[string]bool{},
+		scripts: map[string]string{}}
 	bin := filepath.Join(t.TempDir(), "nodekit")
 	build := exec.Command("go", "build", "-o", bin, "./cmd/nodekit")
 	build.Dir = kitPath
@@ -187,10 +288,13 @@ func newCommandResolver(t *testing.T) commandResolver {
 		if !strings.Contains(string(out), "Usage of nodekit "+f[0]+":") {
 			t.Fatalf("nodekit %s -h does not print its flags:\n%s", f[0], out)
 		}
-		r.nodekit[f[0]] = []string{}
+		name, c := usageSyntax(line, 1)
+		// The flags are the ones the subcommand's flag set defines, as -h prints them.
+		c.flags = nil
 		for _, m := range flagName.FindAllStringSubmatch(string(out), -1) {
-			r.nodekit[f[0]] = append(r.nodekit[f[0]], m[1])
+			c.flags = append(c.flags, m[1])
 		}
+		r.nodekit[name] = c
 	}
 	if len(r.nodekit) == 0 {
 		t.Fatalf("nodekit printed no subcommands:\n%s", usage)
@@ -201,15 +305,12 @@ func newCommandResolver(t *testing.T) commandResolver {
 		if !strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "   ") {
 			continue
 		}
-		f := strings.Fields(line)
-		verb := f[0]
-		if verb == "token" {
-			verb += " " + f[1]
+		words := 1
+		if strings.Fields(line)[0] == "token" {
+			words = 2
 		}
-		r.admin[verb] = []string{}
-		for _, m := range adminFlag.FindAllStringSubmatch(line, -1) {
-			r.admin[verb] = append(r.admin[verb], m[1])
-		}
+		verb, c := usageSyntax(line, words)
+		r.admin[verb] = c
 	}
 	if len(r.admin) == 0 {
 		t.Fatalf("admin printed no verbs:\n%s", stderr.String())
@@ -237,6 +338,8 @@ func newCommandResolver(t *testing.T) commandResolver {
 						r.tools = append(r.tools, name)
 					}
 				}
+			case path.Join("scripts", path.Base(p)):
+				r.scripts[p] = e.data
 			case ".github/workflows/ci.yml":
 				r.ci += e.data
 			case "ui/package.json":
@@ -256,7 +359,8 @@ func newCommandResolver(t *testing.T) commandResolver {
 }
 
 // resolve reports whether cmd starts with a program a skill may cite and, if so, whether every part of it resolves.
-func (r commandResolver) resolve(cmd string) (bool, error) {
+// An inline span that reads as a program it cannot resolve (make, docker, <name>-api spelt out) is an error.
+func (r commandResolver) resolve(cmd string, inline bool) (bool, error) {
 	cited := false
 	for i, part := range shellSplit.Split(cmd, -1) {
 		words := strings.Fields(part)
@@ -270,6 +374,10 @@ func (r commandResolver) resolve(cmd string) (bool, error) {
 			return true, fmt.Errorf("empty command in %q", cmd)
 		}
 		known, err := r.program(words)
+		if i == 0 && !known && inline && !slices.Contains(proseSpans, cmd) &&
+			(apiBinary.MatchString(words[0]) || len(words) > 1 && programLike.MatchString(words[0])) {
+			return true, fmt.Errorf("%q: %s is not a program a skill may cite", cmd, words[0])
+		}
 		if i == 0 {
 			cited = known
 		}
@@ -315,10 +423,7 @@ func (r commandResolver) program(w []string) (bool, error) {
 		}
 		return true, nil
 	case scriptPath.MatchString(w[0]):
-		if !r.path(w[0]) {
-			return true, fmt.Errorf("no %s in a generated repository", w[0])
-		}
-		return true, nil
+		return true, r.scriptArgs(w)
 	case w[0] == "git":
 		// Committing is part of the work; git is the one tool outside nodekit and the generated repository.
 		if len(w) < 2 || !slices.Contains([]string{"add", "commit", "push", "switch"}, w[1]) {
@@ -334,27 +439,45 @@ func (r commandResolver) path(p string) bool {
 	return p == "" || p == "." || p == ".." || r.paths[p]
 }
 
+// scriptArgs resolves a script and its arguments: a placeholder only if the script reads $1, a literal only if the
+// script's text holds it as a word.
+func (r commandResolver) scriptArgs(w []string) error {
+	p := strings.TrimPrefix(w[0], "./")
+	text, ok := r.scripts[p]
+	if !ok {
+		if r.path(p) && len(w) == 1 {
+			return nil // a directory under scripts/, named
+		}
+		return fmt.Errorf("no script %s in a generated repository", w[0])
+	}
+	for _, a := range w[1:] {
+		word := regexp.MustCompile(`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(a) + `($|[^A-Za-z0-9_-])`)
+		switch {
+		case placeholder(a) && !strings.Contains(text, "$1") && !strings.Contains(text, "${1"):
+			return fmt.Errorf("%s takes no argument, given %s", w[0], a)
+		case !placeholder(a) && !word.MatchString(text):
+			return fmt.Errorf("%s does not take %s", w[0], a)
+		}
+	}
+	return nil
+}
+
 func placeholder(w string) bool { return strings.HasPrefix(w, "<") || strings.HasPrefix(w, "[") }
 
 func (r commandResolver) nodekitArgs(w []string) error {
 	if len(w) == 0 {
 		return nil // the program named alone
 	}
-	flags, ok := r.nodekit[w[0]]
+	c, ok := r.nodekit[w[0]]
 	if !ok {
 		return fmt.Errorf("nodekit has no subcommand %q", w[0])
 	}
 	for _, a := range w[1:] {
-		switch name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); {
-		case strings.HasPrefix(a, "-"):
-			if !slices.Contains(flags, name) {
-				return fmt.Errorf("nodekit %s has no flag %s", w[0], a)
-			}
-		case w[0] == "add" && !placeholder(a) && (!slices.Contains(AvailableParts(), a) || slices.Contains(testParts, a)):
+		if w[0] == "add" && !placeholder(a) && (!slices.Contains(AvailableParts(), a) || slices.Contains(testParts, a)) {
 			return fmt.Errorf("nodekit add: %q is not a part this kit generates", a)
 		}
 	}
-	return nil
+	return c.check("nodekit "+w[0], w[1:])
 }
 
 func (r commandResolver) goArgs(w []string) error {
@@ -426,33 +549,30 @@ func (r commandResolver) adminArgs(w []string) error {
 	if verb == "token" && len(w) > 1 {
 		verb += " " + w[1]
 	}
-	flags, ok := r.admin[verb]
+	c, ok := r.admin[verb]
 	if !ok {
 		return fmt.Errorf("admin has no verb %q", verb)
 	}
-	for _, a := range w[1:] {
-		name, _, _ := strings.Cut(strings.TrimLeft(strings.Trim(a, "[]"), "-"), "=")
-		if strings.HasPrefix(strings.Trim(a, "["), "-") && !slices.Contains(flags, name) {
-			return fmt.Errorf("admin %s has no flag %s", verb, a)
-		}
-	}
-	return nil
+	return c.check("admin "+verb, w[len(strings.Fields(verb)):])
 }
 
 // Every command a skill cites exists in nodekit or in a repository generated from the covering set.
 func TestEverySkillCommandResolves(t *testing.T) {
 	r := newCommandResolver(t)
 	for name, text := range skills(t) {
-		block, inline := skillCommands(text)
+		block, inline, problems := skillCommands(text)
+		for _, p := range problems {
+			t.Errorf("%s: %s", name, p)
+		}
 		for _, cmd := range block {
-			if cited, err := r.resolve(cmd); !cited {
+			if cited, err := r.resolve(cmd, false); !cited {
 				t.Errorf("%s: %q in a sh block starts with no program a skill may cite", name, cmd)
 			} else if err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
 		for _, cmd := range inline {
-			if _, err := r.resolve(cmd); err != nil {
+			if _, err := r.resolve(cmd, true); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
@@ -473,5 +593,112 @@ func TestNoOwnerOrHostInSkills(t *testing.T) {
 		for _, m := range literalURL.FindAllString(text, -1) {
 			t.Errorf("%s names a host: %s…", name, m)
 		}
+	}
+}
+
+// vendored is a kit skill as nodekit writes it into a tenant: the header goes inside the front matter, which must
+// stay the file's first line for an agent to read it.
+func vendored(skill string) string {
+	return strings.Replace(skill, "---\n", "---\n# "+Header+"\n", 1)
+}
+
+// nodekit new vendors every kit skill into .agents/skills/ as a kit-owned file, links .claude/skills to it, and
+// check treats a vendored skill like any other kit-owned file.
+func TestNewVendorsTheKitSkills(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	tree := snapshot(t, dir)
+	for name, text := range skills(t) {
+		p := filepath.Join(".agents", "skills", name, "SKILL.md")
+		if got, ok := tree[p]; !ok {
+			t.Errorf("%s is not vendored", p)
+		} else if got.data != vendored(text) {
+			t.Errorf("%s differs from skills/%s/SKILL.md", p, name)
+		}
+	}
+	link := filepath.Join(".claude", "skills")
+	if e := tree[link]; e.mode != fs.ModeSymlink || e.data != "../.agents/skills" {
+		t.Errorf("%s is %+v, want a symbolic link to ../.agents/skills", link, e)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, link, "release", "SKILL.md")); err != nil || !strings.HasPrefix(string(b), "---\n") {
+		t.Errorf("the release skill does not read through %s with its front matter first: %v", link, err)
+	}
+	notes := tree[filepath.Join(".agents", "nodekit.md")].data
+	if !strings.Contains(notes, "`.agents/skills/`") {
+		t.Error(".agents/nodekit.md does not say where the skills are")
+	}
+	edited := filepath.Join(".agents", "skills", "add-rpc", "SKILL.md")
+	appendTo(t, filepath.Join(dir, edited), "An edit.\n")
+	problems, err := Check(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(problems, func(p string) bool { return strings.HasPrefix(p, edited+": edited") }) {
+		t.Errorf("check does not name the edited %s: %v", edited, problems)
+	}
+}
+
+// A kit bump replaces the vendored skills with the new version's, adds a skill the old kit lacked, and changes nothing
+// tenant-owned (pass condition 7).
+func TestUpgradeReplacesTheVendoredSkills(t *testing.T) {
+	dir := newRepo(t, baseConfig)
+	old := File{Path: ".agents/skills/release/SKILL.md", Data: []byte("---\n# " + Header + "\nname: release\n---\nAn older kit's text.\n")}
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(old.Path)), old.Data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, ".agents", "skills", "add-part")); err != nil {
+		t.Fatal(err)
+	}
+	// nodekit.sum as the older kit wrote it: the old release skill, and no add-part.
+	sum := filepath.Join(dir, SumFile)
+	b, err := os.ReadFile(sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, line := range strings.Split(string(b), "\n") {
+		switch {
+		case strings.HasSuffix(line, "  .agents/skills/add-part/SKILL.md"):
+		case strings.HasSuffix(line, "  "+old.Path):
+			lines = append(lines, digest(old)+"  "+old.Path)
+		default:
+			lines = append(lines, line)
+		}
+	}
+	if err := os.WriteFile(sum, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	tenant := tenantFiles(t, dir)
+	if err := Upgrade(context.Background(), dir, "v0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	after := snapshot(t, dir)
+	for name, text := range skills(t) {
+		if got := after[filepath.Join(".agents", "skills", name, "SKILL.md")].data; got != vendored(text) {
+			t.Errorf("after upgrade the vendored %s is not the kit's", name)
+		}
+	}
+	for p, e := range tenant {
+		if p != ConfigFile && p != "go.mod" && after[filepath.FromSlash(p)] != e {
+			t.Errorf("upgrade changed tenant-owned %s", p)
+		}
+	}
+	cfg, err := readConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Render(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range diffTrees(before, after) {
+		p := filepath.ToSlash(d[strings.Index(d, ": ")+2:])
+		kit := slices.ContainsFunc(files, func(f File) bool { return f.Path == p && f.Owner == Kit })
+		if !kit && p != ConfigFile && p != "go.mod" && p != "go.sum" {
+			t.Errorf("upgrade changed %s, which is not kit-owned", d)
+		}
+	}
+	if problems, err := Check(dir); err != nil || len(problems) > 0 {
+		t.Fatalf("after upgrade: problems %v, err %v", problems, err)
 	}
 }
