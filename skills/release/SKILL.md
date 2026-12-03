@@ -19,7 +19,7 @@ The `image` job of `.github/workflows/ci.yml` (kit-owned) runs after the contrac
 
 ## Steps
 
-1. **Before merging,** run what CI runs, so `main` stays releasable:
+1. **Before merging,** run the core of what CI runs, so `main` stays releasable:
 
    ```sh
    go tool nodekit check
@@ -44,6 +44,9 @@ The `image` job of `.github/workflows/ci.yml` (kit-owned) runs after the contrac
 5. **Moving to a newer kit** is its own pull request: `go get github.com/davcs86/homelab-node-kit/go@<version>`, then
    `go tool nodekit upgrade`, which changes `kit:` in `nodekit.yaml`, `go.mod`, the kit packages in `ui/package.json`
    and only kit-owned files. It then ships like any other change.
+   A kit version is released once its tags exist. A kit release that stopped partway can already have pushed the
+   codegen image and published the npm packages without tagging: the Go module version then does not resolve. Do not
+   work around it; the kit's release run, re-run on the same commit, skips what exists and finishes.
 
 ## Check
 
