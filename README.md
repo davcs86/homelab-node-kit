@@ -123,15 +123,28 @@ scripts also start through its `scripts/directory.sh`.
   `roles` makes the platform create one directory group `<tenant>-<role>` per role, and `groups: true` on an `oidc`
   client releases the `groups` claim to that client (a web client in its ID token and userinfo, an MCP client in its
   access token only). The vendored schema (`go/scaffold/edgeschema/`, `SOURCE` names the commit) decides whether a
-  generated manifest carries them: at `bf8e5f1` an SSO tenant's `edge-tenant.yml` lists every role of its role set and
+  generated manifest carries them: since `bf8e5f1` an SSO tenant's `edge-tenant.yml` lists every role of its role set and
   asks for `groups` on its web and MCP clients. Generated against a schema without them, it carries neither and its
   `.agents/nodekit.md` says what to add by hand. `nodekit check` prints a notice, without failing, when the schema
   supports the keys and the tenant's own `edge-tenant.yml` lacks them.
 - The access group: the platform's provider admits a person to a tenant's clients only when they are in the group
   named after the tenant. The kit does nothing about it; without a role group as well, the kit refuses the person.
-- The directory account (`ldap`): not in the vendored schema at `bf8e5f1`. A generated LDAP tenant's
-  `edge-tenant.yml` therefore asks for nothing, its `.agents/nodekit.md` says what to add by hand, and a scaffold test
-  fails as soon as a vendored schema defines `ldap` while the generator still leaves it out.
+- The directory account (`ldap`, homelab-edge `09ce0ce`, the vendored schema's commit): an LDAP tenant's
+  `edge-tenant.yml` sets the top-level `ldap: true` and nothing else for the directory. The platform then gives the
+  service keyed `api` its read-only account and sets `LDAP_URL`, `LDAP_BASE_DN`, `LDAP_BIND_DN`, `LDAP_BIND_PASSWORD`
+  and `LDAP_CA_FILE` itself (the CA at `/etc/ssl/ldap-ca.pem`); it refuses a manifest that sets one of them or mounts
+  that file, and so do `nodekit check` and the manifest test. `nodekit check` fails until the tenant's manifest holds
+  `ldap: true`. The platform's owner adds the tenant's directory link in the platform's registry.
+- What the platform refuses, `nodekit` refuses first where the tenant's own files show it (`go/scaffold/edgerules.go`,
+  read from the platform's model at the vendored commit; a test fails when another schema is vendored without
+  re-reading it): a tenant named after the platform's core (`edge`, `headscale`, `caddy`, `gatus`, `ntfy`, `lldap`,
+  `authelia`, `default`) or a word YAML does not read as a string (`null`, `true`, `false`, `yes`, `no`, `on`, `off`);
+  a URL path outside letters, digits and `. _ ~ / -` (a rate limit's `paths` may add `*`); a declared `pattern` over 256
+  characters, with `{,` or an inline flag group, or with a repeated group holding an alternation or a variably counted
+  atom. Only the platform can check what depends on its instance: another tenant's names and those derived from
+  them (OIDC client ids, probe names, secret keys, volumes, the directory account, groups), hostnames, host ports,
+  subnets, rate-limit zones, the registry entry and its links, image pins, secret values, and how long a pattern
+  takes to match.
 - The `groups` scope for MCP: an MCP client must ask for `groups`; the API's protected-resource metadata and its
   challenge list it beside the tenant's scope, and a token without it is refused.
 
