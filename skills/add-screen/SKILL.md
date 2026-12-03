@@ -121,6 +121,14 @@ and the `(app)` layout gives each page `data.user` (`username`, `roles`) and `da
    });
    ```
 
-   Run `pnpm check` and `pnpm test:e2e` in `ui/`; the script starts the API and the UI.
    For a visual baseline add `ui/e2e/visual/items.visual.spec.ts`, run `pnpm test:visual:update`, look at the
    images and commit them.
+
+## Check
+
+```sh
+cd ui && pnpm check && pnpm test:e2e
+```
+
+Both pass: `pnpm test:e2e` starts the API built from this checkout and the UI, and runs every end-to-end test with
+its accessibility check. With a visual baseline, `pnpm test:visual` passes too.

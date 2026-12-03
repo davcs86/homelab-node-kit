@@ -24,8 +24,8 @@ Shared libraries and tooling for the small Go services that run on the homelab e
 | `testdata/configs/` | The covering set of `nodekit.yaml` files that CI generates tenants from |
 | `testdata/session-tokens.json` | Valid and invalid session tokens; `go/session` and `node-kit-server` are both tested against it |
 | `scripts/generated-ui-smoke.sh` | Kit CI only: builds and tests a throwaway generated copy's UI against this checkout's packed UI packages (it rewrites that copy's `ui/package.json`); `--legacy-roles` first strips user administration and scopes from its `roles.yaml` and requires those tests to skip; refuses a git work tree, as `scripts/generated-ui-smoke-test.sh` checks |
-| `skills/add-screen/` | How an agent adds a screen to a generated UI |
-| `skills/add-mcp-tool/` | How an agent exposes an RPC as an MCP tool and tests it through MCP |
+| `skills/` | The agent skills of spec 6.11: `setup-tenant`, `add-rpc`, `add-role-or-permission`, `add-migration`, `add-mcp-tool`, `add-screen`, `add-part`, `configure-identity`, `edge-manifest`, `release`; each says when to use it, the commands to run and the check that proves the work. `nodekit` vendors them into a tenant's `.agents/skills/` as kit-owned files (`.claude/skills` links there), from copies under `go/scaffold/templates/base/kit/.agents/skills/` that a test holds equal; `go/scaffold/skills_test.go` resolves every command one cites against `nodekit` and the covering set's generated repositories |
+| `.github/workflows/release.yml`, `scripts/release.sh` | Run by hand with a version on `main` after green CI: pushes the codegen image, publishes both npm packages by trusted publishing, then tags `vX.Y.Z` and `go/vX.Y.Z`. Resumable on its commit: each step skips an artefact this commit already published and refuses one of another commit (`scripts/release-test.sh` checks those decisions against fakes). It refuses until the full cross product of `nodekit.yaml` choices (`TestCrossProduct` counts it) runs in it |
 
 A method without an `access` option fails code generation.
 
@@ -65,10 +65,10 @@ unless `module` is given) and `image.registry` (for example `ghcr.io/<owner>`; t
 `<registry>/<name>-api`, the UI image `<registry>/<name>-ui`). `--kit-path` points the tenant's `go.mod` at this checkout until the kit is released. `nodekit new` ends by running
 `nodekit gen`, which uses the codegen image `ghcr.io/davcs86/homelab-node-kit/codegen:<kit>`; set
 `NODEKIT_CODEGEN=local` to use `buf` and the plugins on `PATH` instead. Inside a tenant the scaffolder runs as
-`go tool nodekit`, pinned by the tenant's `go.mod`. Files whose first line (second after a shebang) is
-`nodekit: generated, do not edit` belong to the kit; `nodekit.sum` records them, and `add` and `upgrade` refuse to
+`go tool nodekit`, pinned by the tenant's `go.mod`. Files whose first line (second after a shebang or a front matter's opening `---`, as in
+a vendored skill) is `nodekit: generated, do not edit` belong to the kit; `nodekit.sum` records them, and `add` and `upgrade` refuse to
 run when one was edited. Every other file, including `edge-tenant.yml` and `AGENTS.md`, is written once and never touched again; the kit's
-rules for agents live in the kit-owned `.agents/nodekit.md`. `add` prints the manifest entries a new part needs, and
+rules for agents live in the kit-owned `.agents/nodekit.md`, and its skills in the kit-owned `.agents/skills/`. `add` prints the manifest entries a new part needs, and
 `check` fails until `edge-tenant.yml` holds the entries of every configured part. A generated API serves
 the kit's `SessionService`, `AdminService` and `AccessTokenService` beside its own service, through the same chain; `AUTH_MODE` decides whether password
 sign-in is open.

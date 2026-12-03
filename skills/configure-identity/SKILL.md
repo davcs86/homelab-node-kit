@@ -27,6 +27,17 @@ To add `sso` to an existing tenant: add it to `identity` in `nodekit.yaml`, run 
 the manifest entries `go tool nodekit check` names into `edge-tenant.yml` (it is yours and never rewritten). With both
 sources, the manifest declares the setting `auth_mode` and passes it to both services as `AUTH_MODE`.
 
+## Steps
+
+1. Choose the sources (the table above) and, with `sso` or `ldap`, who gets an account (`external_accounts`, below),
+   and write them in `nodekit.yaml`. Ask the owner when they have not said which.
+2. Run `go tool nodekit upgrade`: it rewrites the kit-owned files for the new sources.
+3. Run `go tool nodekit check` and merge the manifest entries it names into `edge-tenant.yml` (the `edge-manifest`
+   skill): the `auth_mode` setting with both kinds, `ldap: true`, `roles:` and `groups: true`.
+4. With `sso` or `ldap`, make every role a valid group name (Roles come from groups, below).
+5. Tell the platform's owner what only they can do: put people in the groups `<name>` and `<name>-<role>`, and with
+   `ldap` add the tenant's directory link in the platform's registry.
+
 ## Sign-in through the directory (`ldap`)
 
 The API proves a password by binding to the directory as the person, on a connection of its own, after finding the

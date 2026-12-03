@@ -15,6 +15,7 @@
 | `api/cmd/[[.Name]]-api/` | Entry point wiring: `serve`, `admin <verb>`, `migrate` | kit |
 | `edge-tenant.yml` | Manifest for the edge platform; `nodekit check` requires the entries your parts need | you |
 | `AGENTS.md` | The repository's own rules for agents | you |
+| `.agents/skills/` (`.claude/skills` links to it) | Skills for the common tasks: setting up, adding an RPC, a role, a migration, an MCP tool, a screen or a part, identity, the edge manifest, releasing; `nodekit upgrade` replaces them with the pinned kit's | kit |
 | `api/Dockerfile`, `scripts/`, `.github/workflows/ci.yml`, `buf*.yaml` | Build, smoke test, CI, codegen | kit |
 [[- if .HasUI]]
 | `ui/` | SvelteKit UI on `@hom3lab/node-kit-server` and `@hom3lab/node-kit-ui`; kit-owned files carry the header | mixed |
@@ -30,9 +31,9 @@
 
 ## Rules
 
-- Never edit a kit-owned file: its first line (second after a shebang) says `[[.Header]]`. Change
-  `nodekit.yaml` and run `go tool nodekit upgrade`, or change the kit. `nodekit add` and `upgrade` stop when a
-  kit-owned file was edited.
+- Never edit a kit-owned file: its first line (second after a shebang or a front matter's opening `---`) says
+  `[[.Header]]`. Change `nodekit.yaml` and run `go tool nodekit upgrade`, or change the kit. `nodekit add` and
+  `upgrade` stop when a kit-owned file was edited.
 - `nodekit add` never edits `edge-tenant.yml`: it prints the entries the new part needs, and `nodekit check` fails
   until they are merged. `scripts/edge-manifest-test.sh` validates the manifest against the platform's schema.
 - After changing a contract, run `go tool nodekit gen` (Docker; `NODEKIT_CODEGEN=local` uses `buf` and plugins on

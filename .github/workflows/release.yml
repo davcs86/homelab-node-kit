@@ -1,0 +1,135 @@
+name: release
+
+# Resumable on one commit: each job skips an artefact this commit already published and refuses one of another commit
+# (scripts/release.sh). Cheapest to undo first, tags last.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Kit version to release, vX.Y.Z (a pre-release vX.Y.Z-<suffix> publishes under the npm tag next)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A version on main whose commit passed CI, and no tag of it on another commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh verify "$VERSION"
+      - name: What a run that stops partway leaves
+        run: |
+          {
+            echo "This run publishes, in order: the codegen image, @hom3lab/node-kit-server, @hom3lab/node-kit-ui, then"
+            echo "the tags $VERSION and go/$VERSION. One that stops partway keeps what it published and has no tags yet."
+            echo "Re-run it on this commit (re-run failed jobs, or dispatch $VERSION again while main is at it): each"
+            echo "artefact already this commit's is skipped, and one of another commit stops it with nothing written."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  # Spec 6.12: the full cross product (TestCrossProduct counts it) runs before a release. Not built yet: refuse.
+  cross-product:
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - name: The full cross product of nodekit.yaml choices
+        run: |
+          echo "::error::the cross-product run is not built yet; no release until it is"
+          exit 1
+
+  image:
+    needs: [verify, cross-product]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Push the codegen image unless this commit's is there; never over another
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          scripts/release.sh image "ghcr.io/davcs86/homelab-node-kit/codegen:${VERSION}"
+
+  npm:
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
+      - name: npm publishes with trusted publishing (11.5.1 or newer)
+        run: |
+          have="$(npm --version)"
+          if ! printf '%s\n' 11.5.1 "$have" | sort -V -C; then
+            echo "::error::npm $have cannot publish with trusted publishing"
+            exit 1
+          fi
+      - name: Build both UI packages at the version
+        working-directory: ui
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+          for p in node-kit-server node-kit-ui; do
+            (cd "packages/$p" && npm pkg set version="${VERSION#v}")
+          done
+          pnpm build
+      - name: Publish each package unless this commit published it, with no stored token
+        run: |
+          scripts/release.sh npm ui/packages/node-kit-server "$VERSION"
+          scripts/release.sh npm ui/packages/node-kit-ui "$VERSION"
+
+  tag:
+    needs: npm
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag the release and the Go module unless they are this commit's
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/release.sh tag "$VERSION"
+          scripts/release.sh tag "go/$VERSION"
+
+  proxy:
+    needs: tag
+    runs-on: ubuntu-24.04
+    steps:
+      - name: The Go module resolves through the public module proxy
+        run: |
+          url="https://proxy.golang.org/github.com/davcs86/homelab-node-kit/go/@v/${VERSION}.info"
+          for _ in $(seq 1 30); do
+            if curl -fsS "$url"; then exit 0; fi
+            sleep 10
+          done
+          echo "::error::the module proxy does not serve go/${VERSION}"
+          exit 1
