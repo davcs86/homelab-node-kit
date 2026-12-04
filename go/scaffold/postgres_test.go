@@ -113,29 +113,30 @@ func TestCheckRequiresTheDatabaseSecret(t *testing.T) {
 // TestPostgresImageHasOneSource: render.go holds the pinned image and its initdb arguments; the kit's CI and every
 // generated file use those values and spell no other PostgreSQL image.
 func TestPostgresImageHasOneSource(t *testing.T) {
-	ci := read(t, filepath.Join(kitPath, ".."), ".github/workflows/ci.yml")
+	// The generated-tenant job lives in generate.yml, which ci.yml and release.yml call.
+	ci := read(t, filepath.Join(kitPath, ".."), ".github/workflows/ci.yml") + read(t, filepath.Join(kitPath, ".."), ".github/workflows/generate.yml")
 	images := regexp.MustCompile(`(?m)^\s*image: (postgres:\S+)$`).FindAllStringSubmatch(ci, -1)
 	args := regexp.MustCompile(`POSTGRES_INITDB_ARGS(?:: |=)([^"\n]+)`).FindAllStringSubmatch(ci, -1)
 	if len(images) != 2 || len(args) != 3 {
-		t.Fatalf("ci.yml has %d PostgreSQL services and %d initdb arguments, want 2 services and 3 servers", len(images), len(args))
+		t.Fatalf("ci.yml and generate.yml have %d PostgreSQL services and %d initdb arguments, want 2 services and 3 servers", len(images), len(args))
 	}
 	for _, image := range images {
 		if image[1] != postgresImage {
-			t.Errorf("ci.yml runs %s, render.go pins %s", image[1], postgresImage)
+			t.Errorf("the kit's CI runs %s, render.go pins %s", image[1], postgresImage)
 		}
 	}
 	for _, arg := range args {
 		if arg[1] != postgresInitDBArgs {
-			t.Errorf("ci.yml initialises a server with %s, render.go pins %s", arg[1], postgresInitDBArgs)
+			t.Errorf("the kit's CI initialises a server with %s, render.go pins %s", arg[1], postgresInitDBArgs)
 		}
 	}
 	anyImage := regexp.MustCompile(`postgres:[0-9]\S*`)
 	if spelled := anyImage.FindAllString(ci, -1); len(spelled) != 3 {
-		t.Errorf("ci.yml spells %d PostgreSQL images, want 3 (two services and the TLS server)", len(spelled))
+		t.Errorf("the kit's CI spells %d PostgreSQL images, want 3 (two services and the TLS server)", len(spelled))
 	} else {
 		for _, img := range spelled {
 			if img != postgresImage {
-				t.Errorf("ci.yml runs %s, render.go pins %s", img, postgresImage)
+				t.Errorf("the kit's CI runs %s, render.go pins %s", img, postgresImage)
 			}
 		}
 	}

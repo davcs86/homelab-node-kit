@@ -43,15 +43,68 @@ jobs:
             echo "artefact already this commit's is skipped, and one of another commit stops it with nothing written."
           } >>"$GITHUB_STEP_SUMMARY"
 
-  # Spec 6.12: the full cross product (TestCrossProduct counts it) runs before a release. Not built yet: refuse.
-  cross-product:
+  # Spec 6.12: every configuration `nodekit cross-product` lists, generated and run. A matrix holds 256 jobs, so
+  # the list is split in two; a count past 512 stops the plan rather than leaving a configuration unrun.
+  cross-product-plan:
     needs: verify
     runs-on: ubuntu-24.04
+    outputs:
+      first: ${{ steps.plan.outputs.first }}
+      second: ${{ steps.plan.outputs.second }}
     steps:
-      - name: The full cross product of nodekit.yaml choices
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - id: plan
+        env:
+          GOTOOLCHAIN: local
         run: |
-          echo "::error::the cross-product run is not built yet; no release until it is"
-          exit 1
+          n="$(go -C go run ./cmd/nodekit cross-product count)"
+          if [ "$n" -lt 257 ] || [ "$n" -gt 512 ]; then
+            echo "::error::$n configurations: the two 256-job shards no longer fit; change the plan in release.yml"
+            exit 1
+          fi
+          echo "first=$(seq 0 255 | jq -s -c .)" >> "$GITHUB_OUTPUT"
+          echo "second=$(seq 256 $((n - 1)) | jq -s -c .)" >> "$GITHUB_OUTPUT"
+          echo "The full cross product: $n configurations." >> "$GITHUB_STEP_SUMMARY"
+
+  cross-product-first:
+    needs: cross-product-plan
+    strategy:
+      fail-fast: false
+      matrix:
+        index: ${{ fromJSON(needs.cross-product-plan.outputs.first) }}
+    uses: ./.github/workflows/generate.yml
+    with:
+      index: ${{ matrix.index }}
+
+  cross-product-second:
+    needs: cross-product-plan
+    strategy:
+      fail-fast: false
+      matrix:
+        index: ${{ fromJSON(needs.cross-product-plan.outputs.second) }}
+    uses: ./.github/workflows/generate.yml
+    with:
+      index: ${{ matrix.index }}
+
+  # The one name `image` waits on: green only when the plan and both shards all succeeded.
+  cross-product:
+    needs: [cross-product-plan, cross-product-first, cross-product-second]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every configuration of the cross product passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then echo "::error::cross-product results: $RESULTS"; exit 1; fi
+          done
 
   image:
     needs: [verify, cross-product]

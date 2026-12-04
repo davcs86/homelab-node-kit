@@ -8,57 +8,20 @@ import (
 	"testing"
 )
 
-// crossProduct returns every distinct valid nodekit.yaml choice set this kit generates: external_accounts counts only
-// with a directory source (sso or ldap), the only sources it governs.
+// crossProduct parses CrossProduct's output, leaving out the parts the tests register.
 func crossProduct(t *testing.T) []Config {
 	t.Helper()
-	var optional []string
-	for _, p := range AvailableParts() {
-		if p != "api" && !slices.Contains(testParts, p) {
-			optional = append(optional, p)
-		}
+	docs, err := CrossProduct(testParts)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var out []Config
-	for _, parts := range subsets(optional) {
-		for _, identity := range subsets(AvailableIdentitySources)[1:] {
-			for _, store := range AvailableStores {
-				for _, grants := range []bool{false, true} {
-					for _, auth := range serviceAuths {
-						for _, exposure := range exposures {
-							accounts := []string{""}
-							if (Config{Identity: identity}).hasDirectorySource() {
-								accounts = ExternalAccountChoices
-							}
-							for _, a := range accounts {
-								yaml := fmt.Sprintf("kit: v0.0.0\nname: reports\nrepository: github.com/example/reports\n"+
-									"image: {registry: ghcr.io/example}\nparts: [%s]\nstore: %s\nidentity: [%s]\n"+
-									"acl: {resource_grants: %t}\nservice_auth: %s\nexposure: %s\n",
-									strings.Join(append([]string{"api"}, parts...), ", "), store, strings.Join(identity, ", "), grants, auth, exposure)
-								if a != "" {
-									yaml += "external_accounts: " + a + "\n"
-								}
-								cfg, err := ParseConfig([]byte(yaml))
-								if err != nil {
-									t.Fatalf("a cross-product configuration is refused: %v\n%s", err, yaml)
-								}
-								out = append(out, cfg)
-							}
-						}
-					}
-				}
-			}
+	out := make([]Config, 0, len(docs))
+	for _, b := range docs {
+		cfg, err := ParseConfig(b)
+		if err != nil {
+			t.Fatalf("a cross-product configuration is refused: %v\n%s", err, b)
 		}
-	}
-	return out
-}
-
-// subsets returns every subset of values in order, the empty one first.
-func subsets(values []string) [][]string {
-	out := [][]string{{}}
-	for _, v := range values {
-		for _, s := range out {
-			out = append(out, append(slices.Clone(s), v))
-		}
+		out = append(out, cfg)
 	}
 	return out
 }
@@ -94,4 +57,34 @@ func TestCrossProduct(t *testing.T) {
 		}
 	}
 	t.Logf("the full cross product of nodekit.yaml choices is %d configurations", len(all))
+}
+
+// The release gate generates one tenant per document, by index: the order must not change between two calls.
+func TestCrossProductIsOrderedAndComplete(t *testing.T) {
+	first, err := CrossProduct(testParts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := CrossProduct(testParts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) == 0 || len(first) != len(second) {
+		t.Fatalf("two calls gave %d and %d documents", len(first), len(second))
+	}
+	seen := map[string]bool{}
+	for i := range first {
+		if string(first[i]) != string(second[i]) {
+			t.Fatalf("document %d differs between two calls", i)
+		}
+		if seen[string(first[i])] {
+			t.Fatalf("document %d is listed twice", i)
+		}
+		seen[string(first[i])] = true
+	}
+	for _, b := range first {
+		if strings.Contains(string(b), "testpart") || strings.Contains(string(b), "otherpart") {
+			t.Fatalf("a test-only part is in the cross product:\n%s", b)
+		}
+	}
 }
