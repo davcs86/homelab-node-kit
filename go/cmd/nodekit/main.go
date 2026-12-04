@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"strings"
 
 	"github.com/davcs86/homelab-node-kit/go/scaffold"
@@ -19,7 +20,8 @@ const usage = `usage: nodekit <command>
   add <part>                                         add a part to nodekit.yaml and write its files
   check [--manifest]                                 kit-owned files match nodekit.yaml; or validate edge-tenant.yml
   upgrade                                            move to this nodekit's kit version and rewrite kit-owned files
-  gen                                                regenerate gen/ from proto/ (NODEKIT_CODEGEN=local: buf on PATH)`
+  gen                                                regenerate gen/ from proto/ (NODEKIT_CODEGEN=local: buf on PATH)
+  cross-product count | get <index>                  the release gate's configurations: how many, or one as nodekit.yaml`
 
 var errUsage = errors.New("nodekit: invalid arguments; see usage")
 
@@ -111,6 +113,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return errUsage
 		}
 		return inRoot(func(root string) error { return scaffold.Gen(ctx, root) })
+	case "cross-product":
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() == 0 {
+			return errUsage
+		}
+		docs, err := scaffold.CrossProduct(nil)
+		if err != nil {
+			return err
+		}
+		switch {
+		case fs.Arg(0) == "count" && fs.NArg() == 1:
+			fmt.Fprintln(stdout, len(docs))
+			return nil
+		case fs.Arg(0) == "get" && fs.NArg() == 2:
+			i, err := strconv.Atoi(fs.Arg(1))
+			if err != nil || i < 0 || i >= len(docs) {
+				return fmt.Errorf("nodekit: cross-product index %q is not in 0..%d", fs.Arg(1), len(docs)-1)
+			}
+			_, err = stdout.Write(docs[i])
+			return err
+		}
+		return errUsage
 	default:
 		return errUsage
 	}
